@@ -101,6 +101,8 @@ pub struct MockPlayer {
     pub flaky_read: bool,
     /// The ROM goes on when a payload returns to it.
     pub returns: bool,
+    /// The flash chip's status registers, as the reader reports them.
+    pub status: u32,
     /// Damage the next piece of data a boot-ROM writer gets.
     pub flaky_write: bool,
     /// Times the player left the bus and came back.
@@ -116,6 +118,22 @@ pub struct MockPlayer {
     commit: bool,
     upd_error: u8,
     clock: u64,
+    /// The chunk of an update that it refuses, every time.
+    pub refuse_chunk: Option<u16>,
+    /// A byte of the image changes in the flash before it is read back.
+    pub spoil_update: bool,
+    /// What an update's chunk takes (ms). Not 0: the player of 2026-12-31,
+    /// whose tasks get a turn only while the host pauses ([`Self::LOOP_MS`]
+    /// at least); after [`Self::WATCHDOG_MS`] without one it restarts.
+    pub chunk_ms: u64,
+    /// The time and the chunks since the last turn, and the longest such
+    /// stretch.
+    held: (u64, u32),
+    pub most_held: (u64, u32),
+    /// It restarted by its watchdog: off the bus.
+    gone: bool,
+    /// The clock at the last start, for the uptime.
+    booted_at: u64,
 }
 
 impl Default for MockPlayer {
@@ -125,6 +143,12 @@ impl Default for MockPlayer {
 }
 
 impl MockPlayer {
+    /// The firmware's watchdog.
+    pub const WATCHDOG_MS: u64 = 5_600;
+    /// The USB loop's way round to where it waits, at the slow flash clock:
+    /// four lines of code of 693 µs each.
+    const LOOP_MS: u32 = 3;
+
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -142,6 +166,7 @@ impl MockPlayer {
             fail_call: None,
             flaky_read: false,
             returns: true,
+            status: 0x0002, // as a stock player's (2026-12-30)
             flaky_write: false,
             reattached: 0,
             flip_after: None,
@@ -151,6 +176,13 @@ impl MockPlayer {
             commit: false,
             upd_error: 0,
             clock: 0,
+            refuse_chunk: None,
+            spoil_update: false,
+            chunk_ms: 0,
+            held: (0, 0),
+            most_held: (0, 0),
+            gone: false,
+            booted_at: 0,
         }
     }
 
@@ -184,6 +216,9 @@ impl MockPlayer {
         self.monitor = false;
         self.away = false;
         self.inst = None;
+        self.gone = false;
+        self.booted_at = self.clock;
+        self.held = (0, 0);
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
         if bootrec::valid(&self.nor.data) {
@@ -318,7 +353,7 @@ impl MockPlayer {
             jedec: crate::flows::JEDEC,
             crc: 0,
             ipsr: 0,
-            status: 0,
+            status: self.status,
         };
         if a.valid() {
             let mut d = self.nor.data[a.addr as usize..(a.addr + a.len) as usize].to_vec();
@@ -567,12 +602,17 @@ impl MockPlayer {
                 self.commit = false;
                 Ok(())
             })(),
+            wire::OP_DATA if self.refuse_chunk == Some(index) => Err(UpdError::State),
             wire::OP_DATA => match self.inst.as_mut() {
                 Some(i) => i.write(&mut self.nor, u32::from(index) * wire::CHUNK as u32, data),
                 None => Err(UpdError::State),
             },
             wire::OP_COMMIT => match self.inst.as_ref() {
                 Some(i) if i.phase() == Phase::Verifying => {
+                    if self.spoil_update {
+                        let at = orpheus_proto::layout::SLOTS[usize::from(i.target().index)] as usize;
+                        self.nor.data[at + 0x1234] ^= 1;
+                    }
                     self.commit = true;
                     Ok(())
                 }
@@ -586,6 +626,13 @@ impl MockPlayer {
         };
         self.upd_error = r.err().map_or(0, |e| e as u8);
         r.is_ok()
+    }
+
+    /// The installer belongs to an update over USB: the player's own Update
+    /// screen says "Another update is running".
+    #[must_use]
+    pub fn update_held(&self) -> bool {
+        self.inst.is_some()
     }
 
     /// The firmware's background read-back (its USB supervisor).
@@ -703,13 +750,20 @@ impl Transport for MockPlayer {
         if self.mode != Mode::Firmware {
             bail!("control IN: the developer channel is not running");
         }
+        if self.gone {
+            bail!("control IN {:#x}: Disconnected", c.request);
+        }
         self.update_poll();
         let mut v = match c.request {
-            REQ_INFO => {
-                Info { version: VERSION, layout: 2, build_id: self.booted_build(), ..Info::default() }
-                    .to_bytes()
-                    .to_vec()
+            REQ_INFO => Info {
+                version: VERSION,
+                layout: 2,
+                build_id: self.booted_build(),
+                uptime_ms: (self.clock - self.booted_at) as u32,
+                ..Info::default()
             }
+            .to_bytes()
+            .to_vec(),
             REQ_UPDATE => self.update_status().to_bytes().to_vec(),
             REQ_TEST => b"mock".to_vec(),
             r => bail!("control IN {r:#x}: stalled"),
@@ -721,6 +775,19 @@ impl Transport for MockPlayer {
     async fn control_out(&mut self, c: Control, data: &[u8], _timeout_ms: u32) -> Result<()> {
         if self.mode != Mode::Firmware {
             bail!("control OUT: the developer channel is not running");
+        }
+        if self.gone {
+            bail!("control OUT {:#x}: Disconnected", c.request);
+        }
+        if c.request == REQ_UPDATE && c.value == wire::OP_DATA && self.chunk_ms > 0 {
+            self.clock += self.chunk_ms;
+            self.held = (self.held.0 + self.chunk_ms, self.held.1 + 1);
+            self.most_held = (self.most_held.0.max(self.held.0), self.most_held.1.max(self.held.1));
+            if self.held.0 >= Self::WATCHDOG_MS {
+                self.inst = None;
+                self.gone = true;
+                bail!("control OUT {:#x}: Disconnected", c.request);
+            }
         }
         match c.request {
             REQ_UPDATE => {
@@ -764,6 +831,9 @@ impl Transport for MockPlayer {
 
     async fn sleep_ms(&mut self, ms: u32) {
         self.clock += u64::from(ms);
+        if ms > Self::LOOP_MS {
+            self.held = (0, 0);
+        }
         if self.mode == Mode::Firmware {
             self.update_poll();
         }
@@ -781,11 +851,12 @@ impl MockPlayer {
         self.nor.data[..NOR_SIZE as usize].to_vec()
     }
 
-    /// Install a slot image directly (test set-up), stage 2 present.
+    /// Install a slot image directly (test set-up), with both boot stages.
     pub fn with_orpheus(mut self, image: &[u8]) -> Self {
         self.nor.load(full::SLOT_A, image);
         let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
-        self.nor.data[s2..s2 + 4].copy_from_slice(&orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes());
+        self.nor.data[s2..s2 + bootrec::STAGE2_LEN].copy_from_slice(&stage2());
+        self.nor.data[..bootrec::LEN].copy_from_slice(&stage1());
         self.boot();
         self
     }

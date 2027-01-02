@@ -68,24 +68,38 @@ Date and time, or from a computer.
 Connect the player, focus a text field on the computer, and press OK on
 the big code: the player becomes a USB keyboard and types the digits.
 It cannot type while the computer has the card as a drive. Settings ›
-USB: **Keyboard layout** (the computer's: US, UK, German, French),
-**Digits from keypad**, **Enter after code** (on).
+USB: **Keyboard** (the computer's: US, UK, German, French),
+**Keypad digits**, **Then Enter** (on).
 
 ## Menu
 
-Import from card, Move up / down, Delete…, Time check (the date and time
-in UTC that the codes use: the clock less Settings › Date and time › Time
-zone; compare it with UTC, not your local time), Change PIN, Lock, Wipe vault… (deletes every account). If the
-app says "Vault damaged", wipe it and import again.
+Import from card, Move up / down, Delete…, Time check (the time in UTC that
+the codes use), Change PIN (asks for the present PIN first; a wrong one
+locks the vault), Lock, Wipe vault… (every account is gone for good). If
+the app says "Vault damaged", wipe it and import again.
 
 ## What has been tested
 
-The app is on Home, its PIN screen opens on the player in the automatic
-tests, and typing over the USB keyboard works on the player. Signing in
-to a real site with a typed code has **not been checked yet** (user check
-24 in [USER-CHECKS.md](../USER-CHECKS.md)).
+The PIN screen and typing over USB work on the player. Signing in to a real
+site has **not been checked yet** (user check 24 in
+[USER-CHECKS.md](../USER-CHECKS.md)).
 
-## Not yet
+## Not in the player's firmware yet
 
-**In progress**: adding an account by hand on the player, renaming, a
-passphrase instead of a PIN (the only protection against a copied flash).
+These work in the simulator (`--script "set:otpentry=on"`).
+
+**Menu › Add by hand…** asks for site, name, secret key and settings, then
+shows the code: compare it before OK saves. **Menu › Rename…** changes site
+and name.
+
+![Keyboard](../shots/auth_type_site_dark_latin.png)
+
+| Key | Does |
+|---|---|
+| **Up / Down / Prev / Next** | Move over the keys |
+| **OK**, **hold OK** | Type; finish |
+| **Back** | Delete; on an empty field, leave |
+| **Menu** | Letters, numbers, symbols |
+
+A **passphrase** (12 characters or more; best four random words) also
+protects a copied flash. Forgotten, the accounts are lost.

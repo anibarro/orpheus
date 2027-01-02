@@ -9,14 +9,16 @@ Apache-2.0).
 
 ## Is it finished?
 
-No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth
-audio, the games, Books and Settings run on the player every day; the
-Recorder, Steps, Stopwatch, the Authenticator, USB Drive and the screen
-reader run there but wait for a person's check of some functions. The
-[manual's app table](README.md#apps) says which is which. Playlists, the
-Bluetooth presenter remote, a USB sound card and reading books aloud are
-planned. Nothing has been released yet. [STATUS.md](../STATUS.md) is the
-detailed log, and the [changelog](../../CHANGELOG.md) summarises it.
+No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth audio, the
+Recorder, the games, Books and Settings were used on the player; Steps, Stopwatch,
+the Authenticator, USB Drive and the screen reader run there but wait for a
+person's check of some functions. The
+[manual's app table](README.md#apps) says which is which. The Sequencer, a
+presentation remote, the USB sound card and tools for the headphone jack are
+built and run in the simulator, not on the player yet. The release is on
+the [Install page](https://timschmidt.github.io/orpheus/install.html).
+[STATUS.md](../STATUS.md) is the detailed log, and the
+[changelog](../../CHANGELOG.md) summarises it.
 
 ## Can I try it without a player?
 
@@ -28,13 +30,10 @@ settings in the browser, with a demo card and room for your own files
 
 ## Will it damage my player?
 
-Installing firmware always carries some risk, but the YM03's recovery mode
-lives in read-only memory and cannot be overwritten. The one step that
-could leave a player that needs its case opened is the first install, which
-writes the boot record: the chip has no key that forces recovery mode, so
-that small piece of code has to work. After it, Orpheus never
-writes the chip's boot record or the original firmware's data area during
-normal use. The tools refuse to write without a backup. See
+Some risk remains, but the YM03's recovery mode is in read-only memory. Only
+the first install could leave a player whose
+case must be opened: it writes the boot record, and no key forces recovery
+mode. After it, only a restore writes the boot record. The tools refuse to write without a backup. See
 [troubleshooting](troubleshooting.md).
 
 ## Can I go back to the original firmware?
@@ -44,17 +43,20 @@ Yes, from the backup made before installing:
 
 ## Does it touch my music?
 
-Orpheus reads your card and writes only inside one folder, `/.orpheus/`
-(the library, sorted-folder caches, cover thumbnails, the queue and resume
-point, saved games, prepared books), and the Recorder's recordings in
-`/Recordings`. Delete `/.orpheus/` at any time; the player rebuilds what
-it needs (saved games and bookmarks are lost).
+Orpheus reads your card and writes only in three folders: `/.orpheus/` (the
+library, sorted-folder caches, cover thumbnails, the queue and resume point,
+saved games, prepared books), `/Recordings` for recordings and `/Playlists`
+for playlists. Other files change only when you choose **Rename…** or
+**Delete…**, or format the card. Delete `/.orpheus/` at any time; the player
+rebuilds what it needs (saved games and bookmarks are lost).
 
 ## Which audio formats play?
 
-MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files (`.mid`,
-`.midi`, `.kar`, `.rmi`), which the player's own synthesiser plays with its own set of
-instruments. AAC, ALAC, WavPack and APE are planned.
+MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files (`.mid`, `.midi`,
+`.kar`, `.rmi`), which the player's own synthesiser plays with its own set of
+instruments. AAC, ALAC, WavPack and Monkey's Audio (APE) play too: the player
+decodes them exactly as the test tools do, but nobody has listened to them
+there yet.
 
 ## Does the battery last as long as with the original firmware?
 
@@ -68,10 +70,8 @@ No. The Bluetooth module in the YM03 can only send audio.
 
 ## Why are some apps missing from Home?
 
-Settings › Display › Home screen chooses which apps Home shows. A player
-set up before Books existed keeps its old choice, so Books stays hidden
-until you switch it on there. The [Sequencer](sequencer.md) is not on the player
-yet.
+Settings › Display › Home screen chooses which apps Home shows. The
+[Sequencer](sequencer.md) is not in the player's firmware yet.
 
 ## Can the player read the screen aloud?
 

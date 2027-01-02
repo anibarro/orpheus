@@ -22,8 +22,8 @@
 //! | `32 + 48N` | `2wh × N` | pixel slots, RGB565 little-endian, rows top first |
 //!
 //! Index entry (48 bytes): the 36-byte [`ThumbKey`], original width and
-//! height (u16 each, saturated), flags (bit 7 used, bit 0 approximate
-//! decode), 3 reserved bytes, CRC-32 of the slot's pixel bytes. A slot is
+//! height (u16 each, saturated), flags (bit 7 used, bit 6 set with a width
+//! of 0: there is no picture, bit 0 approximate decode), 3 reserved bytes, CRC-32 of the slot's pixel bytes. A slot is
 //! written before its entry, so a write cut short leaves a CRC mismatch,
 //! which reads as a miss.
 //!
@@ -31,6 +31,9 @@
 //! modification time (a changed file misses), the part of the file (byte
 //! offset of an embedded picture, 0 for a picture file), the thumbnail
 //! size and the user rotation.
+
+use crate::scale::Layout;
+use crate::{Fit, Flow, Frame, Orient, Placement, RowSink, Scaler, Target};
 
 /// One cache kind: where its buckets live and the thumbnail geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,15 +59,26 @@ pub const ART: CacheKind =
 /// at most 256 KiB per bucket file.
 pub const ART_BIG: CacheKind =
     CacheKind { dir: "/.orpheus/cache/art", prefix: b'B', w: 128, h: 128, buckets: 32, slots: 8 };
-/// The wallpaper (05 §7.6: one 128 × 128 picture).
-pub const WALLPAPER: CacheKind =
-    CacheKind { dir: "/.orpheus/cache", prefix: b'W', w: 128, h: 128, buckets: 1, slots: 1 };
+/// What the viewer showed of a whole picture (05 §7.6), for a slideshow
+/// while music has the decoder's memory. At most 64 files of 262,560 bytes;
+/// the oldest of a full file is forgotten.
+pub const VIEWS: CacheKind =
+    CacheKind { dir: "/.orpheus/cache/thumbs", prefix: b'V', w: 128, h: 128, buckets: 64, slots: 8 };
+/// The rotation chosen for a picture in the viewer (05 §7.6): one "pixel",
+/// the quarter turns, under the picture's key with `rotation` 1. At most
+/// 16 files of 3,232 bytes; the oldest of a full file is forgotten.
+pub const TURNS: CacheKind =
+    CacheKind { dir: "/.orpheus/cache/thumbs", prefix: b'R', w: 1, h: 1, buckets: 16, slots: 64 };
 
 const MAGIC: &[u8; 4] = b"YTC1";
 const HEADER: u32 = 32;
 const ENTRY: u32 = 48;
 const KEY_LEN: usize = 36;
 const USED: u8 = 0x80;
+/// The entry records that there is no picture (0 × 0), found out since
+/// 2026-12-26. Without it such an entry counts as not there: before, good
+/// pictures were given up (their file was not read from its start).
+const NONE: u8 = 0x40;
 
 /// A key's slot and index entry if present, and the first free slot.
 type Found = (Option<(u16, [u8; ENTRY as usize])>, Option<u16>);
@@ -103,6 +117,50 @@ impl ThumbKey {
     }
 }
 
+/// The thumbnail (`w` × `h`, cropped to fill it) of a picture that is on the
+/// screen: at `at` in `view`, whole and turned as it is to be seen. `None`
+/// when it is smaller there than the thumbnail, or `work`
+/// ([`Scaler::need_words`]) is too short. For pictures that take long to
+/// decode a second time.
+pub fn from_view<'p>(
+    view: &[u16],
+    stride: usize,
+    at: &Layout,
+    work: &mut [u32],
+    px: &'p mut [u16],
+    (w, h): (u16, u16),
+) -> Option<&'p [u16]> {
+    let (vw, vh) = (at.ow as usize, at.oh as usize);
+    let mut row = [[0u8; 3]; 128];
+    if vw < usize::from(w) || vh < usize::from(h) || vw > row.len() {
+        return None;
+    }
+    let p = Placement { fit: Fit::Cover, ..Placement::fit(w, h) };
+    let t = Target { buf: &mut *px, stride: usize::from(w), x: 0, y: 0 };
+    let mut s = Scaler::new(work, p, t).ok()?;
+    s.begin(&Frame {
+        first_col: 0,
+        width: at.ow,
+        height: at.oh,
+        full_width: at.ow,
+        full_height: at.oh,
+        orient: Orient::NORMAL,
+        bottom_up: false,
+        approximate: false,
+    });
+    for y in 0..vh {
+        let from = (at.dy as usize + y) * stride + at.dx as usize;
+        for (c, &v) in row.iter_mut().zip(view.get(from..from + vw)?) {
+            let (r, g, b) = ((v >> 11) as u8, (v >> 5 & 63) as u8, (v & 31) as u8);
+            *c = [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2];
+        }
+        if s.row(y as u32, &row[..vw]) == Flow::Stop {
+            break;
+        }
+    }
+    s.complete().then_some(px)
+}
+
 /// What is stored with a thumbnail besides its pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ThumbMeta {
@@ -113,6 +171,12 @@ pub struct ThumbMeta {
     pub approximate: bool,
 }
 
+impl ThumbMeta {
+    /// No thumbnail because it would take too long, not because the picture
+    /// is damaged.
+    pub const SLOW: ThumbMeta = ThumbMeta { orig_w: 0, orig_h: 0, approximate: true };
+}
+
 /// A bucket file, opened (and created if missing) by the caller.
 pub trait CacheFile {
     type Error;
@@ -120,6 +184,30 @@ pub trait CacheFile {
     fn read_at(&mut self, off: u32, buf: &mut [u8]) -> Result<usize, Self::Error>;
     /// Write at `off`, extending the file as needed.
     fn write_at(&mut self, off: u32, data: &[u8]) -> Result<(), Self::Error>;
+}
+
+/// A thumbnail found and being read in parts ([`CacheKind::begin`],
+/// [`CacheKind::read_part`]): kept between the parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    slot: u16,
+    /// Pixels read so far.
+    px: u16,
+    crc: u32,
+    /// The stored CRC of all of them.
+    want: u32,
+    meta: ThumbMeta,
+}
+
+/// What [`CacheKind::read_part`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// Pixels are left.
+    More,
+    /// All read and right.
+    Done(ThumbMeta),
+    /// Torn or damaged: a miss (the box holds some of its bytes).
+    Bad,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +341,12 @@ impl CacheKind {
         Ok((None, free))
     }
 
+    /// Whether an entry counts: not a "no picture" from before [`NONE`].
+    /// A rotation ([`TURNS`]) has no size and always counts.
+    fn holds(&self, e: &[u8; ENTRY as usize]) -> bool {
+        meta_of(e).orig_w != 0 || e[40] & NONE != 0 || self.w == TURNS.w
+    }
+
     /// Look `key` up in a bucket file; on a hit `out` (`w × h` pixels)
     /// holds the thumbnail.
     pub fn lookup<F: CacheFile>(
@@ -277,38 +371,80 @@ impl CacheKind {
         out: &mut [u16],
         stride: usize,
     ) -> Result<Option<ThumbMeta>, CacheError<F::Error>> {
+        self.fits(out, stride)?;
+        let Some(mut r) = self.begin(f, key)? else { return Ok(None) };
+        loop {
+            match self.read_part(f, &mut r, out, stride)? {
+                Part::More => {}
+                Part::Done(m) => return Ok(Some(m)),
+                Part::Bad => return Ok(None),
+            }
+        }
+    }
+
+    /// `out` holds the box.
+    fn fits<E>(&self, out: &[u16], stride: usize) -> Result<(), CacheError<E>> {
         let (w, h) = (usize::from(self.w), usize::from(self.h));
         if stride < w || h == 0 || out.len() < (h - 1) * stride + w {
             return Err(CacheError::Size);
         }
+        Ok(())
+    }
+
+    /// Find `key` to read its pixels in parts ([`CacheKind::read_part`]):
+    /// only the header and the index are read.
+    pub fn begin<F: CacheFile>(
+        &self,
+        f: &mut F,
+        key: &ThumbKey,
+    ) -> Result<Option<Reading>, CacheError<F::Error>> {
         if self.read_header(f)?.is_none() {
             return Ok(None);
         }
         let (hit, _) = self.find(f, &key.to_bytes())?;
-        let Some((slot, e)) = hit else { return Ok(None) };
-        let mut crc = 0;
+        Ok(hit.filter(|(_, e)| self.holds(e)).map(|(slot, e)| Reading {
+            slot,
+            px: 0,
+            crc: 0,
+            want: u32::from_le_bytes([e[44], e[45], e[46], e[47]]),
+            meta: meta_of(&e),
+        }))
+    }
+
+    /// One read of at most 256 bytes of the pixels, into the box as
+    /// [`CacheKind::lookup_into`]. An entry replaced between the parts
+    /// fails its CRC ([`Part::Bad`]).
+    pub fn read_part<F: CacheFile>(
+        &self,
+        f: &mut F,
+        r: &mut Reading,
+        out: &mut [u16],
+        stride: usize,
+    ) -> Result<Part, CacheError<F::Error>> {
+        self.fits(out, stride)?;
+        let w = usize::from(self.w);
+        let total = w * usize::from(self.h);
         let mut buf = [0u8; 256];
-        let mut off = self.slot_off(slot);
-        let total = w * h;
-        let mut px = 0usize;
-        while px < total {
-            let k = (total - px).min(buf.len() / 2);
-            let n = f.read_at(off, &mut buf[..2 * k]).map_err(CacheError::Io)?;
-            if n < 2 * k {
-                return Ok(None);
-            }
-            crc = crc32(crc, &buf[..2 * k]);
-            for i in 0..k {
-                let p = px + i;
-                out[p / w * stride + p % w] = u16::from_le_bytes([buf[2 * i], buf[2 * i + 1]]);
-            }
-            px += k;
-            off += 2 * k as u32;
+        let px = usize::from(r.px);
+        let k = total.saturating_sub(px).min(buf.len() / 2);
+        let off = self.slot_off(r.slot) + 2 * u32::from(r.px);
+        let n = f.read_at(off, &mut buf[..2 * k]).map_err(CacheError::Io)?;
+        if n < 2 * k {
+            return Ok(Part::Bad);
         }
-        if crc != u32::from_le_bytes([e[44], e[45], e[46], e[47]]) {
-            return Ok(None);
+        r.crc = crc32(r.crc, &buf[..2 * k]);
+        for i in 0..k {
+            let p = px + i;
+            out[p / w * stride + p % w] = u16::from_le_bytes([buf[2 * i], buf[2 * i + 1]]);
         }
-        Ok(Some(meta_of(&e)))
+        r.px += k as u16;
+        Ok(if usize::from(r.px) < total {
+            Part::More
+        } else if r.crc == r.want {
+            Part::Done(r.meta)
+        } else {
+            Part::Bad
+        })
     }
 
     /// Whether `key` is in a bucket file and what was stored with it,
@@ -324,7 +460,20 @@ impl CacheKind {
             return Ok(None);
         }
         let (hit, _) = self.find(f, &key.to_bytes())?;
-        Ok(hit.map(|(_, e)| meta_of(&e)))
+        Ok(hit.filter(|(_, e)| self.holds(e)).map(|(_, e)| meta_of(&e)))
+    }
+
+    /// Forget `key`'s thumbnail (its picture is to be made anew). True if
+    /// there was one.
+    pub fn forget<F: CacheFile>(&self, f: &mut F, key: &ThumbKey) -> Result<bool, CacheError<F::Error>> {
+        if self.read_header(f)?.is_none() {
+            return Ok(false);
+        }
+        let (hit, _) = self.find(f, &key.to_bytes())?;
+        if let Some((slot, _)) = hit {
+            f.write_at(HEADER + ENTRY * u32::from(slot) + 40, &[0]).map_err(CacheError::Io)?;
+        }
+        Ok(hit.is_some())
     }
 
     /// Store a thumbnail (`w × h` pixels) in a bucket file, replacing an
@@ -336,56 +485,115 @@ impl CacheKind {
         meta: &ThumbMeta,
         px: &[u16],
     ) -> Result<(), CacheError<F::Error>> {
+        let mut st = Storing::new();
+        while !self.store_step(f, key, meta, px, &mut st)? {}
+        Ok(())
+    }
+
+    /// A piece of [`CacheKind::store`], what lies in one sector of the file;
+    /// true once all is written. A slow card takes 0.2 s for each of its
+    /// sectors, and the card task cannot rest inside a call (REST-1).
+    /// Between the pieces nobody else may write the file.
+    pub fn store_step<F: CacheFile>(
+        &self,
+        f: &mut F,
+        key: &ThumbKey,
+        meta: &ThumbMeta,
+        px: &[u16],
+        st: &mut Storing,
+    ) -> Result<bool, CacheError<F::Error>> {
         if px.len() != usize::from(self.w) * usize::from(self.h) {
             return Err(CacheError::Size);
         }
-        let mut next = match self.read_header(f)? {
-            Some(n) => n,
-            None => {
+        if st.zero < st.zeros {
+            // The rest of an empty index, a sector of it.
+            let zero = [0u8; ENTRY as usize];
+            loop {
+                let off = HEADER + ENTRY * u32::from(st.zero);
+                f.write_at(off, &zero).map_err(CacheError::Io)?;
+                st.zero += 1;
+                if st.zero >= st.zeros || (off + ENTRY) / SECTOR != off / SECTOR {
+                    return Ok(false);
+                }
+            }
+        }
+        let Some((slot, next)) = st.place else {
+            let Some(mut next) = self.read_header(f)? else {
                 // New or unusable: header and an empty index.
                 f.write_at(0, &self.header(0)).map_err(CacheError::Io)?;
-                let zero = [0u8; ENTRY as usize];
-                for i in 0..self.slots {
-                    f.write_at(HEADER + ENTRY * u32::from(i), &zero).map_err(CacheError::Io)?;
+                (st.zero, st.zeros) = (0, self.slots);
+                return Ok(false);
+            };
+            let (hit, free) = self.find(f, &key.to_bytes())?;
+            let slot = match (hit, free) {
+                (Some((s, _)), _) => s,
+                (None, Some(s)) => s,
+                (None, None) => {
+                    let s = next;
+                    next = (next + 1) % self.slots.max(1);
+                    s
                 }
-                0
-            }
+            };
+            // Invalidate the entry, write the pixels, then the entry.
+            f.write_at(HEADER + ENTRY * u32::from(slot) + 40, &[0]).map_err(CacheError::Io)?;
+            st.place = Some((slot, next));
+            return Ok(false);
         };
-        let kb = key.to_bytes();
-        let (hit, free) = self.find(f, &kb)?;
-        let slot = match (hit, free) {
-            (Some((s, _)), _) => s,
-            (None, Some(s)) => s,
-            (None, None) => {
-                let s = next;
-                next = (next + 1) % self.slots.max(1);
-                s
-            }
-        };
-        // Invalidate the entry, write the pixels, then the entry.
         let eoff = HEADER + ENTRY * u32::from(slot);
-        f.write_at(eoff + 40, &[0]).map_err(CacheError::Io)?;
-        let mut crc = 0;
-        let mut buf = [0u8; 256];
-        let mut off = self.slot_off(slot);
-        for chunk in px.chunks(buf.len() / 2) {
-            for (i, p) in chunk.iter().enumerate() {
-                buf[2 * i..2 * i + 2].copy_from_slice(&p.to_le_bytes());
+        let from = usize::from(st.at);
+        if from < px.len() {
+            let mut buf = [0u8; 256];
+            let mut off = self.slot_off(slot) + 2 * from as u32;
+            // To the end of the sector (every offset is even).
+            let to = px.len().min(from + (SECTOR - off % SECTOR) as usize / 2);
+            for chunk in px[from..to].chunks(buf.len() / 2) {
+                for (i, p) in chunk.iter().enumerate() {
+                    buf[2 * i..2 * i + 2].copy_from_slice(&p.to_le_bytes());
+                }
+                let b = &buf[..2 * chunk.len()];
+                st.crc = crc32(st.crc, b);
+                f.write_at(off, b).map_err(CacheError::Io)?;
+                off += b.len() as u32;
             }
-            let b = &buf[..2 * chunk.len()];
-            crc = crc32(crc, b);
-            f.write_at(off, b).map_err(CacheError::Io)?;
-            off += b.len() as u32;
+            // (At most 255 × 255 pixels.)
+            st.at = to as u16;
+            return Ok(false);
         }
         let mut e = [0u8; ENTRY as usize];
-        e[..KEY_LEN].copy_from_slice(&kb);
+        e[..KEY_LEN].copy_from_slice(&key.to_bytes());
         e[36..38].copy_from_slice(&meta.orig_w.to_le_bytes());
         e[38..40].copy_from_slice(&meta.orig_h.to_le_bytes());
-        e[40] = USED | u8::from(meta.approximate);
-        e[44..48].copy_from_slice(&crc.to_le_bytes());
+        e[40] = USED | u8::from(meta.approximate) | if meta.orig_w == 0 { NONE } else { 0 };
+        e[44..48].copy_from_slice(&st.crc.to_le_bytes());
         f.write_at(eoff, &e).map_err(CacheError::Io)?;
         f.write_at(0, &self.header(next)).map_err(CacheError::Io)?;
-        Ok(())
+        Ok(true)
+    }
+}
+
+/// Bytes of pixels a step of [`CacheKind::store_step`] or of the wallpaper
+/// writes at most: to the end of a sector of the file.
+pub const STEP: usize = 512;
+const SECTOR: u32 = STEP as u32;
+
+/// How far [`CacheKind::store_step`] is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Storing {
+    /// The slot, and the header's next one to replace.
+    place: Option<(u16, u16)>,
+    /// Pixels written, and their CRC.
+    at: u16,
+    crc: u32,
+    /// A new bucket's index: entries emptied so far, of how many.
+    zero: u16,
+    zeros: u16,
+}
+
+impl Storing {
+    /// Nothing written yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { place: None, at: 0, crc: 0, zero: 0, zeros: 0 }
     }
 }
 
@@ -398,6 +606,7 @@ mod tests {
     struct MemFile {
         d: Vec<u8>,
         writes: usize,
+        bytes: usize,
         fail_after: Option<usize>,
     }
 
@@ -417,6 +626,7 @@ mod tests {
                 return Err(());
             }
             self.writes += 1;
+            self.bytes += data.len();
             let end = off as usize + data.len();
             if self.d.len() < end {
                 self.d.resize(end, 0);
@@ -448,6 +658,65 @@ mod tests {
         assert_eq!(crc32(0, b"123456789"), 0xCBF4_3926);
     }
 
+    /// Bug (2026-12-30, on the player): good pictures that took over 20 s got
+    /// the broken sign, and were decoded in vain each time their cache was
+    /// lost. A slow one is told apart, and the view leaves the thumbnail.
+    #[test]
+    fn regress_a_slow_picture_was_a_broken_one() {
+        let mut f = MemFile::default();
+        THUMBS.store(&mut f, &key(1), &ThumbMeta::SLOW, &[0; 1200]).unwrap();
+        THUMBS.store(&mut f, &key(2), &ThumbMeta::default(), &[0; 1200]).unwrap();
+        assert_eq!(THUMBS.meta(&mut f, &key(1)), Ok(Some(ThumbMeta::SLOW)));
+        assert_ne!(THUMBS.meta(&mut f, &key(2)), Ok(Some(ThumbMeta::SLOW)));
+
+        // Red left of blue, over grey: shown whole in a box of 128 x 100 at
+        // (0, 14) of the screen, 128 x 96 with bars.
+        let colour = |x: u32, y: u32| -> [u8; 3] {
+            if y >= 600 {
+                [128; 3]
+            } else if x < 800 {
+                [248, 0, 0]
+            } else {
+                [0, 0, 248]
+            }
+        };
+        let mut view = std::vec![0x1234u16; 128 * 128];
+        let mut work = std::vec![0u32; Scaler::need_words(128)];
+        let mut s = Scaler::new(
+            &mut work,
+            Placement::fit(128, 100),
+            Target { buf: &mut view, stride: 128, x: 0, y: 14 },
+        )
+        .unwrap();
+        s.begin(&Frame {
+            first_col: 0,
+            width: 1600,
+            height: 1200,
+            full_width: 1600,
+            full_height: 1200,
+            orient: Orient::NORMAL,
+            bottom_up: false,
+            approximate: false,
+        });
+        for y in 0..1200 {
+            let row: std::vec::Vec<_> = (0..1600).map(|x| colour(x, y)).collect();
+            if s.row(y, &row) == Flow::Stop {
+                break;
+            }
+        }
+        let lay = s.layout();
+        assert_eq!((lay.ow, lay.oh, lay.dy), (128, 96, 2));
+        let mut px = [0u16; 1200];
+        let t = from_view(&view[14 * 128..], 128, &lay, &mut work, &mut px, (40, 30)).unwrap();
+        let (red, blue) = (t[2 * 40 + 5], t[2 * 40 + 35]);
+        assert!(red >> 11 >= 29 && red & 0x7FF == 0 && (29..=31).contains(&blue), "{red:04x} {blue:04x}");
+        let grey = t[27 * 40 + 20];
+        assert!((15..=17).contains(&(grey >> 11)) && (15..=17).contains(&(grey & 31)), "{grey:04x}");
+        // Too flat to fill the cell: not blown up.
+        let flat = Layout { oh: 20, ..lay };
+        assert!(from_view(&view[14 * 128..], 128, &flat, &mut work, &mut px, (40, 30)).is_none());
+    }
+
     #[test]
     fn store_lookup_replace() {
         let kind = CacheKind { slots: 4, ..THUMBS };
@@ -476,6 +745,75 @@ mod tests {
         assert_eq!(f.d.len(), (32 + 48 * 4 + 2400 * 4) as usize);
     }
 
+    /// Bug (2026-12-30, found reading the card task's loops after three
+    /// watchdog resets): a thumbnail or a cover was stored in one go, 32 KiB
+    /// and its index a sector at a time; on a card of 0.2 s a write the
+    /// player had no turn for 14 s. A step writes [`STEP`] bytes of pixels
+    /// at most, or the index.
+    #[test]
+    fn regress_a_picture_stored_in_one_go() {
+        for kind in [&THUMBS, &ART, &ART_BIG, &TURNS] {
+            let mut f = MemFile::default();
+            let n = usize::from(kind.w) * usize::from(kind.h);
+            let px: Vec<u16> = (0..n).map(|i| i as u16).collect();
+            let k = ThumbKey { w: kind.w, h: kind.h, ..key(1) };
+            let m = ThumbMeta { orig_w: 9, orig_h: 9, approximate: false };
+            let (mut st, mut steps) = (Storing::new(), 0);
+            loop {
+                let (before, len) = (f.bytes, f.d.len());
+                let done = kind.store_step(&mut f, &k, &m, &px, &mut st).unwrap();
+                let most = if len == 0 { HEADER as usize } else { STEP + ENTRY as usize };
+                assert!(f.bytes - before <= most, "{}", f.bytes - before);
+                steps += 1;
+                if done {
+                    break;
+                }
+            }
+            assert!(steps >= 2 * n / STEP);
+            let mut out = std::vec![0u16; n];
+            assert_eq!(kind.lookup(&mut f, &k, &mut out).unwrap(), Some(m));
+            assert_eq!(out, px);
+        }
+    }
+
+    /// Bug (2026-12-26): good pictures were given up and "no picture" kept
+    /// for good in the caches of thumbnails and covers. Such an entry from
+    /// before the fix counts as not there and is written over; pictures and
+    /// remembered rotations from before still count, and so does a "no
+    /// picture" from now on.
+    #[test]
+    fn regress_old_no_picture_entries_were_kept_for_good() {
+        // As written before: without the mark.
+        fn age(f: &mut MemFile) {
+            f.d[(HEADER + 40) as usize] &= !NONE;
+        }
+        let some = ThumbMeta { orig_w: 640, orig_h: 480, approximate: false };
+        let none = ThumbMeta::default();
+        for kind in [THUMBS, ART, ART_BIG, VIEWS] {
+            let px = std::vec![7u16; usize::from(kind.w) * usize::from(kind.h)];
+            let mut out = px.clone();
+            let mut f = MemFile::default();
+            kind.store(&mut f, &key(1), &none, &px).unwrap();
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(Some(none)));
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(none)));
+            age(&mut f);
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(None));
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(None));
+            // Made again: in its own place.
+            let len = f.d.len();
+            kind.store(&mut f, &key(1), &some, &px).unwrap();
+            assert_eq!(f.d.len(), len);
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(Some(some)));
+            age(&mut f);
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(some)));
+        }
+        let (mut f, mut out) = (MemFile::default(), [0u16]);
+        TURNS.store(&mut f, &key(1), &none, &[3]).unwrap();
+        age(&mut f);
+        assert_eq!(TURNS.lookup(&mut f, &key(1), &mut out), Ok(Some(none)));
+        assert_eq!(out, [3]);
+    }
+
     #[test]
     fn torn_write_is_a_miss() {
         let kind = CacheKind { slots: 4, ..THUMBS };
@@ -491,6 +829,44 @@ mod tests {
         let mut g = MemFile { d: std::vec![0xAB; 100], ..Default::default() };
         kind.store(&mut g, &key(5), &meta, &pixels(5)).unwrap();
         assert_eq!(kind.lookup(&mut g, &key(5), &mut out), Ok(Some(meta)));
+    }
+
+    /// The power goes after any write of a picture's steps (REST-1: an
+    /// index is emptied a sector a step): the picture before, none, or the
+    /// new one whole; another one in the bucket stays; and it can be stored
+    /// again.
+    #[test]
+    fn a_cut_after_any_write_leaves_a_whole_picture_or_none() {
+        let kind = CacheKind { slots: 24, ..THUMBS };
+        let meta = ThumbMeta { orig_w: 640, orig_h: 480, approximate: false };
+        let mut some = MemFile::default();
+        for i in [1, 2] {
+            kind.store(&mut some, &key(i), &meta, &pixels(i)).unwrap();
+        }
+        let mut other = MemFile { d: some.d.clone(), ..Default::default() };
+        other.d[4] ^= 1; // Another size's.
+        for (what, start) in [("new", Vec::new()), ("kept", some.d.clone()), ("other", other.d)] {
+            for n in 0.. {
+                let mut f = MemFile { d: start.clone(), fail_after: Some(n), ..Default::default() };
+                let done = kind.store(&mut f, &key(1), &meta, &pixels(9)).is_ok();
+                f.fail_after = None;
+                let mut out = pixels(0);
+                match kind.lookup(&mut f, &key(1), &mut out).unwrap() {
+                    Some(_) => assert!(out == pixels(9) || out == pixels(1), "{what}, {n} writes"),
+                    None => assert!(!done, "{what}, {n} writes"),
+                }
+                if what == "kept" {
+                    assert_eq!(kind.lookup(&mut f, &key(2), &mut out), Ok(Some(meta)));
+                    assert_eq!(out, pixels(2));
+                }
+                kind.store(&mut f, &key(1), &meta, &pixels(8)).unwrap();
+                assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(meta)));
+                assert_eq!(out, pixels(8));
+                if done {
+                    break;
+                }
+            }
+        }
     }
 
     #[test]
@@ -513,6 +889,45 @@ mod tests {
         assert_eq!(kind.lookup_into(&mut f, &key(3), &mut fb[..100], 128), Err(CacheError::Size));
         assert_eq!(ART.w, 52);
         assert_eq!(&ART_BIG.file_name(31), b"B01F.YTC");
+    }
+
+    /// Regression (2026-12-24, on the player): a big cover was read in one
+    /// piece, about 80 ms, more than the DAC ring holds, so it came late
+    /// and with an underrun. It can be read in short parts, with the box
+    /// given up between them; one replaced meanwhile is a miss.
+    #[test]
+    fn regress_a_cover_is_read_in_short_parts() {
+        let kind = CacheKind { slots: 2, ..ART_BIG };
+        let px = |s: u32| -> Vec<u16> {
+            (0..128 * 128u32).map(|i| (i.wrapping_mul(2_654_435_761) ^ s) as u16).collect()
+        };
+        let meta = ThumbMeta { orig_w: 640, orig_h: 640, approximate: false };
+        let mut f = MemFile::default();
+        kind.store(&mut f, &key(1), &meta, &px(1)).unwrap();
+        assert_eq!(kind.begin(&mut f, &key(2)), Ok(None));
+        let mut fb = std::vec![0u16; 128 * 128];
+        let mut r = kind.begin(&mut f, &key(1)).unwrap().unwrap();
+        let mut parts = 1;
+        while kind.read_part(&mut f, &mut r, &mut fb, 128) == Ok(Part::More) {
+            parts += 1;
+            // No more than 128 new pixels a part.
+            assert!(fb[(parts - 1) * 128..].iter().all(|&p| p == 0));
+        }
+        assert_eq!((parts, r.crc == r.want), (128, true));
+        assert_eq!(fb, px(1));
+        // Replaced half-way.
+        let mut r = kind.begin(&mut f, &key(1)).unwrap().unwrap();
+        for _ in 0..64 {
+            assert_eq!(kind.read_part(&mut f, &mut r, &mut fb, 128), Ok(Part::More));
+        }
+        kind.store(&mut f, &key(1), &meta, &px(9)).unwrap();
+        let end = loop {
+            match kind.read_part(&mut f, &mut r, &mut fb, 128).unwrap() {
+                Part::More => {}
+                p => break p,
+            }
+        };
+        assert_eq!(end, Part::Bad);
     }
 
     #[test]

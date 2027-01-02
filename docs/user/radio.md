@@ -1,7 +1,7 @@
 # Radio
 
-Radio plays FM stations through wired earphones (not over Bluetooth). It
-shows the frequency, signal bars, "ST" for stereo, the preset number and
+Radio plays FM stations. It needs wired earphones, because their cable is
+the antenna; a connected Bluetooth device hears the radio too. It shows the frequency, signal bars, "ST" for stereo, the preset number and
 the station's RDS name and text.
 
 ![Radio playing](../shots/radio_playing_dark_latin.png)
@@ -42,7 +42,7 @@ Back stops it too. See also [keys](keys.md).
 | **Auto-scan** | Finds the stations and makes them the presets |
 | **Record** / **Stop recording** | Tapes the radio (below) |
 | **Pause tape** / **Resume tape** | The deck's pause button |
-| **Recording settings…** | The tape's settings (below) |
+| **Tape settings…** | The tape's settings (below) |
 | **Force mono** | Plays every station in mono |
 | **Region** | Europe, United States, World, Japan, Wide band |
 | **Stop radio** | Radio off |
@@ -73,7 +73,7 @@ stay.
 | Wide band | 65–108 MHz | 100 kHz |
 
 Tuning wraps around at the ends of the band. Region, Force
-mono and **Seek sensitivity** (how strong a station must be for a seek or
+mono and **Seek** (how strong a station must be for a seek or
 scan to stop) are also in [Settings](settings.md) › Radio. With
 Settings › Date & time › **Set from radio (RDS)** on, stations that send
 the time set the clock.
@@ -88,11 +88,10 @@ own file, named from what the station sends, one copy of each song. See
 
 On the player the tuner works (a scan found 13 local stations), the
 Radio app runs with the same screens as the simulator, and a station and
-region have been stored by hand. Stereo, RDS text and how the radio
-sounds have not yet been checked by a person (user check 20 in
-[USER-CHECKS.md](../USER-CHECKS.md)).
+region have been stored by hand. Stereo and RDS text work on local stations
+(checked by a person). Setting the clock from RDS is not confirmed yet (user
+check 20 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 ## Not yet
 
-**In progress**: renaming presets; a question before music or the USB
-drive stops a tape (they stop it at once, keeping what is finished).
+**In progress**: renaming presets.

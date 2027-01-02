@@ -9,10 +9,10 @@ of every session. Newest entries first in §3.
 |---|---|
 | Plan | `docs/PLAN.md`, `docs/plan/`. **D-2 decided 2026-11-24 by the user: full-flash layout** ("wipe the original firmware and take over the full player hardware") |
 | Code | Host workspace (`crates/*`, `sim`, `xtask`) and device workspace (`fw/`: `atj2157-hal`, `yoton-bsp`, `firmware`, `boot/stage2`, `payloads/norprog`, `bringup/*`) |
-| Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/` |
+| Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/`. Since 2026-12-25 another card of the owner's, 1.9 GB, FAT16, "No data on it need be saved" |
 | NOR | Sector 0: Rockbox-port stage 1 (unchanged). `0x001000`: full slot A (Orpheus, 544,768 B). `0x7DA000` settings, `0x7DE000` vault, `0x7DF400` Rust stage 2 (876 B, tries full A, full B, dual slot; no stock-firmware path; the T-6 fallback stage 2 (964 B) **installed and crash-tested 2026-11-24**; since UPD-1 two full slots A (`0x001000`) and B, 2,093,056 B each (image 1,605,632 B on 2026-11-27)). `0x7E0000–0x7FFFFF` vendor data, untouched. Backups: `yoton/dumps/nor_backup_8m.bin` (stock, verified), `local/nor-before-full.bin` (the chip just before the switch), `local/rockbox-nor-0x762000.bin`, `local/stage2-previous.bin`. Way back: `xtask dev restore vendor --i-have-a-backup` (`--verify` compares) |
 | Host | Fedora 43, Rust 1.98.1 pinned. Disk ≈ 60 GB free (2026-11-27; worker `target/` dirs deleted after each merge) |
-| Current milestone | (2026-11-27) On the player: Music, Files, Now Playing, Pictures, Bluetooth, Settings, Radio, Recorder, Steps, Tools, Authenticator, Games, MIDI, Books, speech and the screen reader (on-device suite 28/28 with BOOK-1/2b). Open: M13 measurements (owner's cables), M16 USB audio, M18 jack tools, BOOK-3, UI-6b, the VER packages, REL |
+| Current milestone | (2026-12-31) The candidate for 0.1.0 is `a5d201b5`: §3, first entry; what is on, what is off and why: §3, "The packages of 25 to 31 December". New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 on the player, publishing (REL-1), two failures in the suite's second run, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
 
 ## 2. Work packages
 
@@ -40,15 +40,15 @@ of every session. Newest entries first in §3.
 | FS-2 / AU-5 firmware | first cut on the player; **`orpheus-player` wired in; gapless hand-over and queue edits (built, not yet run on the player)** | Files lists the card (sorted through the directory index since AU-12 firmware), text viewer window, Now Playing. The card task drives `orpheus_player::Player`: folder queue in RAM and `/.orpheus/queue.bin`, resume record and bookmarks in `/.orpheus/player.bin`, seek, shuffle/repeat (settings), A–B, sleep timer, Up next. Gapless read-ahead (`orpheus_audio::StreamRing`) and decoder re-open with the DAC running; Up next remove/move, Play next, Add to queue (256 max). Not done: fades. User checks 13, 17 |
 | UI-1, UI-2, UI-3, UI-4 | done (host); running on the player | 457 golden images |
 | AU-1…AU-4, AU-7, AU-8, AU-9 | done (host); on the player: MP3/FLAC/WAV and Speex at 48 MHz, Vorbis at 144 MHz (clock floor), **Opus too slow (fix built, not yet run on the player)** | Opus fix (AU-8, 2026-11-24): Ogg pages above 8 KiB read packet by packet (16 KiB ring); Opus frame code and tables packed in `hot.toml` clusters `opus-celt`/`opus-frame`/`opus-silk` and compacted: decoder alone 61.5 → 0 NOR line loads per CELT frame (emulator + pager replay). Hybrid (SILK + CELT) still pages (~17–52 loads per frame). `status` shows `dec:` (decoder µs and line loads per track) |
-| AU-6 | done (host); **working on the player** | `orpheus-dsp` chain between decoder and DAC, fed by the Sound settings; works on a scratch copy of the decoder output; while any stage is active during playback the clock floor is 96 MHz (EQ + bass + crossfeed: 0 underruns, ≈ 90 % idle). WSOLA not done; Levels meter not wired |
+| AU-6 | done (host); **working on the player** | `orpheus-dsp` chain between decoder and DAC, fed by the Sound settings; works on a scratch copy of the decoder output; while any stage is active during playback the clock floor is 96 MHz (EQ + bass + crossfeed: 0 underruns, ≈ 90 % idle). Speed and Levels: row "AU-6 (rest)" below |
 | AU-12 (directory index, music library) | host done; **firmware wired in (built, not yet run on the player)**; UI-5e added `find_song` (`SONGKEY`), the journal `library.add` and the `PARTIAL` flag (format version 2) | `orpheus-index` + its `card` adapters over `orpheus-fs` (host-tested on FAT32/exFAT images). Files/Music › Folders sorted (Name/Date/Size, hidden per setting), letter jump from the index's letter runs, play queue in listing order. **Music library** (`orpheus-library`) built in the card task's idle loop, Music › Artists/Albums/Songs/Genres/Recently added, Play/Shuffle, Shuffle all from the library, Go to album/artist. Playlists, Favourites: not started. User check 16 |
-| AU-14 | done (host); **device: Pictures app and album art (built, not yet run on the player)** | `orpheus-img`. Pictures (folders + pictures, list mode), viewer (fit/fill, rotate, next/prev, slideshow), album art made at track open and cached in `/.orpheus/cache/art`. Not done: thumbnail grid, 100 % + pan, wallpaper, delete, per-file rotation memory. User check 14. **UI-PIC (2026-11-28, built, not yet on the player): Pictures opens at `/Pictures`, `/Photos` or `/DCIM` (case-insensitive), Back → Home** |
+| AU-14 | done (host); **device: Pictures app and album art (built, not yet run on the player)** | `orpheus-img`. Pictures (folders + pictures, list mode), viewer (fit/fill, rotate, next/prev, slideshow), album art made at track open and cached in `/.orpheus/cache/art`. The thumbnail grid, full size, wallpaper, Delete and the kept rotation: row AU-14b. User check 14. **UI-PIC (2026-11-28, built, not yet on the player): Pictures opens at `/Pictures`, `/Photos` or `/DCIM` (case-insensitive), Back → Home** |
 | OTP-1, BT-1 | done (host) | `orpheus-otp`, `orpheus-bt` |
 | USB-6 | **built (host + firmware), not yet run on the player** | MMC/CD-ROM and the extent mapper (host, earlier); export rules and `map_file` (`orpheus_usb::msc::image`); firmware `crate::drive` + image personality (`usb image <path> [cd\|disk\|fixed] [ro\|rw]`, `usb image status`); card hand-over as the card reader; read-only always for CD, writable only for `/.orpheus/` images in test mode; `xtask dev usbimage-test` (put → present → read the block device → SHA-256 → detach; `--rw`, `--qemu`). User check 26 |
 | UI-6 (USB Drive) | **built (host + firmware), not yet run on the player** | USB Drive app (Images / Test images / Choose file…, options, status with counters, Back disconnects, refusal reasons), Files and the USB dialog open it; simulator back end with a fake computer; 94 goldens; no app is "not available yet" any more |
 | USB-5 | **built, not yet run on the player** | Keyboard personality (developer channel + HID boot keyboard, 1 interrupt IN, 8-byte reports, bInterval 4), `orpheus-hid` (descriptor, reports, US/UK/DE/FR layouts, paced typist, fake host; for BT-4 too), `kbd on/off/type/status/layout/keypad/delay`, Settings › USB › Keyboard layout / Digits from keypad / Enter after code, udev rule (owner: reinstall). U-USB-11 open |
 | OTP-2 | **on the player** (suite `authenticator`, PIN pad, passes 2026-11-27); unlock, codes and typing not yet checked by the owner | Authenticator app (PIN pad, list with codes and countdown, big code, type over USB, import from `/.orpheus/otp-import.txt`, PROVISION 0x0B + `xtask dev otp-add`, delete/move/next code/change PIN/wipe), key-only vault access in `orpheus-otp`, 190 goldens. Not built: manual entry/`TextEntry`, rename, passphrase. User check 24 |
-| BT-2 (device) | **built, not yet run on the player** | UART1 driver (`atj2157_hal::uart`, `yoton_bsp::bt`), `orpheus_bt::driver`, firmware `bt` task, `BluetoothService`, shutdown 0x24 on power-off. Module off at boot; `bt probe/on/off/status/scan/connect/listen/shutdown/rx/tx` test commands. Not done: volume policy, metadata at track change, pairing UI, U-BT-2 |
+| BT-2 (device) | **built, not yet run on the player** | UART1 driver (`atj2157_hal::uart`, `yoton_bsp::bt`), `orpheus_bt::driver`, firmware `bt` task, `BluetoothService`, shutdown 0x24 on power-off. Module off at boot; `bt probe/on/off/status/scan/connect/listen/shutdown/rx/tx` test commands. Track title, duration and indexed artist, album and genre are wired. Open: metadata display on hardware, volume policy, pairing UI, U-BT-2 |
 | SENS-1 | **on the player** (suite `steps` passes 2026-11-27); step counting not yet checked by walking | `orpheus-steps` (detector, history, trace format; synthetic-trace tests), `yoton_bsp::accel` (no FIFO: part unidentified, U-ACC-1), `firmware::sensor` task (25 Hz, SRAM3 state), `/.orpheus/steps.bin`, `acc read/regs/trace`, `steps status`. User check 21 |
 | UI-5c | **on the player** (suite `steps` passes 2026-11-27) | Steps app (Today/Week, goal, distance/kcal, settings, reset), 73 goldens (UI-5d: 98) |
 | UI-5d | **on the player** (suite `tools`: stopwatch, timer, alarm screens pass 2026-11-27) | Stopwatch/Timer/Alarm in the background, alert screen, beep, backlight flash, status-bar bell/dot, RTC alarm armed; wake from off waits for PWR-3c (`ALARM_WAKE_FROM_OFF = false`). User check 22 |
@@ -66,6 +66,7 @@ of every session. Newest entries first in §3.
 | UI-5b | **built (host + firmware), not yet run on the player** | Recorder app (meters, timer, pause/mark/stop question, gain, menu with format/quality/AGC/VOX/split/monitor/low-cut; Source left with UI-5e), Recordings… (newest first, play, delete with question); simulator back end over the same session and a fake ADC; 122 goldens, 10 behaviour tests |
 | UI-5e (radio mixtapes) | **on the player (2026-11-28): tapes run and save songs; open: FLAC extraction 0.6× real time, songs cut where a station drops its RT+ tags** (the FM capture's clipping fixed by AU-13b, 2026-11-29) (session entry "UI-5e bring-up") | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
 | UI-8 | **done (host); not yet on the player** | List roll-around in every list (`ListView` + `ListView::step_plain`), Settings › Display › List roll-around (`0x030C`, on by default), held keys stop at the end; Up next/Details keep their view change. User check 26; the on-device journey belongs to VER-7 |
+| UI-9 | not started | Themes as data, and Classic (pull request #7, issue #6); waits for earv1's pull request with the abstraction |
 | USB-W1 (bug) | **fixed and self-recovering (host-tested, built); not yet run on the player** | Root cause: the SETUP read was not cancel-safe (embassy-usb drops it on bus events; the interrupt stayed masked for good) and late stages landed on the next transfer. Drop-safe driver, liveness recovery, watchdog only when recovery cannot help, counters in `STATS` 24–30, soak logs self-recoveries, `xtask dev usb-cancel`. 06 §2.6; user check 28 |
 | VER-10 (static stack) | **tool done (host-tested), gate step; firmware cut from ≥ 30,232 to 22,900 B, then to 16,188 B nested worst case of 22,528 B usable: margin 6,340 B, goal ≥ 4 KiB met (built, not yet run on the player)** | `cargo xtask stack [--check] [--root P]`, `stack.toml`, `budgets.toml stack_static_margin_bytes` = 6,084 B (the measured margin less one 256 B step: a ratchet). Second round: the card task's poll frames (the volume and the decoder no longer move by value; `idle`'s and start-up's children are futures of their own), .bss −512 B. Lead: soak, a Vorbis seek, the Authenticator, card hand-over to USB (session entry 2026-11-25 "VER-10: card task frames") |
 | SYN-1 | **done (host)**; on the player since SYN-3 | `orpheus-synth`: band-limited oscillators (polyBLEP/BLAMP, sine, wavetables, white/pink noise), 2–4 operator FM (8 algorithms, feedback), ADSR (linear/exponential), pitch envelope, SVF LP/BP/HP, LFOs (Hz or tempo sync), 16 voices + 4 fade-out tails with stealing, mono legato glide, sample-accurate events, 6 drum voices, delay/chorus/reverb sends, soft limiter; 69,040 B engine; golden hashes equal at opt-level 1 and release; player estimate: 16 saw-lead voices ≈ 79 % of 144 MHz (session entry 2026-11-25 "SYN-1") |
@@ -94,155 +95,630 @@ of every session. Newest entries first in §3.
 | VER-4 (settings store keys) | **done, on the player** (store mounts on every boot since the 2026-11-26 read-race fix; owner's settings intact) | Store index 128 → 192 keys at 4 B a slot (was 8), same NOR format both ways (fixture from the old code, byte-equal images); cache write marks unlimited; 131 keys in use with every app (61 free), firmware 129; sector ceiling ≈ 209 settings keys (256 cannot fit one sector); .bss −1,248 B, stack margin 5,664 B; compaction no longer re-blesses a rotted value (session entry 2026-11-26 "VER-4: settings store index") |
 | UI-NP | **done (host + simulator + firmware built), not yet on the player** (2026-11-28) | Now Playing (owner 2026-11-28): the file's type and properties (codec + queue place, sample rate, bit depth, bit rate) right of the art; "Artist – Title" on one full-width line above the progress bar, a marquee when too wide (still, with "…", under reduced motion); album no longer on the normal-size Standard view. 12 new and 24 changed goldens; code window 10 B free |
 | FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
+| UI-7, UIFIX | **done (simulator)** | Screens against plan and manual; contrast 4.5:1; cut texts; drawing bugs. Larger gaps listed in the entry of 2026-12-26 |
+| AU-10, AU-11 | **on in the firmware**; checksums right on the player; user check 43 | AAC-LC, ALAC, WavPack, Monkey's Audio |
+| AU-12b, UI-4b | **on in the firmware**; most of it seen on the player; user check 44 | Playlists, CUE sheets, Delete, Go to folder |
+| AU-6 (rest), DSP-96 | **on in the firmware**; speed and 96/192 kHz measured on the player; user checks 45, 46 | Speed 0.5× to 2×, fades, Levels; refusal or slowing down of what is too much |
+| AU-14b | **on in the firmware**, not run on the player; user check 47 | Thumbnails, full size, wallpaper, Delete |
+| BOOK-3 | **on in the firmware**, not run on the player; user check 48 | Read aloud |
+| BOOK-GAP | **on the player**; `card-late` off, not run | Book steps bounded beside music |
+| RAM-1 | **on the player**; user check 49 | One owner at a time for shared memory |
+| FS-CUT | **done (host)**; write speed on the player not compared | Power cuts at any sector write |
+| OTP-2b | Journal on in the firmware, not run on the player; `otp-entry` off; user checks 50, 51 | Text entry, accounts by hand, passphrase |
+| UI-6b | **done (simulator)**, feature `remote` off; user check 52 | Presentation remote over USB |
+| JACK-0, 1, 3; JACK-2 | **done (simulator)**, features `jack`, `ir` off; user checks 53 to 55 | Generator, Peripherals, IR remote |
+| UAC-0 | **done on the player** (2026-12-25) | Bring-up: OUT, feedback and IN work at once |
+| UAC-1…4, UAC-B | **done (host)**, feature `usb-audio` off: the loader is missing; user check 56 | USB sound card |
+| GAME-SND | **done (simulator)**, feature `game-sound` off; user check 57 | Sound effects of the games |
+| MEAS-1, 2, 4 | **done (host)**, feature `meas` off; user checks 58, 59 | Measuring runs for M13 |
+| PG-4 | **on the player**; places of the last round measured in part | Code banks, places in the code cache and their checks |
+| AU-13c | **done (simulator)**, feature `voice-rec` off: 156 B of resident memory too much; user check 66 | Speex, pre-record, monitor; files before 2 GiB are on |
+| SEQ-FW | **done (host)**, feature `seq` off, not run on the player | The Sequencer in the firmware |
+| SAFE-SAVE, QUEUE, TXT-1 | **on in the firmware**; saves beside music seen on the player | Small files replaced whole; a queue item knows its file; names typed on the player |
+| REC-FIX, TAPE-2 | **on the player**; recordings on the old card still have gaps; no tape run since the fix; user check 42 | Recordings without a reset, lost sound said |
+| REST-1 | **on the player**; its last limits not measured again | Every loop of card work gives thread mode its turn |
+| GAPS-1 | **on in the firmware**; the packed settings seen on the player; user checks 62 to 64 | Lyrics, alarm sounds, Month, Home's order, Diagnostics' checks |
+| BOOK-FIX, FORK-1 | **on in the firmware**, not run on the player; user checks 60, 61 | Books and the card; covers in pieces, the computer at the cable |
+| FLAC-BLK, REFILL, MP4LONG, OGG-LEN | **on the player**, measured | Dense songs and joins without a loss; the length of Ogg songs |
+| RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT, NPFORMAT | **in the candidate**; measured or seen on the player (branch `wp/device`) | ALAC's reserve of sound, the next song prepared in short steps, the format on Now Playing |
+| REL-1 | **done (host)**; nothing published | Release files on the website, `cargo xtask release`, the Install page's four ways |
+| BOOT-1 | **done**, 2026-12-31 | Our boot record starts the owner's player: 30 of 30 restarts, a hang ends in recovery, 2 starts from power-off by the owner ("Worked normal") |
+| FORK-2 | **done (host)**; no first install or restore on a real player | First install in the browser, our own boot payloads |
+| VER-2, VER-5, VER-11 | **done (host)**; the runs on the released code are open | Tests for the uncovered code, sanitizers, the verification report |
 
 ## 3. Session log
 
-### 2026-12-31 — SYNC-1: merge of the original repository, `d72b252e` (worker, no hardware)
+### 2027-01-02 — USB-W2 and DEP-1 on a player: 0.1.1+ac75b8f2 (owner's player of the fork)
 
-12 commits of `timschmidt/orpheus` since `162afc97`: BT-2 (Bluetooth silent
-at playback start, link shown as not connected), FLAC `metadata()` skipped
-once done, long list names scroll in whole font pixels, interrupts masked and
-`dsb` around the ADFU mailbox write, `xtask size --per-app --json`, funding
-file. Conflicts only in this file and in the usage text of `xtask`; both
-sides kept. The merge does not touch the card or USB code; the fix below adds a
-few cycles to the card's DMA interrupt. Throughput **not measured**.
+Updated from `0.1.0+8f78c6b9` with the install page (Chrome, MacBook Pro);
+the update worked. Card reader, 100 MiB written, remounted, read back, four
+times: **4 of 4 equal**, no USB error or reset in the Mac's log meanwhile,
+480 Mb/s, clean eject.
 
-* **Stack margin**: the merge alone failed `stack --check` (4,008 B, budget
-  4,096 B). No path got deeper (13,656 B); `wdt::reboot_keep_count` grew by
-  4 B (`dsb`) and the resident image, 61,424 to 61,432 B, took one more 256 B
-  step from the stack. Fixed: the ten DMA completion handlers share one
-  `dma::on_irq` (each held a copy; now a few cycles more per interrupt).
-
-| | before (`f5a9cba7`) | merge alone | with the fix |
-|---|---|---|---|
-| resident (budget 61,440 B) | 61,424 B | 61,432 B | 61,232 B |
-| stack margin (at least 4,096 B) | 4,264 B | 4,008 B | 4,264 B |
-
-* Passed: fmt and clippy (both workspaces), host tests 2,485 (goldens
-  included), pagelink, codecs (without the Opus RFC 8251 vectors: host not
-  reachable), fuzz smoke on stable, settings matrix, brand, site, build,
-  size, check-resident, stack, `boot-emu`, wasm.
-* **Not run**: everything on a player (the DMA handlers serve audio, card
-  and display: listen and copy a file after the first install), cargo-fuzz (no nightly).
-
-**On a player** (2026-12-31, `8f78c6b9`, updated from the web page on a
-MacBook Pro by its owner; back 3 s after the restart, 480 Mb/s):
-
-* 100 MiB written and read back 4 of 4 times, copies equal, no USB error in
-  the runs: written 8.0–8.5 MB/s (mean 8.2; before 8.2), read 15.8–16.3 MB/s
-  (mean 16.0; before 15.7). The card's file system unchanged.
-* **Open**: at the first card reader start a READ failed 2.3 s after the
-  connection (21:05:07, EP 0x81, 0 bytes); the Mac reset the bus and went on.
-  Not in the next 3 starts, nor in 5 starts of the older builds that day. Too
-  few to tell whether the build matters; not explained.
-* After a plug-in the Mac often needed 1 or 2 more tries to set the player up
-  (about 3 s), and the port lost the cable for a moment twice: contact
-  suspected, not proven.
-* **Bluetooth** (2027-01-02): the owner reports that it works well with
-  Bluetooth headphones now.
-* **Not run**: `dev suite`, `dev usb-cancel`, `dev msc-bench --check`.
-
-### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
-
-* **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct
-  port): 100 MiB written and read back, 2 of 4 runs failed. (1) 17:48:11: two
-  "transaction errors" on EP 0x02, two bus resets, writes retried. (2)
-  17:50:22: a WRITE got no CSW; after the Mac's 30 s time-out EP0 did not
-  answer either; the liveness check re-initialised the controller
-  (`usb: recovery (recover-setup)`), the Mac lost the mounted card. The good
-  runs: 7.9–8.3 MB/s written, 14.8–15.1 MB/s read, copies equal. The card's
-  file system was clean in the read-only checks after them. (3) 18:04:09: the
-  cable was out for 2.6 s with the card mounted; after it came back the main
-  executor made no progress and the watchdog reset the player.
-* **Found in the code**: after a failed bulk transfer the transport sent
-  neither a CSW nor a stall, and took the rest of the data for commands
-  (the 30 s of (2)). Such an error coming back at once would also loop
-  without returning to the executor, which fits (3); **not proven**.
-* **Likely trigger, not proven**: the governor changed the core's level
-  between commands, and every switch passes through 24 MHz, where USB does
-  not work (U-PWR-5). The `--levels` test had found no drop, but on an idle
-  link.
-* **Changes**: the level is pinned (`CARD_HS_CAP`, 144 MHz) for the whole card
-  reader and USB Drive session (`regress_no_clock_switch_while_the_card_
-  reader_runs`); a transport error stalls both endpoints until the reset
-  recovery (`Bot::fault`, `recovered`; `regress_a_failed_write_stalls_until_
-  the_reset_recovery`) and always sleeps first; data where a CBW belongs is
-  such an error.
-* **For the next time**: the log says `usb: transfer failed <word>` (FIFO,
-  kind, `DMA_STAT`; `usb::bulk_fault`) and `fw: main stuck at <pc>` when the UI
-  has not moved for 3 s; `0x137C00` keeps thread mode's last PC over a reset.
-* Resident 61,424 B, `.bss` 146,704 B, stack margin 4,264 B, room for code
-  35,757 B.
-* **On the same player and Mac** (`0300e0de`, with DEP-1; installed from the
-  web page, 2026-12-31): 100 MiB written and read back **8 of 8 times**, copies
-  equal, no USB error, reset or disconnect; written 7.8–8.4 MB/s (mean 8.2;
-  before 8.1), read 15.4–16.3 MB/s (mean 15.7; before 15.0, two runs). 1.17 GB
-  read in 71 s, checksums equal. The high-speed link and its descriptors work
-  with embassy-usb 0.7. Eight runs do not prove the clock was the cause.
-* **Open**: (a) the replug with the card mounted (3) has not been repeated;
-  (b) after the update's restart the player came back once at 12 Mb/s
-  (18:33:25, a drop of 75 ms, cable detected all the time), and at 480 Mb/s at
-  the next connection; short drops with the cable detected were also seen
-  before the update (18:15:37); (c) not run: `dev suite`, `dev usb-cancel`,
-  `dev msc-bench --check`, keyboard, sleep and wake.
-
-### 2026-12-31 — DEP-1: Embassy releases of 2026-12-07 (worker, no hardware)
-
-`embassy-time` 0.5.1 → 0.5.2, `embassy-time-driver` 0.2.2 → 0.2.3,
-`embassy-sync` 0.8 → 0.9, `embassy-usb` 0.6 → 0.7, `embassy-usb-driver`
-0.2 → 0.3, in both workspaces, the bring-ups and the fuzz crate.
-`embassy-executor` 0.10.0 and `embassy-futures` 0.1.2 are the latest.
-Run on a player since: see USB-W2 above. What changed in Orpheus:
-
-* **USB driver** (`atj2157_hal::usb`; 06 §2.2, §2.6): the control pipe is
-  part of `Bus`; `poll` reports bus events first, then a waiting SETUP. The
-  USB-W1 protections are kept (guard on the SETUP read, overtaken stages
-  given up). New: a control stage is also given up at once when a suspend
-  cuts it off, and an endpoint is enabled and disabled on its own (before:
-  one flag for all, never cleared by "configuration 0").
-* **Speed**: embassy-usb now describes the endpoints for the speed it is
-  told at a reset. Whether `DMCR` already shows high speed when the reset
-  interrupt comes is **not known**; so the first SETUP after a reset checks
-  it and the reset is reported again with the right speed if need be (host
-  model: `the_first_setup_corrects_the_speed_of_the_reset`). At full speed
-  the bulk endpoints are now described with 64 B, before with 512 B, which
-  USB forbids.
-* **Wakers**: embassy-sync's `AtomicWaker` no longer takes a critical
-  section. `audio::PCM_WAKER` and `speech::RT_WAKER` are woken from thread
-  mode and registered by the RT executor above it: preempted inside `wake`,
-  `register` would wake its task again and again and the `wake` never end.
-  All of them use `CriticalSectionWaker`, the old code (and 4 B less each).
-* **Keyboard**: `poll_ms` 4 → 1, so that high speed keeps the bInterval 4
-  (1 ms) tested on the player; full speed goes from 4 ms to 1 ms.
-* **RAM**: the signals, the USB device and its endpoints grew. The three
-  descriptor buffers are now as long as the largest personality needs
-  (512 → 308 B, `descriptor_buffers_hold_every_personality`).
-  `CriticalSectionRawMutex::lock` (60 B, no longer inlined) is resident:
-  paged it was one line more in `games-io` and `synth-render`.
-
-| | before (`162afc97`) | after |
+| | `0.1.0+8f78c6b9` (2026-12-31) | `0.1.1+ac75b8f2` |
 |---|---|---|
-| resident (budget 61,440 B) | 61,324 B | 61,416 B |
-| `.bss` | 146,792 B | 146,696 B |
-| stack margin (at least 4,096 B) | 4,256 B | 4,264 B |
-| room for code (at least 16,384 B) | 42,467 B | 36,876 B |
-| cluster `usb-msc` | 11,524 B, 12 lines | 11,936 B, 12 lines |
+| written | 8.0 to 8.5 MB/s | 7.2 to 7.7 MB/s |
+| read | 15.8 to 16.3 MB/s | 16.1 to 16.6 MB/s |
 
-Merged with WEB-3 (`12dd4263`, 2026-12-31): resident 61,424 B, `.bss`
-146,704 B, stack margin 4,264 B; the descriptor buffers are DEP-1's.
-Host tests 2,475 passed, `boot-emu` 20 of 20, clippy, fmt, brand, site and
-wasm pass.
+Writing is about 8 % slower. **Cause not known**: between the two lie 0.1.1's
+changes, the merge and DEP-1's rewritten bulk path; `dev msc-bench` was not
+run. One MODE SENSE (10) failed as the card reader started; the Mac mounted
+the card as writable. Not run: `dev suite`, `dev usb-cancel`, sleep and wake,
+USB keyboard. Music and Bluetooth: the owner has yet to say.
 
-Gate: host tests 2,430 passed, clippy and fmt (both workspaces), brand,
-site, settings matrix, pagelink self-test (emulator), codecs (without the
-Opus RFC 8251 vectors: host not reachable), fuzz smoke on stable, build,
-size, check-resident, stack, wasm. **Not run**: `dev hil smoke` and
-everything else on the player, cargo-fuzz (no nightly).
+### 2027-01-02 — DEP-1: Embassy releases of 2026-12-07 (host; not run on a player)
+
+`embassy-time` 0.5.2, `embassy-sync` 0.9, `embassy-usb` 0.7,
+`embassy-usb-driver` 0.3, in both workspaces, the bring-ups and the fuzz
+crate. The same change, on the code of 2026-12-31, runs on a player since
+then (fork anibarro/orpheus; file copies, Bluetooth); **this version, on top
+of 0.1.1, does not**.
+
+* **USB driver** (06 §2.2, §2.6): the control pipe is part of `Bus`; `poll`
+  reports bus events first, then a waiting SETUP. USB-W1's protections and
+  UPD-TURN's turn for the other tasks are kept. A suspend, too, cuts a
+  control stage off; an endpoint is enabled and disabled on its own.
+* **Speed**: the endpoints are described for the speed of the bus (full
+  speed: bulk 64 B, was 512 B, which USB forbids). The first SETUP after a
+  reset checks the speed, and the reset is reported again if it was wrong
+  (`the_first_setup_corrects_the_speed_of_the_reset`).
+* **Wakers**: embassy-sync's `AtomicWaker` takes no critical section any
+  more: preempted inside `wake`, `register` in the RT executor above it would
+  wake its task for ever. All use `CriticalSectionWaker`, the old code.
+* **Keyboard and remote**: `poll_ms` 4 → 1; high speed keeps bInterval 4
+  (1 ms), full speed goes from 4 ms to 1 ms. The sound card's descriptors
+  are the same bytes (`tests/uac/`).
+* **`usb-msc`** was 300 B over its 13 lines: the device is put together in
+  `msc_device`, in `[cold]`, and `read_exact` no longer falls back to packets
+  for a buffer that no caller has.
+
+| | 0.1.1 and USB-W2 | with this |
+|---|---|---|
+| resident (budget 61,440 B) | 60,664 B | 60,712 B |
+| `.bss` | 142,164 B | 142,100 B |
+| stack margin (at least 4,096 B) | 8,468 B | 8,476 B |
+| room for code (at least 16,384 B) | 34,958 B | 32,992 B |
+| common code pages free (at least 4) | not noted | 4 |
+
+Gate, with USB-W2: host tests 4,063 passed, 12 ignored;
+clippy, fmt, settings matrix, brand, site, pagelink, codecs (without the Opus
+RFC 8251 vectors: host not reachable), fuzz smoke, build, size, stack,
+check-resident, `bank-run`, `boot-emu`, wasm, the web installer's tests.
+**Not run**: `dev hil smoke` and everything else on the player.
 
 **Before this goes on a player for daily use**: `dev suite`, `dev
-usb-cancel`, and **`dev msc-bench --check`**: the effect on the card
-reader's throughput is not measured. Look at `lsusb -v` too (bulk 512 B at
-high speed; 64 B behind a full-speed hub). **User check 43**.
+usb-cancel`, `dev msc-bench --check`; user check 43.
+
+### 2027-01-02 — USB-W2: large copies over the card reader (host; the fix ran on a player in another build)
+
+* **Seen on a player** (2026-12-31, fork anibarro/orpheus, before the fix;
+  MacBook Pro): 2 of 4 copies of 100 MiB failed. Transaction errors on EP 0x02
+  and bus resets; once a WRITE got no CSW, and the Mac lost the card after 30 s.
+* **Likely cause, not proven**: the governor changed the core's level between
+  commands, and every switch passes through 24 MHz, where USB does not work
+  (U-PWR-5). **Found in the code**: after a failed bulk transfer the transport
+  sent neither a CSW nor a stall, and took the rest of the data for commands.
+* **Changes**: `CLOCK_CAP` below Max pins the level (the governor and
+  `raise_to_floor`) for the whole card reader and USB Drive session; a
+  transport error stalls both endpoints until the computer's reset recovery
+  (`Bot::fault`, `Bot::recovered`), sleeps before it goes on, and is logged as
+  `usb: transfer failed <word>` (`usb::bulk_fault`).
+* **On that player with the fix, on the code of 2026-12-31** (`0300e0de`,
+  `8f78c6b9`): 12 of 12 copies equal, written 8.2 MB/s, read 15.7 to 16.0 MB/s,
+  as before. One READ failed once just after a start of the card reader; the
+  Mac went on. This version, on top of 0.1.1, has **not run on a player**.
+
+### 2026-12-31 — 0.1.0: the candidate, the gate and the suite (lead)
+
+* **Candidate**: `a5d201b5`, build `f387ae85ceba5f5c3491d317f737dba5`. It replaces
+  `bb09550b` (build `e95005163689e3fda13b224aa046133a`), whose program could not
+  take an update over USB from a host that sends without pauses: 4 of 4 broke off
+  by the watchdog after 5 to 6 s (UPD-TURN, `docs/status-inbox/UPDTURN.md`). Against
+  `bb09550b` it has one turn for the other tasks before each control request and the
+  speech cure below.
+* **Gate** on a400d6fb (the same firmware source): passed, every step and every fuzz
+  target, `tts_synth` too; `dev hil smoke` not run (`--no-dev`), the suite on the
+  player took its place.
+* **`a5d201b5` on the player** (both slots): `update-check` without pauses 3 of 3, and
+  once beside a playing song without a loss; an update takes 34 to 35 s with the
+  host's pauses, 31 to 32 s without (two code lines push each other out, UPDTURN.md;
+  cure on `post-0.1`); the Update screen installed it from the card. Beside music no
+  loss: ALAC 48/24 and 48/16 over their joins, FLAC 48/24, browsing (least headroom
+  once 44, before 88). Suite: 33 passed, 2 skipped (not in the image), 0 failed, with
+  the journeys that wait; `radio`, `fm_level`, `authenticator` left out. Vault and
+  settings unchanged.
+* **Why it was seen late**: the install script always started the old image first, so
+  no new image had ever written an update. `xtask dev update-check` is the check for
+  it; `docs/dev/how-to/release.md` asks for it.
+* **Gate** on 273fbd11 (program of `bb09550b`): every step passed except the fuzz target `tts_synth`: after a
+  text with nothing to speak in it the `Speaker` never says that it is idle.
+  Harmless for the screen reader; read aloud stayed on, silent. The cure is in
+  `a5d201b5`. The five targets behind it were run on their
+  own, 60 s each, and passed.
+* **Suite on the player**: run 1: 31 passed, 2 skipped (not in the image), 3 left out
+  (`radio`, `fm_level`, `authenticator`). Run 2: `files` and `nowplaying` failed: the
+  card is slow right after the suite's upload; the journeys now wait (d528b1f7). Both
+  runs on `bb09550b`.
+* **Since ed00c06f in the firmware**: ALAC at 192 MHz from its first second (RINGALIGN,
+  below), Now Playing's format (NPFORMAT), and a damaged Monkey's Audio header whose
+  sizes went past 64 bits (`d1759095`, fuzz target `ape`).
+* **On GitHub**: earv1's pull requests #4 (moving text in steps of whole font pixels)
+  and #5 (`xtask size --per-app`, `--json`) are merged (098723d6). They are not in the
+  candidate.
+
+* **BOOT-1 on the player** (log `docs/status-inbox/DEVICE-2026-12-25.md`): sector 0 holds
+  our stage 1 (`b928a1d1…`), 0x7DF400 our stage 2 (`ab5674a9…`). 10 of 10 restarts of each
+  kind (normal 3.7 to 4.3 s, watchdog 5.7 to 6.6 s, recovery 13.8 to 13.9 s); the hang made
+  on purpose ended after 13.9 s from RAM and after 12.0 s from the flash. Vault and settings
+  unchanged. The owner started it twice from power-off: "Worked normal".
+
+* **Soak** `mixed` on `a5d201b5`, about 71 min, volume 0, radio and recording left out:
+  passed. 0 underruns (least headroom 68 frames), 0 card errors, no restart, at most
+  4,351 line loads/s.
+
+**Open**: the gate on the last commit; the player's rows of
+`docs/verification/report-2026-12.md` §8.
+
+*Place for the player's entry on `ed00c06f`, `fe7c767f` and `bb09550b`: it comes with
+the branch `wp/device`.*
+
+### 2026-12-31 — NPFORMAT: Now Playing kept the last song's format (simulator)
+
+After a join or a skip into another format the screen still said "Opus, 48 kHz" beside
+the new title (seen on `fe7c767f`). The title is known first, the format only once the
+decoder is open, and nothing asked for a drawing then. Now the column right of the
+cover is drawn again, the cover is not read again. Details had the same fault; a song
+opened paused kept the length of the one before. Both cured, with `regress_` tests in
+`sim/tests/redraw.rs`. In `bb09550b`.
+
+### 2026-12-31 — RINGALIGN: ALAC at 48 kHz has more sound in reserve (host)
+
+* **Alignment**: the next song's bytes lay in the stream ring right behind the last one
+  of the song before, for three of four lengths at no multiple of 4. The card's DMA
+  does not write there, so every sector was a command of its own, to the song's end:
+  41 for a block of ALAC instead of about 6. Up to 511 bytes stay free before the next
+  song now (`StreamRing::pad`).
+* **The clock**: one ALAC block is one decoder call of about 20 ms at 144 MHz. The
+  governor sees half the time idle and stayed there. A first rule raised the clock after
+  long calls; it did not fire in every run, as such calls can end in want of data. ALAC now
+  has a floor of 192 MHz from its first second (`7ced9150`). Battery saver stays pinned.
+  By the governor's power model, an estimate, the core takes 10.0 mW and not 8.2.
+* Measured (device log, `wp/device`): joins of 48/24 had 80 to 208 frames left on
+  `50c96709`, 736 to 744 on `ebefbdad`; long songs on `fe7c767f` 9 of 9 without a loss.
+
+### 2026-12-31 — PREP-REST, PREPSPLIT, PREPSECT: the next song is prepared in short steps (host)
+
+Preparing a long ALAC beside another took steps of 32 to 52 ms where 26 to 29 were
+allowed, and lost up to 588 frames (`50c96709`). Three causes, one after another:
+
+| Package | Cause | Now |
+|---|---|---|
+| PREP-REST | the card rested 5 ms before a command for thread mode, up to three times in a step | no rests while the next song is opened and prepared |
+| PREPSPLIT | the way through the FAT and the look itself were one step, let in by what a cheaper look had cost | two chores (`prep:way`, `prep`), each with a budget; a look's need is never taken below 20 ms |
+| PREPSECT | a window read from the middle of a sector was 17 card commands, 15 of them for single sectors | it begins with a sector: 1 command; all looks into a song of 31 MB 108 → 28 |
+
+The host's disk (`orpheus_fs::host::TimedDisk`) counts such commands as the player's
+card does now; before, the counts on the host were too low. Measured on `ed00c06f`
+(device log, `wp/device`): 8 of 8 joins of 48/16 without a loss, 74 to 101 ms of
+preparing in all, 170 to 202 before.
+
+**Open**: a card that stops for 20 ms in a look is still heard. The first look (30 to 42
+ms) is one piece. The next song is prepared 80 s ahead and not 40, because the question
+whether a song plays at another speed asks for its memory and not its speed.
+
+### 2026-12-30 — REL-1: a first release, all but publishing it (host)
+
+The owner's decision: the website offers first install, update, backup and restore. As
+built: 09 §5; steps to publish and to take a release back: `docs/dev/how-to/release.md`.
+
+* `site/release.toml` names one release with the checksum of each file; the Pages
+  workflow fetches and checks them, and fails rather than publish a site without them.
+  No entry now, so the page says that there is no release.
+* `cargo xtask release [--draft]` makes the files, the manifest and the notes.
+* The Install page has its four ways and says the next step after every error. Fixed on
+  the way: *Start the other firmware* was offered whatever the slots held.
+* `docs/dev/test-install.md` and an issue form for volunteers.
+* The release notes, the manual and the site say the same things (`CHANGELOG.md`
+  `[0.1.0]`).
+
+**Nothing is published, tagged or uploaded.** Not run: a player, real WebUSB, the
+workflow itself, the Linux programs of a release (the musl targets are not installed),
+a release that is no draft. A first install from the original firmware needs a Linux
+computer once.
+
+**Open for the owner**
+
+* Which stage 1 other people get: ours, after it has started a player from power-off
+  (BOOT-1); else `ym03boot1`, which has the longer record, starts a damaged stage 2 too,
+  and needs a licence statement.
+* `[OPEN: …]` in the changelog: the tested players; the day the released files were
+  tried; a tape of more than 20 minutes.
+
+### 2026-12-30 — BOOT-1: our boot record for the owner's player (host; not run on a player)
+
+**Prepared, nothing run.** The owner's decision: PLAN §5, D-15. Checklist for the player,
+the owner's start from power-off, the way back, and the texts for after the test:
+`docs/status-inbox/BOOT-1.md`, which stays until it is done.
+
+* **Stage 1 has a guard**: the second start after one that hung goes to USB recovery.
+  These bytes are new; what ran on the contributor's player were older ones.
+* **`install-stage2`** wrote upwards, so a reset in the middle left a stage 2 with a good
+  magic and no code, which the present stage 1 starts every time. The magic now goes
+  first and comes last (a test over every cut).
+* `dev install-boot --stage1 orpheus|ym03boot1 [--check]`, `dev stage1-ramtest`,
+  `dev boot-restarts`.
+* A power cut at each of the 17 steps of writing sector 0, both ways, ends in USB
+  recovery or a start: 34 of 34 with the ROM's own code in an emulator.
+
+**Known and left**: no way out without opening the case if the first 22 instructions of
+stage 1 hang, or if the watchdog does not run after power-on and stage 1 or 2 hangs too.
+
+### 2026-12-31 — The packages of 25 to 31 December, collected from the inbox
+
+The entries of this collection replace files of `docs/status-inbox/`: those from
+here to "FORK-2", and SAFE-SAVE, QUEUE, TXT-1, VER-2, SEQ-FW and AU-13c further
+down. REL-1, RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT and NPFORMAT have entries of
+their own above (`git show 38d2298c:docs/status-inbox/REL-1.md`). Left
+out: image sizes between two merges, finished merges, lists of passed checks, and
+steps for the player that are done. The full texts are in git: `git show ed00c06f:docs/status-inbox/REST-1.md`.
+
+**Corrected since they were written.** The entries say what holds now.
+
+* `clk=` in `status` is the synthesiser's own step, not the clock. The clock is
+  `cpu=`, or word 19 of `STATS`. Every "144 MHz" beside a FLAC figure rested
+  on it and is gone.
+* Until `7ef9f22d` each `status` held the audio task for 11 to 16 ms. So the
+  losses counted in FLAC on `48b5ca9e` and `0841bbb5`, and those at joins up to
+  `8a4c4e5b` (asked every 80 ms), came at least in part from our own polling.
+  A join without a loss stands. Losses are now read from the counters alone.
+* FLAC does not decode twice because of the new refill rule. Decoding took a
+  larger share on `ed889c7c` because the clock was lower (96 MHz).
+* ALAC's thin moments at 48 kHz came from card reads to addresses that are no
+  multiple of 4 (RINGALIGN, PREPSECT, above), not from the decoder.
+
+**On** by default at ed00c06f: speech, books, read-aloud, playlists, wavpack,
+ape, alac, aac, speed, photos, names. **Off**, each alone with the default
+features on `4423a222` (12-30; limits: 4 pages free, resident 61,440 B less
+500 B):
+
+| Feature | Room for code | Pages free | Resident | Fits |
+|---|---|---|---|---|
+| none of them | 70,812 B | 8 | 60,424 B | yes |
+| `remote`; `otp-entry` | 66,566; 68,322 B | 8; 8 | 60,588; 60,456 B | yes |
+| `game-sound` | 68,368 B | 8 | 60,584 B | five functions without a place beside the synthesiser |
+| `seq`; `meas` | 51,448; 55,704 B | 6; 6 | 60,712; 60,464 B | yes |
+| `usb-audio` | 58,304 B | 7 | 60,728 B | yes, but `run_uac` does not load its overlay: **do not install** |
+| `voice-rec` | 53,246 B | 6 | 61,096 B | 156 B of resident too much |
+| `jack`; with `ir` | 42,624; 35,554 B | 5; 4 | 61,016; 61,200 B | 76; 260 B of resident too much |
+
+`remote` with `ir` and `otp-entry` does not fit, nor did any larger set tried.
+
+**Still in the inbox**: BOOT-1 (the checklist); AU-13c, SEQ-FW, INTEGRATION, UAC-0-device, UAC-2-device
+(sources name them; steps for the player); UI-6b-device (steps); the log
+DEVICE-2026-12-25 (source of the verification report); PG-4, VER-5, BOOK-FIX,
+OGG-LEN, MP4LONG (unmerged branches write to them).
+
+### 2026-12-31 — The player from 25 to 31 December (worker, player)
+
+All figures: `docs/status-inbox/DEVICE-2026-12-25.md`; what is said here of
+`48b5ca9e` and later is in its state on `wp/device` (da015a63). The card is an old
+one of 1.9 GB at 24 MHz that stands still for up to 1.15 s inside single writes
+(01 §9). Slot B keeps the old image `0841bbb5` (build
+`4b7d7107`).
+
+**Found on the player and fixed**
+
+| Fault | Before | After |
+|---|---|---|
+| Format card failed; an unreadable card could not be formatted | the driver gave up at 1.0 s, the card was busy for 1.15 s | limit 4 s; passes |
+| A change of equaliser or bass dropped the sound for 50 ms to 0.5 s | every time (`0841bbb5`) | 0 of 15 changes in Vorbis, none in MP3 (`410173e2`) |
+| A track started while a book is laid out reset the player | 3 of 5 | 0 of 10 |
+| Hybrid Opus: the clock never rose | 30 to 40 underruns or a reset | 0 to 6 underruns, no reset (`7803083b`) |
+| A stream too heavy for the clock reset the player | 2 of 2 at 192 MHz | the playback loop gives thread mode its turn; the file is given up (`603fc046`) |
+| A bulk upload cut off by the computer hung the player | 4 of 4 | 0 of 12 (`be8182b1`) |
+| Now Playing woke the UI 17 to 20 times a second | MP3: 192 MHz, 30 % idle | 96 MHz, 56 % idle (`e4c4f8d0`) |
+| Deleting a file of 105 MB reset the player | reset | no reset, 6.5 s, longest answer 0.83 s (`4aa149d8`) |
+| Thumbnail of a JPEG of 7195x5897 reset the player | reset (`b0169fb2`) | 25.3 s (`ac26c5d4`); the PNG in full view 25.9 → 4.4 to 7.7 s |
+| Joins of Vorbis at 48 kHz | 42 of 42 at 144 MHz with a gap (`1a2c24e8`) | 0 of 20 (`ac26c5d4`, `97aa4ae9`, `48b5ca9e`) |
+
+**Playback now** (volume 0, Automatic, songs of 4.5 minutes, counters alone;
+least sound left in the DAC, in frames)
+
+| | Image | Losses | Least left |
+|---|---|---|---|
+| FLAC 48/24, 1.94 Mbit/s, 150 s | `ed889c7c` | 0 in 3 runs | 524 |
+| ALAC 48/16, 1.18 Mbit/s, 150 s | `ed889c7c` | 0 in 3 runs | 368 |
+| Joins into M4A and ALAC, large tables and 90 minutes too | `7ef9f22d` | 0 of 18 | 944 at the join |
+| Scrolling a list at 12 rows a second, 60 s | `7ef9f22d` | 0 | 484 (ALAC) |
+| Long ALAC 48/16 into the same, after a seek | `50c96709` | 2 of 5 (76, 588 frames) | |
+| the same | `ebefbdad` | 1 of 5 (20 frames) | |
+| the same | `4a418d32` | 0 of 7 | 108 |
+
+* **Card reader**, 64 MiB written over one file in place: 2.38 to 2.66 MB/s on
+  `48b5ca9e`, 2.47 to 2.75 on `0841bbb5`; read back 8.4 to 8.7. The card's own
+  time is 86 to 88 % of it; outside it 4.0 against 3.2 s, with twice the line
+  loads. New files: 3.1 to 4.4 MB/s.
+* **Settings and vault** were unchanged after every install; the sixteen
+  settings packed into new keys (GAPS-1) kept their values (`1a2c24e8`).
+* **Suite**: 27 of 31 on `1f8cb6f7` at first; the rest were the test's own files,
+  a mask, and one that passed on repeating. `radio` and `fm_level` are left out:
+  they play the radio aloud. No whole suite on `48b5ca9e` or later is in the log.
+* **Soak** `mixed`, 71.6 min on `4aa149d8`: no reset, but one gap of 65 ms.
+
+**Open**
+
+* That gap of 65 ms, 1.2 s into a new 48 kHz song (3 underruns by a request
+  served, 1 by the decoder). Cause not known.
+* `7ef9f22d`: 288 frames lost once after a seek past a song's end (a step of
+  preparing took 51 ms). `50c96709`: 10 and 12 frames right after a seek, 2 of 5.
+* The clock that Automatic picks for one song varies (96 or 144 MHz).
+* A folder without an index stays in the card's order while a song is loaded.
+* The first `playdir` within about 45 s of a start is refused; `dev put` right
+  after a start can time out and leaves the file broken (`stop` first).
+* Under overload a short press can count as a held one (seen with WavPack at
+  96 kHz).
+* Stereo FLAC in blocks of 8,192 samples does not play: 67,085 B needed, 64 KiB
+  there.
+* Battery saver: every gapless join has a gap (48 MHz). User check 65.
+
+### 2026-12-31 — PG-4: code banks, places in the code cache, and the checks that hold them (host and link)
+
+As built: 02 §3.7, §3.8; 07 §5.6. Details: `docs/status-inbox/PG-4.md`.
+
+* **Banks**: 16 of the 128 code pages are a window that eight groups of code
+  share (`books`, `games`, `pictures`, `auth`, `system`, `lists`, `radio`, `dev`).
+  This is what made room for playlists, the new formats, speed and Pictures.
+  Home, Now Playing, Files and Settings change no bank while they draw; the
+  most is 16 changes a frame (list of books), 16 µs each at 144 MHz. On the
+  player (`bd4869f9`, `43f2410b`): no fault, 0 changes in steady playback.
+* **Places**: a cluster of `hot.toml` names its lines. On the player, line
+  loads a second, old image → `29847454`: WAV 48/24 1,331 → 811, Vorbis 1,061 →
+  758, MP3 574 → 486, FLAC 547 → 554.
+* **Checks** in `stack --check`: no deadline code in a bank; `per-block` (no two
+  functions of one block on one line); `per-step` (line loads of a step of card
+  work or of a join: limit 60, joins 150, a few exceptions up to 120); `loops`
+  (from the image's own loops, no list needed). `bank-run` executes the
+  finished image in an emulated Cortex-M4.
+* **`loops` came from a fault on the player**: `speech::tap`, called for every
+  frame, lay on the mixer's line in `97aa4ae9`, and speech starved. With its
+  place the speech journeys pass (`8a4c4e5b`, `ed889c7c`).
+* The same bytes come out of every checkout (`same-bytes`).
+
+**Open**
+
+* `per-step` cannot tell when its traces are older than the code; a step of 254
+  loads passed that way. Way out: a hash of the traced sources.
+* `loops` does not see calls through pointers and most futures; the recorder's
+  and the tape's capture loops matter most.
+* `playlists::busy` is asked after every block and meets the 2:1 filter above
+  48 kHz, the time stretch, and at times Vorbis, ALAC and Speex: two line
+  loads each time.
+* Resident memory is the tightest limit. Cheapest gain: the first values of four
+  statics (`audio::SERVER`, `media::BROWSE`, `services::UI_BROWSE`, `UI_TEXT`),
+  13.8 KB of nearly all zeros; it needs one budget for `.data` and `.bss` together.
+
+### 2026-12-31 — FLAC-BLK: refills, and a `status` that held the audio task (host; measured on the player)
+
+* **The refill waits** until the decoded frames of a block are handed out, and
+  while 42 ms or more are left of a block for 48 ms ahead of the DAC
+  (`orpheus_audio::refill`). FLAC and ALAC decode a whole block in one call;
+  call and refill used to fall into one half of the DAC's ring. In the model a
+  block of 4,608 at 48 kHz may now take 31 ms with a refill of 13 ms (22 before).
+* **`status`** made its text in one critical section, with its code loaded from
+  the flash inside. It is masked piece by piece now (`7ef9f22d`): asked every
+  0.3 s, FLAC 48/24 keeps 548 frames, 60 to 160 before. **On an older image, no
+  `status` during a sound measurement.**
+
+**Open**
+
+* 24-bit FLAC above 14 KiB a frame stays tight: at 1.9 Mbit/s the model leaves
+  15 ms for the decoder.
+* A changed setting can compact the settings store: its sector erase masks
+  everything for tens of ms. Recordings are protected from it, playback is not.
+* What a song taught the governor (`Losses`) is forgotten at the next song.
+
+### 2026-12-31 — REFILL: a refill looks up only what it reads (host; cause and cure seen on the player)
+
+A file in two pieces lost sound where its second piece began, in every run: the
+read walked the whole FAT chain of the piece, 33 card commands in one refill
+(FAT32, 16 KiB clusters), 126 with 4 KiB. Now at most 2 or 3 (`Volume::known`,
+`find_on`). On the player a FLAC of 1.94 Mbit/s lost 824 and 884 frames there on
+`8a4c4e5b` (refill 36 ms) and nothing on `ed889c7c`.
+
+**Open**: `Volume::cluster_at` itself walks a piece to its end for every other
+reader. The library's scan would gain most: with 4 KiB clusters 58 commands to
+begin a song of 30 MB, where 1 or 2 would do. Seeking far on a FAT card still
+walks in one go.
+
+### 2026-12-31 — MP4LONG: the next song is prepared in time (host; joins measured on the player)
+
+An M4A needs 6 to 10 looks before its turn, and they came too late: into an ALAC
+of 90 minutes 3 of 3 joins lost sound on `48b5ca9e` (144 to 154 ms to open, `status` asked
+meanwhile). Now
+the next song is asked for 40 s before the end or at 256 KiB, one look a chore,
+one sector of the FAT a step (`Volume::read_near`). On `7ef9f22d`: 0 of 18 joins
+with a loss, 11 to 22 ms to open where it was shown.
+
+**Open**: the first look (30 to 42 ms) is one piece; Vorbis' setup header is read
+in one step; after a song of 12 s there is often no time.
+
+### 2026-12-31 — VER-5: ASan, Miri, a 32-bit `usize`, overflow checks (host)
+
+No memory error and no undefined behaviour in our code. Runs, commits and what
+was skipped: `docs/verification/report-2026-12.md` §4.
+
+* **Fixed**: with 32-bit addresses the fill of a gap in an exFAT file could
+  never end (`96875416`). An append to an exFAT log or to the infrared
+  favourites could write zeros over a whole gap (`ebac4783`, `d6d94b7e`).
+* **Tools**: `asan --lean` left out the tests behind features without a word;
+  asan, miri and host32 passed with 0 tests run; `xtask CMD --help` ran the
+  command (`gate` restarts the player). `cargo test` did not build in a fresh
+  clone.
+
+**Open**: the runs on the released code. Nothing in `fw/` runs under these tools.
+
+### 2026-12-30 — REST-1: every loop of card work gives thread mode its turn (host; first run on the player)
+
+Three watchdog resets in a week, and a fourth in a long tape, had one cause: a
+loop of the card task beside which the screen, USB and the watchdog got no turn.
+
+* **One account** of what thread mode is owed (`pace::owed_after`) and one helper,
+  `audio::rest()`, after every step of a loop. A step ends after one write
+  command or once 60 ms are owed. An awaited command rests for as long as pays
+  for what is owed. A source check fails on a loop without it
+  (`xtask/src/waits.rs`). As built: 02 §3.2.
+* **`rest`** on the developer channel shows the longest stretch; `dev suite` and
+  `dev soak` fail above 500 ms, beside sound above 1,100.
+* **On the player** (`ac26c5d4`) two were over: a folder's index 839 and 1,089 ms,
+  the library's update 1,051 ms, with single commands of 206 ms. Cause, by
+  counts on the host: up to 17 writes in one step. Since `9ce1fde5` one stop of
+  the card is 0.22 s in the model. **Not measured again.**
+* Fewer writes (sectors, before → after): the resume point 6 → 1; a file's
+  deletion, first step, 3 or 4 → 2; a cached picture 9 in a step → none.
+
+**Open**: `held` less its one command below 500 ms for a new folder's index,
+"Rebuild", pictures not seen before, deletions, pauses; the time of a library
+update and the speed of `fput` against `b0169fb2`.
+
+### 2026-12-30 — REC-FIX: recordings without a reset, honest about lost sound (host; measured on the player)
+
+* **FLAC from FM reset the player**: the encoder needed about 3,100 cycles a frame
+  in stereo. Now 440 (mono 1,012 → 195, WAV ADPCM 398 → 221; emulated, memory
+  that never waits). On `b0169fb2`: 180 s without a reset.
+* **Lost sound is said** at the end and in the log (`rec saved:`). An alarm rings
+  beside a recording (seen on `b0169fb2`, no gap more) and a tape.
+* **Halves of 35 ms lost** near the start (`1a2c24e8`): finding room ran 52 ms
+  without a wait. In steps of 8 clusters now; none lost since (`ac26c5d4`,
+  `97aa4ae9`).
+* The capture ring is in SRAM3 (the ADC's DMA writes there, 01 §9), the ring to
+  the card has 66 KiB.
+
+**Recordings on the old card still have gaps.** FM, WAV, milliseconds lost:
+
+| | 10 s, three times | 100 s |
+|---|---|---|
+| `ac26c5d4` | 2,664, 1,384, 888; later 6,922, 4,414, 1,541 | 2,769 |
+| `97aa4ae9`, small writes before the start (`71e8574b`) | 2,560, 1,776, 836 | 2,038, all in the first 4 s |
+
+What is left are the card's own stops of 1.1 s; why some 4 MiB blocks have them
+is not known (01 §9). Bridged at 44.1 kHz, stereo / mono, by the model: WAV
+0.31 / 0.62 s, FLAC 0.48 / 0.97, WAV ADPCM 1.32 / 2.71. The note after a
+recording with gaps names ADPCM; that it helps was not tried on the player.
+
+**Open**: a newer card was never measured. A start at a wholly free 4 MiB block
+is built and not merged (`wp/rec-place`, adb70485).
+
+### 2026-12-30 — TAPE-2: a tape on a slow card, the recording before the songs (host)
+
+A FLAC tape of 20 minutes lost 74.7 s on `b0169fb2` and then reset the player
+while a song of 525 s was cut out. Songs now wait while the card pauses and are
+saved after the tape ("saving songs"; OK held asks "Stop saving?"); a song that
+the ring overtakes is given up and counted. Model, 12 minutes of FLAC, seconds
+lost, before → after: good card 0.2 → 0.0, a card that pauses every 768 KB 251.5 →
+126.2, one that pauses after its writes moved 234.2 → 21.0 (nearest to the
+player's tape). As built: 05 §7.3.1 "Slow cards".
+
+**No tape has run on the player since.** First 5 minutes in FLAC and in ADPCM, then
+20, on an image with `tape-test`; user check 42. On the old card saving takes
+about as long as the songs last, or longer. **Not built**: an ADPCM ring file, a
+ring that grows instead of starting again.
+
+### 2026-12-30 — GAPS-1: gaps between plan and firmware (host; the settings on the player)
+
+Built and in the firmware: **lyrics** beside the file and in its tags (05 §7.1);
+the stopwatch over a restart; Properties of a queued track; Home's order; USB
+Drive's last three images; **the alarm's sound** (beep, music or radio, own
+volume, rising; a beep if nothing sounds within 6 s), which never becomes the
+player's own volume; Steps' Month tab (30 days); a slideshow over music, of
+pictures shown before; Diagnostics' checks (Keys, Display, Sound, Motion, Card
+speed). A row's label keeps half the row beside a long value.
+
+Sixteen settings share packed keys now; an older firmware started afterwards shows
+defaults for them. On the player (`1a2c24e8`) all sixteen kept their values, but
+all were at their defaults.
+
+**Language packs, measured, no code**: Russian needs about 39 KB and no font work,
+Japanese about 60 KB with a subset of the font; 581 and 632 texts to translate and
+a reader of each language come first. The player draws no Japanese at all today,
+file names included.
+
+**Open on the player**: underruns with lyrics open, Properties and a slideshow
+over FLAC; the alarm at volume 0, beside the radio and with Bluetooth headphones;
+Week in Steps the same as before. User checks 62 to 64.
+
+### 2026-12-30 — OGG-LEN: the length of Ogg songs (host; seen on the player)
+
+Vorbis, Opus and Speex showed `-0:00`, an empty bar, and made no automatic
+bookmark. The length now comes from the last page (`orpheus_ogg::length`, 04
+§2.1b): one read of 8 KiB more while the song is prepared, two at a fresh start
+and in the library's scan. None for cut, damaged or chained files. On
+`97aa4ae9`: Vorbis right after a start and a join, Opus after a start only; after
+a join it is fixed on the host since (`01905917`).
+
+**Open**: files already in the library get a length only when it is built anew or
+the file changes; the library does not read the tags of Ogg files; MP3 without
+Xing/VBRI and ADTS have no length (both are done on `wp/ogglen`, not merged).
+
+### 2026-12-30 — BOOK-FIX: books and the card (host)
+
+* A paused song no longer blocks a new EPUB; Play goes on where it was.
+* A read that fails is tried four times. If a read or write still fails, the
+  screen says so and the next opening prepares the book anew; before, the book
+  stayed short for good.
+* The place in a book is saved whole or not at all.
+* **Every book is prepared once more** at its next opening, because older texts
+  may have these faults or VER-2's. Place and bookmarks stay; if the text has
+  another length they go to the same share of it.
+
+**Open**: not run on the player. A book cut short had its place in the short text,
+so it opens later than where one was. User check 60.
+
+### 2026-12-30 — FORK-1: covers, names and the computer at the cable, from bertrandom/orpheus (host)
+
+From the public fork's branch `my-player` (Apache-2.0, by Bertrand Fan). A cover is
+drawn in pieces of 1 KiB as the sound allows; artist and title come from the
+library; the last cover stays until the next is ready; a running player notices a
+computer at the cable and asks what to do.
+
+**Left out**: names in Up next, the bookmarks and the resume point (a library
+search for each row); Home with three apps, the Home pictures, a build without
+Books and speech, the removal of the WebUSB landing page.
+
+**Open on the player**: 20 skips in Big art without an underrun (the needs of
+`job:artfind` and `job:art` are guesses, 12 and 8 ms); a cable out without an
+eject; no question at a charger. A cover replaced under the same name, size and
+time is not noticed. User check 61.
+
+### 2026-12-30 — FORK-2: the browser's first install and our own boot payloads (host)
+
+Contributor anibarro's 14 commits, merged with their history (their entries
+follow below), reviewed, six faults fixed. The critical one: "Reinstall
+Orpheus" on a player with its original firmware would have written slot A over it
+without a backup. The high ones: a restore took another player's backup; a tick
+counted as proof that the backup was saved. How it works: 09 §5 "As built".
+
+The image was byte for byte that of 695672b7. Nothing was run on a player by us.
+**Known and left**: a backup file under a name without its checksum cannot be
+checked for damage; an interrupted install cannot be finished by a release with
+other boot stages (restore first). Our own player's boot record is another one, so
+the page refuses a first install there; its restore would erase Orpheus.
+
+**Open**: a first install, a start from power-off and a restore on a real player.
+What the owner decided since, and the steps: REL-1 and BOOT-1, above.
+
+### 2026-12-30 — VER-11: the verification report (host)
+
+`docs/verification/report-2026-12.md`: what was tested, for a reader who does not know
+the project. `cargo xtask verify-report` makes six of its tables from the tree; no
+gate compares them. `metrics/coverage.csv` has the complete host run on
+`561f5d89` (86.83 % of the regions). **The first pre-release goes out without** full
+coverage, any coverage of `fw/`, a day of fuzzing per target, and the 8 and 24
+hour soaks. What is left to fill in: the report's §10.
+
+*The entries of 2026-12-30 marked WEB-3 / T-6 below come from the contributor
+anibarro's public fork (package FORK-2 took them over). "The player" and "its
+owner" in them are the contributor's own stock YM03, not the reference
+player; nothing in them was run on ours.*
 
 ### 2026-12-30 — WEB-3: the monitor holds the connection on a real player; a changing vendor area; restart (worker; the player's owner ran the test)
 
@@ -305,10 +781,9 @@ high speed; 64 B behind a full-speed hub). **User check 43**.
   real images. **Risk of every such write (`CLAUDE.md` rule 8)**: the ROM has
   no recovery key, so a record that it starts and that hangs needs the case
   opened. A record it refuses, or a torn one, ends in USB recovery.
-* **Used by its owner the same evening**: keys, music and sound work, and it
-  starts from power-off (the first start of our record that is no watchdog
-  restart). **Still untested on that player**: restoring the erased original
-  firmware, an update from the page.
+* **Still untested on a stock player**: a start with our record from
+  power-off (this one was a watchdog restart), Orpheus itself, erasing the
+  original firmware and restoring it, and any write from the web page.
 * **A complete release for the Install page**: `cargo xtask install-release`
   (after `site`, `wasm`, `build`) writes `site/release/` with the manifest.
   Tried in Chromium at `8bf8dc88` with the real firmware, stage 1 and stage 2
@@ -318,72 +793,9 @@ high speed; 64 B behind a full-speed hub). **User check 43**.
   restore to the very bytes of the original. That chip image then booted in
   the emulator: stage 1, stage 2, the firmware's resident image loaded and
   entered. Resident 61,324 B, stack margin 4,256 B: unchanged, in budget.
-  **Not published.**
-* **First install from the web page on a stock player passed** (release
-  `0.1.0+8bf8dc88`, Chromium 156 on the Raspberry Pi, with the yes of its
-  owner, who was told the risk): fresh backup equal to the first below
-  `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
-  and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
-  left recovery mode.
-* **First update from the web page on a player** (2026-12-31, Chrome 160 on a
-  MacBook, `8bf8dc88` to `0d42d088`, with its owner's yes): written in 59 s
-  without a USB drop, one restart, back after 3.2 s. The page then said
-  "restarted with the previous firmware". **Bug in the page**: it took the
-  first Orpheus it found, which was the old one still saving its state.
-  Fixed (`waitForBuild`): an old build counts only after the player was away.
-  The page's own reading afterwards: build `54634b6cd26d`, the new one, and
-  the owner saw the "computer connected" question. **The update passed.**
-* **That player drops off USB when it is moved (loose contact)** (first seen while
-  Orpheus ran; Raspberry Pi 500,
-  port of the RP1 controller, high speed). 9 drops from 33 s after the start,
-  about 27 in 14 minutes, back after 0.3 s, often with error -71 at the
-  address or descriptor stage; in between up to 2 minutes of quiet. The same
-  port and cable showed none with the original firmware or in recovery mode
-  (16 minutes, several whole-flash reads). Not a restart of the player (that
-  takes 3 s) and, by the code, no personality change: the firmware never sends
-  `ServiceEvent::Usb { host: true }`. To tell apart: `vbus_present` failing
-  three polls in a row; the controller's supply or clock at a level change
-  (`clock::set_level` passes through 24 MHz, where USB does not work,
-  U-PWR-5); a marginal high-speed link. **`orpheus-usbinfo`** (`xtask
-  backup-tool`) reads the player's counters and log for that.
-  **First run (2026-12-31, 8 minutes)**: one drop, in the menus. No restart,
-  VBUS present, no recovery, DMA error or abort: the player's side saw only
-  bus resets. The core had just gone to 288 MHz (1.3 V). `orpheus-usbinfo
-  --levels` holds and switches the levels (`gov off`, `clock N`: RAM only)
-  and counts the drops at each; run 2026-12-31
-  08:25-08:31: **0 drops** held at 48, 144, 192 and 288 MHz and switching
-  48/144, 48/192 and 48/288 once a second, player untouched. So the clock
-  and voltage levels alone do not cause it. The other drop that morning
-  (08:24:29) came shortly before the test. No drop is known with the player
-  left alone. **Answered 08:37-08:41 by its owner**: keys only, flat on the
-  table, 106 s: 1 drop (3 s after the start); untouched 90 s: 0; moved
-  gently with the cable in, no keys, 45 s: **4**. The player counted 2 bus
-  resets a drop, no error, no restart. So a contact: which of cable, player
-  socket or Pi port is open (other cable, other port next). The original
-  firmware has not been tried while moving. Same cable on a MacBook,
-  57 s of the same movement: 0 drops, a deliberate unplug recorded. So the
-  Pi's port or the plug's fit in it is the suspect; another Pi port is next.
-* **Found on the way and fixed (works on a player, 2026-12-31)**: that
-  event was never sent, so the "computer connected" question and "When
-  connected" did nothing and File transfer could not be chosen on the
-  player. `orpheus_usb::connect` (new) announces a computer (SETUP packets
-  seen: not a charger) once per plug-in, not again after a personality
-  change or a drop shorter than 3 s, and never while a host test holds the
-  player (test session, test look, test mailbox). A cable away for 3 s ends
-  File transfer (the card comes back) and closes the question. "Charge only"
-  no longer drops the link when nothing else was presented. Resident
-  61,332 B, stack margin 4,256 B (configuration descriptor buffer 128 → 96 B). Throughput not measured: the card reader's
-  data path is unchanged.
-  **On the player** (`0d42d088`, macOS): the question came; File transfer
-  mounted the card, Finder's eject gave it back after 0.4 s; a song copied
-  over USB plays (its owner). macOS logged one refused MODE SENSE(10) before
-  mounting; harmless there. Not yet tried: pulling the cable during File
-  transfer, a charger.
-  **User checks**: plug into a computer: the question comes; File transfer
-  shows the card; eject: the card is back; pull the cable during File
-  transfer: the card is back within about 5 s; a charger asks nothing.
-  Developer tools: outside a test session the question now covers the
-  screen at the first connection (Back closes it).
+  **Not installed on a player; not published.** The next write of a boot
+  record on the stock player is to be the real install (its owner's wish:
+  no more swaps for tests).
 * **Said wrongly before**: the page and the manual called recovery mode
   always reachable. It is not if the chip starts a boot record that hangs;
   both now say so.
@@ -547,6 +959,4564 @@ first install and restore have still only met the simulated player.
 * **Open**: the Install page still needs `ymon.bin` and `nordump.bin`. The
   reader's re-enumeration loses a WebUSB permission for a device without a
   serial number, so the browser needs a reader that returns to the ROM.
+
+### 2026-12-26 — The December packages, collected from the inbox
+
+The entries below replace the files of the same names in
+`docs/status-inbox/`. Left out: image sizes of trees between two merges, the
+notes for merges that are done, and lists of checks that passed. The full
+texts are in git (`git show be5422cf:docs/status-inbox/AU-6.md`). What came
+after them, and what is still in the inbox: the collection of 2026-12-31.
+
+"On" and "off" mean the firmware's default features at be5422cf. **On**: speech, books,
+read-aloud, playlists, wavpack, ape, alac, aac, speed, photos. **Off**:
+game-sound, seq, jack, ir, usb-audio, remote, otp-entry, voice-rec, meas,
+card-late.
+
+What the player has shown of the packages that are on (DEVICE-2026-12-25 has
+the figures; the table stops at `885c9252`, later results are in "The player
+from 25 to 31 December"):
+
+| | Shown on the player | Not yet |
+|---|---|---|
+| AAC, ALAC, WavPack, APE | 19 files with the host's checksums, 0 underruns; seeking; APE Extra High refused with its text; gapless joins | Listening (joins into an M4A lost 2 to 3 halves here, none since `48b5ca9e`) |
+| Playlists | An album to a list and a track to Favourites; 1,999 tracks into a list; 2,000 to the queue (stops at 256); Up next; a CUE sheet's third track; Delete in Files | A list made on a computer; listening |
+| Speed | 0.5×, 1.5×, 2× with MP3, FLAC and Vorbis | Listening |
+| 96 and 192 kHz | WAV 96 and 192, FLAC 96: no underruns in 60 s, flat | ALAC, WavPack and APE at 96 kHz on the image with DSP-96; the notice |
+| Read aloud, Pictures' grid, full size and wallpaper, Levels, fades | — | All of it |
+
+### 2026-12-26 — SAFE-SAVE: small files are replaced whole (host; saves seen on the player)
+
+A power cut or a full card while the queue, the bookmarks, a game, a preset or a
+Sequencer project was written left it empty or cut short. `Volume::save`,
+`save_step` and `replace` now write new clusters first and switch over with one
+sector write; after any cut the old file or the new one is there, whole
+(`tests/powercut_every.rs`, FAT12 to exFAT). Sectors written for a file of 300 B on
+FAT32: 10 → 6 with the same length, 10 → 11 with another. A failed save is said
+once ("Bookmarks not saved. Check card."). On the player (`1f8cb6f7`): five saves
+each beside MP3 and FLAC at 96 kHz, 0 lost.
+
+**Open**: the two messages with a full card, on the player.
+
+### 2026-12-26 — QUEUE: a queue item knows its file's name (host)
+
+A song was deleted, the next new file took its directory entry, and the queue
+played that. An item now carries 16 bits of the name's hash; another file is
+passed over with "Song not found". No card access more when a song opens; names
+that are missing are read in the next pause. `queue.bin` is `YQU2`; an older
+firmware starts with an empty queue.
+
+### 2026-12-26 — TXT-1: names typed on the player (host; on in the firmware)
+
+Rename… and New folder… in Files, Rename… for recordings and playlists, a typed
+name for a new playlist (05 §7.2). Queue, bookmarks and resume place follow a
+renamed song; playlists and `.cue` sheets do not, and the question says so for
+playlists. A cut at any write leaves the file whole under one of its names. The
+library lists the new name with its next update.
+
+**Open on the player**: rename the song that plays and let it run into the next;
+rename a folder while music from it plays; a new folder on a card with 128 KiB
+clusters beside music.
+
+### 2026-12-26 — VER-2: tests for the uncovered code, and what they found (host)
+
+Coverage of each crate before and after: `docs/verification/report-2026-12.md` §2.
+Every fault has its `regress_` test and a row in `docs/regressions.md`.
+
+* **Could hang or reset the player**: a WAV or AIFF chunk of 0xFFFFFFF8 bytes (only
+  with 32-bit addresses, so no host test could show it); wrong data read back
+  from the sort's files on a failing card; possibly the tags of a file shorter
+  than its entry says.
+* **Could lose data**: the Authenticator's journal, the only whole copy, was erased
+  when the flash lost the commit word: all accounts gone.
+* **Could leave no firmware that starts**: an update made while the fallback slot
+  runs, and cut short. The fix is in stage 2; until a
+  player has that, such an update is not safe against a cut.
+* **The library** could never be renewed after one damaged place in the old one,
+  and one unreadable song or folder left it empty.
+* **Sound**: thirteen faults of the decoders with odd or damaged files; MP3s
+  joined with `cat` play to their end; a missing Vorbis page is a gap, not noise.
+  Of 1,983 corpus files 1,981 decode as before, the other two were silent.
+* **Books** (12-30): nine faults, six of which left a shorter text for good.
+
+Decoders are as fast as before within 0.2 %, but for A-law and µ-law (4 to 6
+cycles a sample more). Exclusions
+for the owner: `coverage-exclusions.toml`.
+
+**Open on the player**: the time of "Rebuild library" and of an update before and
+after; a recording saved during a scan is listed.
+
+### 2026-12-26 — SEQ-FW: the Sequencer in the firmware (host; feature `seq`, off)
+
+The mode in the card task, saving and export in pieces, the screens in the bank
+`seq`; playing and card work take turns (05 §7.16 "SEQ-FW"). It fits alone
+(`4423a222`). By costs measured for MIDI, "Tram Lights" needs 64 % of 144 MHz
+in the mean and 114 % at most, so 288 MHz at times; the densest project is thinned
+to 7 voices or more ("Busy: …"). Music and an export exclude each other.
+
+Found on the way and fixed: `orpheus-fs`'s `rename` deleted the old name before it
+wrote the new one (a cut lost a tape's song, all infrared favourites, a project);
+a folder that grew into another FAT sector could end in a free cluster.
+
+**Not run on a player.** Ten steps for it: `docs/status-inbox/SEQ-FW.md`. Missing in
+the simulator too: MIDI clock over USB, micro-timing before the step, the choice of
+the project folder.
+
+### 2026-12-26 — UI-7: the screens against the plan and the manual (simulator)
+
+Every app of 05 and every page of `docs/user` compared with what the simulator
+draws; faults and small gaps fixed, each with a `regress_` test
+(docs/regressions.md, UI-7).
+
+* **Lost function**: a time, date, alarm or timer being set was the old one
+  again after the quick panel, an alert or the USB question; Up next's row,
+  the equaliser's band and a picture at full size likewise. A tape or a
+  recording ended without a question. Short presses under load counted as
+  holds. "Not available yet" stood where the function exists (Now Playing in
+  the quick panel, Music without a library, an update file in Files).
+* **Texts**: 41 that never scroll, about 30 setting names in English and 116
+  in lists and joined lines of the Russian and Japanese packs were cut. In
+  large text a dialog or hint that does not fit is drawn in the normal size;
+  a focused row shows its value whole. `sim/tests/golden.rs` draws every
+  golden scene in three languages and fails on a cut text of the table.
+* **Contrast**: every text of the golden scenes and every pairing of the
+  theme with every accent has 4.5:1 in the five themes. Before, in Dark: a
+  focused row's value 3.6, "FM" and "MIC" 4.0, red buttons 3.7 (3.0 with the
+  focus); the screen saver in the light themes 1.8. Not yet: the Sequencer's
+  grid and keys.
+* **Long titles** rest after three rounds. On the player (`5cec0ca5`) Now
+  Playing comes to rest after about 16 s: 288 MHz and 3,200 line loads/s
+  before, 144 MHz and 850 after (Vorbis).
+* **Translations**: 573 of 1,280 texts have no Russian and 610 no Japanese
+  one and show in English; not translated now (lead, 2026-12-26).
+  `sim/tests/packs.rs` fails when the number grows.
+* `cargo xtask screens` writes `docs/screens/`, an index by app of the goldens.
+
+**Open**: the Authenticator's account form (off) comes back at its first row
+after the quick panel; to be done before `otp-entry` is switched on.
+**Larger gaps, not started** (sizes are guesses, not measurements: S under
+2 KB of paged code, M 2 to 8 KB, L more): rename and New folder M; Steps'
+Month tab M; alarm actions and volume ramp M; full Diagnostics M; language
+packs on the player L; lyrics on the player M; animated GIF M; slideshow over
+music S; slide animation between screens M; stopwatch across a restart S;
+Recorder's new file at a mark S; USB Drive while holding Next and recent
+images S; order of Home's icons S; Remote over Bluetooth and pointer L; fade
+around a skip S; file info in the queue's entries S.
+
+### 2026-12-26 — BOOK-GAP: book steps beside music (host)
+
+Two causes of lost sound found and fixed: music started into a conversion made
+the job begin again, up to 4 card writes in a step (`bconv`); two functions of
+the layout shared a line of the code cache, about 1,000 line loads a step
+(`blay`). Every step is bounded now (05 §7.15). Most card writes in one step,
+before → after: bwrite 15 → 2, bscan 13 → 2, bconv 9 (10 when music starts)
+→ 2, bindex 2 → 2. Characters asked of the fonts in a layout step: 512 → 22.
+A 900 KB book has as many steps and writes as before (about 1,720 writes).
+
+On the player (`885c9252`): a plain text of 1 MB opened and converted beside an
+MP3, 3 runs, 0 halves lost (`ced6deae`: 7). **Beside a loaded track an EPUB is
+not converted at all; it waits.** Runs called "EPUB beside music" were made
+with a .txt.
+
+**`card-late`** (off, tried on no player): the driver leaves a write's busy
+time to the next command (03 §9). Resident +40 B, `.bss` +40 B, code +4.3 KB;
+`stack --check` fails with it until `games-io` has places in `hot.toml`. First
+on the player: `card bench late 1000` (`bad=0 err=0 stuck=0` wanted), then
+`card bench 16` and `msc-bench` with and without it.
+
+**Open**: one card write can take 200 ms and more; a conversion and the
+reading state stay exposed to that until late writes are on. With 512 B clusters a read can walk
+16 to 21 FAT sectors.
+
+### 2026-12-26 — DSP-96: 96 kHz files and fast playback (host)
+
+Cycles are counted on an emulated Cortex-M4 whose memory never waits; a 96 kHz
+WAV on the player needs 2.1 to 2.4 times as many. Per input frame, before →
+after: 2:1 filter 278 → 188, FLAC 739 → 254, ALAC 1,050 → 523, Vorbis 1,504
+→ 727, WavPack −146, APE −360; 96 kHz flat as a whole WAV 417 → 327, FLAC
+1,030 → 542, ALAC 1,340 → 813 (04 §4.3).
+
+* The equaliser runs behind the time stretch, once for what is heard.
+* FLAC frames larger than the 16 KiB ring are decoded channel by channel;
+  files above about 3 Mbit/s at 96 kHz/24 bits never played before.
+* A track above 48 kHz or above 1× is measured from its first blocks: refused
+  ("Sample rate too high") or slowed down ("Too fast, now 1.5×") when it is
+  16 ms behind (`orpheus_power::trial`).
+* After the first run on the player (`5cec0ca5`): 192 MHz is allowed up to 70 % load above
+  48 kHz; four losses at the full clock slow a track above 1× down.
+
+On the player: WAV 96 at 288 MHz with 49 % idle, WAV 192 with 0 to 7 %, FLAC 96
+with 51 % (192 MHz without a status read each second), no underruns in 60 s.
+Vorbis at 2× with the equaliser (before the last change): 54 halves lost in the
+first 4 to 5 s, then 1.5× and none more.
+
+**To check on the player**: ALAC, WavPack and APE at 96 kHz play or are refused
+with the notice; a loud FLAC of 3 Mbit/s; ten starts of a 96 kHz file while
+browsing (no refusal without need); Battery saver refuses at once.
+**Open**: 2× Vorbis with the equaliser and WavPack -hh at 96 kHz are not
+promised. At 88.2 kHz the pass band ends at 18.7 kHz.
+
+### 2026-12-26 — FS-CUT: power cuts in orpheus-fs (host)
+
+Every operation that changes the card keeps three rules after a cut between any
+two sector writes: no file loses data it had, no cluster is both free and in a
+chain, none is in two chains (`crates/orpheus-fs/README.md`). Five faults
+fixed: two files could share a cluster (exFAT's FAT link before the bitmap; a
+growing folder), an exFAT file could vanish (entry set across two sectors),
+entries came back behind a folder's end mark, a FAT12 entry across two sectors.
+`rename` keeps the file whole under one name or both.
+
+Tests: `powercut_every.rs`, about 100,000 cuts a run on FAT12/16/32 and exFAT
+with 2 to 8 cache slots, 60,155 for rename; once 656,000 and 613,805 random
+ones. A reader without code of the crate checks the card.
+
+Cost, sector writes beside the data for 512 MB in 64 KB blocks, 8 slots (host
+count), at `fefabd3d` → now: FAT32 32 KB clusters 264 → 300 in one piece, 520
+→ 592 in many; FAT32 64 KB 136 → 154 and 264 → 300; exFAT 32 KB 8 → 8 and 269
+→ 355; exFAT 128 KB 5 → 5 and 71 → 93. Writing into gaps read about a million
+sectors for 512 MB; now 259 (FAT32) and 268 (exFAT).
+
+**Open**: write speed on the player before and after (06 §2.4); a FAT12 chain
+that another computer ended on an entry across two sectors.
+
+### 2026-12-26 — MEAS-1, 2, 4: the tooling for M13 (host, simulated player)
+
+`crates/orpheus-meas` (plan, engine with its interlocks, log), `cargo xtask meas
+run | pull | analyse | report | plan | signals | signal | rig-check`, five plans in
+`tests/meas/`, the owner's page `docs/dev/how-to/measure.md`; as built 07 §5.11.
+Feature `meas`, **off**: resident +40 B, `.bss` +1,080 B, room for code
+−16,838 B, stack margin 12,292 B. Interlocks, each with a test: USB and the
+amplifier never on together, no charger or regulator call, writes only under
+`/.orpheus/meas/`, nothing sent to another device, no recording without a
+typed yes.
+
+To know: the emergency cut of the amplifier may click; a music folder in a plan
+changes the queue and the resume point; milliamperes and hours are estimates
+until a discharge run.
+
+**First steps on the player** (nothing in the jack; ordinary image again
+afterwards):
+
+1. `dev backup-verify`; build with `--features meas`, stage it.
+2. `cargo xtask meas run` with a copy of `tests/meas/first.toml` that has
+   `capture = false`. Armed: `dev cmd 'meas status'` says `amp=0`; the jack's
+   sleeve against USB ground 0 V (owner, with a meter).
+3. USB left in: `off` after 30 minutes, sound again after a restart.
+4. USB out for about 3 minutes, then in: restarts by itself within 10 s, the
+   log is fetched, the report has three steps.
+5. USB in during a step: ends as `cable`; note the time to the cut. Back held
+   1.5 s during a step: `stopped`, no menu.
+6. A step each with `radio_mhz`, `record = "mic"`, `bluetooth = "stream"`;
+   underruns 0 while the log is written.
+
+**Not built**: resampler aliasing and the chain against its design (AQ-1),
+pops at pause, stop and volume change, port switching, MEAS-3.
+
+### 2026-12-25 — UAC-0…4, UAC-B: the USB sound card (bring-up on the player; the feature on the host)
+
+**UAC-0, on the player** (image `fw/bringup/uac` from RAM, high speed, busy
+workstation): a sound card is possible.
+
+| Question | Verdict |
+|---|---|
+| U-USB-12: isochronous OUT, feedback and IN at once | Yes; one DMA per packet (one over many packets ends early with wrong data) |
+| U-USB-15: frame counter | Yes, microframes (`dt` 119 to 126 µs) |
+| U-AUD-14: DAC and ADC together | Yes, also at different rates: 48,001.7 and 44,099.5 Hz, ADC 16,000.6 Hz at 16 kHz |
+| U-USB-16: two interrupt endpoints on one FIFO | No (227 reports wrong) |
+
+20 s of OUT: about 20,000 packets, 0 failed, 0 broken, interrupt at most 49 µs;
+gaps up to 75 ms came from the host. Without feedback the fill falls 1.6 frames
+a second (33 ppm). 60 s of everything: 0 failed, 0 ramp breaks, one xrun in the
+first 30 s. ALSA loop at 44.1 and 48 kHz: 0 xruns, 5 LSB residual. Full speed:
+enumerates; no stream tried. The analogue output and the microphone were not
+part of it.
+
+**The feature `usb-audio`, off; nothing of it has run on a player.** USB Audio
+2.0 and 1.0 (`orpheus_usb::uac`), the personality (`fw/firmware/src/uac.rs`), the
+app, the screen reader over the computer's sound, and "A computer is
+recording the microphone" said aloud and shown as a red microphone on every
+screen. As built: 06 §2.7. One interrupt endpoint only, so the volume keys go
+to the computer as media keys (the owner can reverse it).
+
+**UAC-B**: a loan of 22 KiB for the sound card (the card task keeps 58,272 B and
+goes on with books and playlists); the packet handler is closed (4,312 B in
+`.text.ovl_uac.*`) and ready to be loaded into lent RAM (02 §3.8). The link step
+and the loader are missing.
+
+| | Off | On, now | On with the loader (calculated) | Budget |
+|---|---|---|---|---|
+| Resident | 59,400 B | 63,992 B | 59,968 B | 61,440 B |
+| `.bss` | 139,712 B | 139,820 B | 139,820 B | 147,456 B |
+| Stack margin | 13,388 B | 8,212 B | 12,268 B | ≥ 4,096 B |
+| Room for code | 57,362 B | 44,370 B | 44,160 B | |
+
+**Do not install an image with it before the loader is in.** When it is switched
+on: `set:uacbuilt=0` out of `tests/suite/journeys.toml` with its frames renewed,
+and the manual's "not in the released firmware" out.
+
+**Open**: with the radio as the source, is the computer still heard? Full speed,
+drift over 5 minutes, the microphone's path. Steps: `UAC-2-device.md`.
+
+### 2026-12-25 — AU-13c: Speex, pre-record, the microphone in the headphones (simulator; feature `voice-rec`, off)
+
+A Speex encoder of our own (12.8, 20.6 and 27.8 kbit/s; 9.9 to 13.8 M multiply-adds
+a second; segmental SNR 0.1 to 0.4 dB below libspeex); the two seconds before OK;
+a monitor at −18 dB that switches itself off when it howls (04 §5.2, 05 §7.5). In
+every build: room on the card is reserved ahead, and no recording reaches 2 GiB,
+it goes on in the next file with the next sample. Two faults of the file system
+fixed: a cut could leave a file's chain on a free cluster.
+
+Off: 156 B of resident memory too much (12-30), and Speex's per-block functions
+have no counted places. **Not run on a player**; whether High is possible depends
+on the CPU load there. Steps: `docs/status-inbox/AU-13c.md`; user check 66.
+
+**Not built**: split at a mark. The two seconds before OK in full quality do not
+fit; they are stored as ADPCM on the way.
+
+### 2026-12-25 — UI-6b, BT-4 host part: Remote (simulator)
+
+`orpheus-hid`: nine profiles and Custom, every press released by itself (leaving
+the app, cable, sleep, another USB use, power-off: tests in
+`sim/tests/remote.rs`); nothing is sent before Connect, from the lock screen or
+with the screen dark and no show running. A row in the Bluetooth app, over the
+USB cable. Feature `remote`, **off**: 16,960 B of code, resident +180 B, `.bss`
++68 B, stack margin −256 B. Never typed into a real computer; the keys come from
+the makers' documentation.
+
+**Open**: BT-3 (the command that makes the module send its reports); Google
+Slides has no "from the beginning" key on a PC; the udev rule covers
+`1209:0001` only. Steps: `UI-6b-device.md`.
+
+### 2026-12-25 — UIFIX: open drawing bugs (simulator)
+
+Eight faults (F-UI-1, F-UI-4, F-UI-5 and five found on the way), each with a
+test in `sim/tests/redraw.rs`: overlays' corners darkened with each step, Now
+Playing's bar a second late, a list under an open menu stale, the status bar
+over a tall dialog and its edge left behind, a slideshow standing under its menu,
+the lock screen's old station. `ui_keys` knows 05's key grammar now; the last run
+(739 s, 17,082 inputs) had no crash.
+
+### 2026-12-25 — OTP-2b: text entry, accounts by hand, the vault's journal (host)
+
+* **In every firmware**: a change of the vault goes to a journal at NOR `0x7D9000`
+  first; before, a power cut during an import, Next code, PIN change, move or
+  delete lost all accounts. A mark in the vault sector proves the journal is ours;
+  without proof the log says `vault: 0x7D9000 is not ours` and changes work as
+  before. An older image in the other slot can say "Vault damaged" after a cut;
+  this firmware's next start brings the accounts back. A new PIN needs the
+  present one first; a wrong one locks. `tests/powercut.rs` cuts every NOR write
+  in five ways; six deliberate faults are caught.
+* **Feature `otp-entry`, off** (`set:otpentry=on` in the simulator): an on-screen
+  keyboard (`TextEntry`, no authenticator types in it), Add by hand, Rename, a
+  passphrase. Resident +80 B, `.bss` +368 B, stack margin −584 B, room for code
+  −1,252 B, bank "system" −12,560 B, slot −32 KB. It fits.
+
+**To check on the player** (test vault only, after `backup-verify`): `0x7D9000`
+blank before and after a change, `7D9000=J` at `0x7DE060`; import, Next code,
+PIN change, reboot; Next code while music plays (two sector erases with
+interrupts masked); the time of a derivation. **Open**: 6,000 PBKDF2 iterations
+until that is measured. No journal in the dual-boot layout.
+
+### 2026-12-25 — JACK-0, 1, 3 and JACK-2: Jack tools and the IR remote (simulator)
+
+**Nothing has run on a player, no adapter has been built.** Features `jack` and
+`ir` (needs `jack`), both **off**: together 113 of the 112 common pages;
+INTEGRATION has the plan. `jack` adds 696 B resident, 112 B `.bss`, 47,862 B of
+code; `ir` 24 B `.bss` and 37,840 B of code. State is lent from the arena while a
+tool is open (5,008 B and 22,424 B).
+
+* **Generator and Peripherals** (`crates/orpheus-jack`), on the host at 48 kHz:
+  frequency within 0.0005 Hz (440 Hz to 20 kHz), level within 0.01 dB, phase within
+  0.01°, THD −110 to −129 dB, noise −93.3 dBFS.
+* **IR** (`crates/orpheus-ir`): twelve protocols, Pronto, LIRC, CSV, own format,
+  macros, search. Carrier error under 0.0001 Hz before the DAC clock (0.6 Hz at
+  38 kHz with it), at most 43,200 Hz; spurs below −97 dB; edges within 10.4 µs.
+  Encoder and test decoder have one author; published captures are the outside
+  check.
+
+**To confirm**: until U-AUD-15/16 are measured no constant level, no 96 kHz,
+nothing above music's level at volume step 30; any cable ends the output (charger
+and computer look alike). A 16th app does not fit the Home mask `0x0107`.
+**To check on the player** (nothing in the jack first): suite journey
+`jack_tools`; `jack status` with `underruns=0` and `block_us` below 2,667; the
+measurement of 07 §5.11; a code of each protocol recorded and read by
+`orpheus_ir::receiver`; music goes on after the generator, held Back is silent at
+once.
+
+### 2026-12-25 — GAME-SND: the games' sound effects (simulator)
+
+Three voices made by code (`orpheus_dsp::effects`), events of all five games,
+settings `0x0EC1` to `0x0EC3`; into the output after the DSP chain, before
+speech. Feature `game-sound`, **off**: resident +152 B, `.bss` +208 B, 1,568 B of
+code, one common page. It needs `"?*firmware::audio::effects::*"` in the `stop`
+list of `synth-render` (`hot.toml`), else `stack --check` fails. The browser
+build does not sound them.
+
+**To check on the player**: pops when the output starts and stops with no music
+(the DAC starts about 70 ms after the first effect and stops 1 s after the
+last); effects over music, lowered music; none over speech, the radio or an
+alert; Bricks for 5 minutes over MP3 and 24-bit FLAC without new underruns.
+
+### 2026-12-25 — AU-14b: the rest of Pictures (host; on in the firmware)
+
+Thumbnail grid (cache at most 10,354,688 B), full size with panning, remembered
+rotation, wallpaper, Delete, shuffle and repeat (05 §7.6). While a track is
+loaded no thumbnail is made: the decoder has the memory. Pictures above 2^28
+pixels (JPEG) or 100 MP (others) are refused at the header; a 4 KiB file that
+claimed 26,982 × 29,039 pixels took 19 s before. `photos`: about 19 KB of code,
+48 B resident, 128 B `.bss`. 1,080 B of resident memory came back from UI texts of
+4, 8, 16 and 32 bytes.
+
+**Not run on the player.** To check: `tests/regress/decode/slow-progressive-26982x29039`
+(without its first byte, as .jpg): seconds to the message and Back meanwhile;
+an alarm during thumbnails; seconds per thumbnail and first page; full size of a
+12 MP JPEG near the top and the bottom; no underruns with the wallpaper.
+**Not built**: animated GIF, slideshow over music.
+
+### 2026-12-25 — AU-12b, UI-4b: playlists (host; on in the firmware)
+
+`crates/orpheus-playlist` reads M3U, M3U8, PLS and CUE and edits lists safely
+against power cuts (04 §6.6, 05 §7.1). The player's lists are in `/Playlists` in
+the card's root, not in the cache folder. The first 64 lists by name are shown. A
+step reads at most 4 sectors, or reads 4 and writes 11. 25.6 KB of code.
+
+Found on the way: Delete could remove another song than its question named (in
+the shipped image a recording); missing entries counted as places in the queue;
+while a MIDI file played, books got no card work; a long list job kept the
+screen, USB and the watchdog from running. All fixed. On the player hidden
+folders were left out of the search, so 2,000 tracks to a new list never ended;
+fixed (`52f1b963`) and seen working.
+
+**To check on the player** (`lists test on` first): the times of `job:lread`,
+`lwrite`, `lfolder`; a folder on 128 KiB clusters; a list with 1,000 missing
+entries; reading aloud while hundreds of songs are added; a book beside a dense
+MIDI file. **Open for the owner**: is `/Playlists` the right place, are 64 lists
+enough?
+
+### 2026-12-25 — BOOK-3: read aloud (host; on in the firmware)
+
+Reads from the page on, marks the sentence, turns pages, with the screen off, a
+sleep timer and its own speed and voice (05 §7.15, 04 §8). About 10.6 KB of code.
+In the model (`sim/tests/read_aloud_gaps.rs`) whole books at 1×, 4× and 10× have
+no gap if a page draws in 95 ms alone or 50 ms over music.
+
+**Not run on the player.** To check: suite journey `read_aloud`; 10 minutes at 1×
+and 4×, alone and over an MP3: `late=` must not rise at page turns, drawing at
+most 50 ms, 0 underruns. **Open**: the first batch over music took 205 ms (TTS-3b);
+lists without blank lines are read as one paragraph.
+
+### 2026-12-25 — AU-10, AU-11: AAC, ALAC, WavPack, Monkey's Audio (host; on in the firmware)
+
+| | Plays | Refused | Against the reference | Arena |
+|---|---|---|---|---|
+| AAC-LC | MP4 and ADTS | above two channels | within −114 dBFS rms, 1 LSB (9 LSB in one made stream) | 33,476 B, ADTS 30,404 B |
+| ALAC | MP4 | above two channels | bit-exact, 26 files | 36,864 B |
+| WavPack | all lossless modes; hybrid without .wvc | DSD, above two channels, before 4.02 | bit-exact, 53 files (32 bit and float to 24 bits) | 5,444 B |
+| APE | Fast, Normal, High, 3.99 on | Extra High, Insane, float, 32 bit | bit-exact, 42 files | 9 to 25 KiB |
+
+Spec 04 §4.5 and §4.6; sources and licences in THIRD-PARTY.md. No format takes
+another's files (`conformance/tests/probing.rs`). The first start with these
+formats builds the music library again.
+
+**Open**: an MP4's tables are read at the gapless join itself; a loud 24-bit APE
+file of versions 5.01 to 8.51 can play its first affected frame (2 to 7 s) as
+noise; a WavPack file with a WAV header above about 16 KiB does not open;
+intensity stereo under "all bands" follows ffmpeg, not the specification.
+**To check on the player**: seek in a one-hour .m4a; clock levels of AAC
+256 kbit/s, ALAC, `wavpack -hh` and `mac -c3000`.
+
+### 2026-12-25 — AU-6 (rest): speed, fades, levels (host; `speed` on in the firmware)
+
+* **Speed** 0.5× to 2× with the pitch kept (`orpheus_dsp::stretch`, 04 §5.1), its
+  state in what the decoder leaves free (2,336 to 4,096 B). 1.0× only: MIDI, FLAC
+  in stereo with blocks of 7,312 to 7,604, Vorbis with a set-up of 60,041 to
+  62,384 B, and stereo Opus while `playlists` is on. Tones below 60 Hz (44.1 kHz)
+  warble; at 2× one click of 40 is lost.
+* **Fades** of 10 ms at a seek or skip, 5 ms around an underrun. A late decoder no
+  longer repeats the last 64 ms.
+* **Levels** read the PCM ring, only while visible.
+* `check-resident` refuses a pattern that matches nothing and checks the calls
+  over the resident border: 5,916 B of per-sample code had been paged unseen.
+
+Halves lost in about 8 s on the player at 1.5× / 2×, `27445aec`, before DSP-96: MP3
+0 / 0, FLAC 0 / 0, Vorbis 0 / 22; with equaliser MP3 0 / 3, FLAC 0 / 45, Vorbis 21
+/ 41 (FLAC and Vorbis at 2× fell back to 1.0× there). At 0.5× none.
+
+### 2026-12-25 — RAM-1: room in the static RAM (host, then the player)
+
+| | Before (`671c142a`) | After (`139318d1`) |
+|---|---|---|
+| Resident | 61,340 B | 59,828 B |
+| `.bss` | 146,944 B | 139,464 B |
+| Stack margin | 4,112 B | 13,324 B |
+| Stack free, on the player (`850cbf13`) | 4,896 B | 13,240 B |
+
+Memory reserved for uses that never meet has one owner at a time
+(`orpheus_audio::pool`, 02 §1.3). Four faults found and fixed on the way: an
+upload's DMA wrote after its end; a cut upload hung the player (4 of 4; 12 of 12
+pass now); `prof off` twice wrote into the text viewer; a card that does not mount
+could not be formatted.
+
+**Still to check on the player**: album art from cache, file and folder while playing; the
+Authenticator's list while music plays; a book open across a card reader session.
+**Open**, by reading only: stopping a bulk USB DMA also stops EP0's.
+
+### 2026-11-30 — ATS2851 answers Configuration Requests that arrive before connection
+
+A Configuration Request for an allocated but still connecting L2CAP
+channel now gets Command Reject with the Invalid CID reason. The peer can
+complete the connection and retry configuration. The host regression
+checks both an unsent and an outstanding Connection Request. The MIPS
+playback trace checks the exact reject packet and continues through
+negotiation at the peer's reduced SDP MTU.
+
+The preceding entry's source-CID rule was too strict. Core §4.3 allows
+both CIDs to be invalid for a pending or refused Connection Response.
+Those replies again match through the outstanding identifier. The
+successful path still validates the source and destination CIDs.
+The host regressions failed on the previous implementation. All 248
+host tests, Clippy and the 14 standard QEMU checks now pass. Bumble and
+BlueZ 5.87 passed at 44.1 and 48 kHz on emulated MIPS. Standard XIP is
+130,344 bytes, leaving 728 bytes in 128 KiB. Physical BT8 behavior
+still needs bench verification.
+[Bluetooth Core, L2CAP §§4.3 and 6.1.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host/logical-link-control-and-adaptation-protocol-specification.html)
+
+### 2026-11-30 — ATS2851 matches L2CAP Connection Responses to their source CID
+
+An L2CAP Connection Response now checks its nonzero source CID against
+the outstanding signaling request before updating the channel or its
+timer. Pending and refused responses with zero source CID retain their
+existing compatibility behavior. A successful response still requires
+the matching CID.
+
+The host regression checks both rejection and timeout behavior. The
+MIPS playback trace injects a wrong-CID refusal before the matching SDP
+reply and continues through playback. Both checks failed before the
+fix. All 247 host tests, Clippy on Rust 1.98.1, the 14 standard QEMU
+checks and the archived HCI replay passed. Bumble and independent BlueZ
+5.87 passed at both 44.1 and 48 kHz. Standard XIP is 130,280 bytes,
+leaving 792 bytes in 128 KiB.
+Controller behavior on the physical BT8 remains unverified.
+[Bluetooth Core, L2CAP §4.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host/logical-link-control-and-adaptation-protocol-specification.html)
+
+### 2026-11-30 — ATS2851 replays the archived boot-to-system handoff
+
+The AGPTEK boot image maps the primary system at NOR offset `0x4000`
+when both parameter versions match and the mirror at `0xfe000` when its
+parameter version is newer. With a damaged primary system header it
+falls back to the mirror while retaining the primary parameter record.
+Two damaged system headers reach error reporting with the system window
+disabled and no header copy. Successful boots copy the first 1,092 bytes
+through ROM directory slot `0x20`, remap the system image and enter at
+`0xbf000030` with o32 arguments `(1, 0, 0, 0)`.
+
+All four cases passed on 24Kc and 74Kf, alongside the five parameter
+selection cases. Each successful handoff runs through the archived SRAM
+initialization and verifies the Rust CPU probe in the resulting context.
+The fixture models NOR data, ROM services and register completion. Five
+MIPS16e delay-slot stores run in emulator hooks to work around Unicorn
+2.1.4 execution faults. The installed BT8 boot image and live startup
+context remain unverified.
+[Handoff replay](../tools/ats2851-toolchain/README.md#replay-the-archived-startup-and-rust-cpu-probe)
+
+### 2026-11-30 — ATS2851 prepares the reference UART shell collector
+
+The checked-in Linux collector uses the archived 3 Mbaud debug UART
+protocol. The reference flash read handler at `0xbf071200` passes
+up to 256 bytes at a time to the formatter at `0xbf024b3c`. Its
+disassembly shows the 16 hex columns, short-row padding and printable
+ASCII preview that the collector now validates in full. The two passes
+vary their command order and boundaries, including for ranges of 2
+through 1,776 bytes. A mismatch reports the first differing NOR offset.
+
+Seven host tests passed through the collector and parser, including a
+complete simulated 2 MiB capture, fragmented prompts, malformed rows,
+timeout and disagreement. The BT8 debug pads and a live readback still
+need verification.
+[Collector and reproduction commands](../tools/ats2851-toolchain/README.md#capture-from-the-reference-uart-shell)
+
+### 2026-11-30 — ATS2851 verifies boot parameter selection and its NOR mapping
+
+The archived AGPTEK boot code maps the parameter copies at NOR offsets
+`0x1000` and `0x3000` into a window at `0xbe000000`. Both emulated CPUs
+select the primary on an equal version, select the mirror for an invalid
+primary ACPT or FVER checksum or a newer valid mirror, and reach the error
+entry with the window disabled when both copies fail validation.
+
+`--ram-probe nor-mapping` builds the 776-byte read-only mapping entry.
+The replay calls that Rust image against the mapping registers left by
+the boot code. It reports the selected NOR offset in each valid case and
+returns `UNMAPPED` with its output buffer untouched after rejection. The
+mapping registers and caller stack pass the preservation checks. All 246
+host tests pass. NOR remapping and cache completion are modeled. The
+replay stops at parameter selection, and the BT8 boot-to-system handoff
+still needs target evidence.
+[Reproduction commands](../tools/ats2851-toolchain/README.md#replay-the-archived-startup-and-rust-cpu-probe)
+
+### 2026-11-30 — ATS2851 replays archived startup through RAM initialization
+
+The offline check now runs both decoded AGPTEK entries through their
+original MIPS32 and MIPS16e startup code. The boot image reads the
+descriptor at `0xc00a0120`, selects directory slot `0x1c`, and calls it
+with `0xbfc20ee0`, zero and 32. After the modeled fill returns, the
+archived code stores its fourth entry argument at `0xbfc20ee0`.
+
+The system image copies 17,340 bytes to `0xbfc21000` and clears its BSS
+before the interrupt-initialization code tries to mask the bank at
+`0xc00b0010`. At that boundary the 168-byte Rust CPU probe reports
+EBase `0xbfc21000` and stack `0xbfc2d040` and returns to the fixture.
+Unicorn 2.1.4 passed on 24Kc and 74Kf using the two hash-pinned vendor
+images. The ROM fill and SRAM mapping are modeled. No physical BT8 RAM
+entry or available range has been established.
+[Reproduction commands](../tools/ats2851-toolchain/README.md#replay-the-archived-startup-and-rust-cpu-probe)
+
+### 2026-11-30 — ATS2851 retires capture when a peer disconnects behind deferred ACL
+
+A successful Disconnection Complete for the active handle now lets the
+foreground process HCI events through that completion in controller
+order. A failed completion or a completion for another handle leaves
+ordinary ACL backpressure in place. After closure, the host discards old
+ACL without waiting for profile queue space.
+
+The host regression and QEMU capture replay failed on the previous
+firmware. The replay queues an earlier event and an ACL credit before the
+close, then verifies that the inbox drains, capture stops without copying
+the pending half, and the controller remains available. All 246 host
+tests, Clippy, the 14 standard QEMU runs, and the archived HCI replay
+passed. Bumble and BlueZ 5.87 both passed on emulated MIPS at 44.1 and
+48 kHz. Standard XIP is 130,248 bytes, leaving 824 bytes in 128 KiB.
+Physical BT8 disconnect delivery and DMA stop timing still need bench
+verification.
+[HCI inbox contract](../fw-bt/include/ats2851_module.h)
+
+### 2026-11-30 — ATS2851 reacts to Hardware Error while ACL is blocked
+
+A well-formed HCI Hardware Error now latches controller reset in the
+inbox even when all packet slots are occupied. The next foreground
+drain signals reset before processing queued traffic. Managed capture
+retires the interval and stops DMA without copying the pending half.
+The inbox rejects old-session input until recovery resets it.
+
+The host regression and active-capture QEMU scenario failed on the
+previous implementation. The archived HCI replay also exercises the
+fault during an accepted diagnostic command. Host and MIPS Bumble
+both recover with a late disconnect in the old session at 44.1 and
+48 kHz. All 245 host tests, Clippy and the 14 standard QEMU runs passed.
+Standard XIP is 129,992 bytes, leaving 1,080 bytes in 128 KiB. Controller
+fault delivery and DMA shutdown timing on the physical BT8 remain open.
+[HCI inbox contract](../fw-bt/include/ats2851_module.h)
+
+### 2026-11-30 — ATS2851 recovers 640 bytes with shared MIPS memory routines
+
+The freestanding `memcpy` and `memmove` now share their forward loop.
+It aligns the destination and loads either aligned source words or a
+little-endian unaligned pair for each full word. `memmove` copies backward
+when required. The compact `memset` uses word stores after the byte
+prefix. All three o32 entries return the destination without using a
+stack frame.
+
+Standard XIP fell from 130,472 to 129,832 bytes, leaving 1,240 bytes in
+128 KiB. The runtime checks 15,156 length, alignment and overlap or fill
+combinations, including the bytes outside the destination. On QEMU 24Kc,
+32,768-frame inputs produced byte-identical audio with 1.8% fewer guest
+instructions at both rates. The standard FFmpeg smoke tests decoded both
+streams. All 244 host tests, Clippy, the 14 standard QEMU runs and both
+MIPS Bumble sample rates passed. Physical BT8 timing remains unverified.
+[MIPS memory routines](../fw-bt/src/memory.s)
+
+### 2026-11-30 — ATS2851 verifies loader wake and recovery after a zero-credit handoff
+
+The standard loader replay now initializes the runtime from a completed
+diagnostic report with zero credits. It observes the 1,000 ms startup
+alarm, takes the guarded idle path, and publishes a credit before the
+next idle lock takes effect. The next turn drains the grant and sends
+Reset. With the grant withheld, the alarm expires and the loader returns
+`RECOVER_CONTROLLER` without dispatching any command. Both paths leave
+the adjacent IRQ route enabled.
+
+All 12 RAM and XIP runtime configurations passed across both sample rates
+and both emulated CPUs, with a 3,634-byte stack watermark. Both standalone
+NOR checks passed. The replay models timer registers and IRQ delivery.
+Physical BT8 idle entry and wake timing still need verification.
+[Loader replay scenarios](../tools/ats2851-toolchain/README.md#controller-runtime-scenarios)
+
+### 2026-11-30 — ATS2851 transfers command credits into Classic startup
+
+`ats2851_reference_hci_handoff` transfers the last advertised command
+credit count from a completed diagnostic report to a fresh module. It
+rejects outstanding replies and repeated handoffs. A newer HCI credit
+event or the first startup poll closes the transfer window. A zero count
+arms the existing startup deadline without sending Reset.
+
+In the archived MIPS16e replay, the last diagnostic reply and the Reset
+reply both report zero credits. The runtime waits for a grant each time
+and then reaches the player UART Ready frame. The pre-handoff image sent
+Reset too early. Both emulated CPUs pass with a 2,272-byte stack watermark.
+All 244 host tests, Clippy, the 14 standard QEMU runs and both MIPS Bumble
+sample rates pass. Standard XIP is 130,472 bytes, leaving 600 bytes in
+128 KiB. Live controller binding, interrupt timing and RF still need
+verification on the BT8.
+[Loader handoff contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-30 — ATS2851 replays diagnostic handoff through player Ready
+
+A short matching Command Complete used to leave `reply_pending` set
+after the diagnostic had consumed it. The probe still reports invalid
+return data and now clears the outstanding-command flag on receipt of
+the terminal response. The loader contract also calls out the need to
+confirm an available command credit before the first runtime Reset.
+
+The archived MIPS16e replay failed the new short-completion check on the
+previous image. It now passes on 24Kc and 74Kf with 2,152 bytes of stack
+use. The replay hands the diagnostic inbox to the Rust runtime and checks
+all seven startup commands through the exact player UART Ready frame.
+The modeled Reset response withholds credits, and the runtime waits for
+a credit grant before sending Read Local Supported Features. A separate
+case completes all four diagnostics with zero credits left in the report.
+
+All 243 host tests, Clippy, the 14 standard QEMU runs and both MIPS Bumble
+sample rates passed. Standard XIP remains 130,264 bytes. The replay uses
+modeled controller callbacks and leaves physical BT8 startup, IRQ and RF
+verification open.
+[Reference HCI replay commands](../tools/ats2851-toolchain/README.md#verify-the-reference-hci-abi)
+
+### 2026-11-30 — ATS2851 HCI diagnostics preserve queued packets
+
+The diagnostic now consumes a matching Command Complete or a matching
+failed Command Status. ACL data, unrelated events, an oversized reply,
+and a successful Command Status stay in FIFO order for the foreground.
+The report still marks a potentially outstanding command with
+`reply_pending` so the loader can settle it before handing off.
+
+The archived MIPS16e replay previously failed when asked to probe again
+with a wrong-opcode response queued. It now passes on 24Kc and 74Kf and
+also checks ownership of a late completion after the worker budget expires.
+All 242 host tests, Clippy, the 14 standard QEMU runs, and the MIPS
+Bumble peer at both sample rates passed. Standard XIP is 130,264 bytes,
+leaving 808 bytes in 128 KiB. Live BT8 handoff and interrupt timing still
+need target verification.
+[Loader contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-30 — ATS2851 makes the archived HCI handoff replay reproducible
+
+`runtime-check.py --reference-hci` runs the current all-RAM runtime
+with the archived AGPTEK dispatcher, worker and receive wrapper.
+It checks the decoded archive's fingerprint and loads the instruction
+ranges into MIPSsim. Their literal pools resolve to modeled state and
+callbacks.
+
+Both 24Kc and 74Kf verified send acceptance and refusal, Reset completion,
+single-callback service and the four HCI information commands. The replay
+also checked pending reply ownership after failure and measured 1,968
+bytes of stack use. A mismatched archive or RAM base was rejected before
+starting QEMU. The standard 14-run gate and the system NOR replay passed.
+The installed controller bindings and RF behavior still need BT8 evidence.
+[Reference HCI replay commands](../tools/ats2851-toolchain/README.md#verify-the-reference-hci-abi)
+
+### 2026-11-30 — ATS2851 recovers 768 bytes with a compact MIPS memory move
+
+The freestanding image uses an o32 `memmove` with no stack frame.
+Disjoint ranges use the existing `memcpy`. Overlapping ranges copy in
+the safe direction and use aligned words when the pointers permit it.
+The runtime fixture checks 10,512 size and offset combinations,
+including all alignments and untouched bytes outside the destination.
+
+Standard XIP fell from 130,920 to 130,152 bytes, leaving 920 bytes in
+128 KiB. On QEMU 24Kc, 32,768-frame inputs produced byte-identical
+audio at both sample rates while using about 0.8% fewer guest
+instructions. FFmpeg decoded both smoke-test streams. All 241 host
+tests, Clippy, all 14 QEMU runtime checks, and both MIPS Bumble rates
+passed. Physical BT8 timing remains unverified.
+[MIPS implementation](../fw-bt/src/memory.s)
+
+### 2026-11-30 — ATS2851 verifies crossed AVRCP opens against Bumble
+
+The peer fixture sends a competing AVCTP request before Bumble accepts
+the player's first request. The prototype refuses the competing request
+and closes the provisional outgoing channel. Bumble receives fragmented
+SBC before the backoff expires. The retry uses a new CID and request ID,
+leaves one AVRCP channel on the same ACL link, and preserves the RTP
+sequence and timestamp across recovery.
+
+The fixture passed at 44.1 and 48 kHz on both the host and MIPS32r2 QEMU.
+The previous MIPS build failed the regression when it refused the PSM.
+Physical BT8 timing remains unverified.
+[Bumble fixture](../fw-bt/tests/bumble_avdtp.py)
+
+### 2026-11-30 — ATS2851 recovers from crossed AVRCP connections
+
+AVCTP keeps one control-channel slot. When connection requests cross,
+it refuses the inbound candidate and closes any outgoing candidate the
+peer already accepted. It retries with a fresh CID and identifier after
+a pseudorandom 100–1,000 ms delay. A peer request can use the slot while
+the local retry is waiting. The timer also wakes the runtime during
+playback without stopping the media channel.
+
+Timer0 and Timer1 now share a compact wide-numerator divider for 32-bit
+clock rates. It retains the Timer1 fractional remainder and rounds
+Timer0 reloads up. The standard XIP image fits at 130,920 bytes with
+152 bytes free. All 241 host tests, Clippy, and 14 flat-image QEMU runs
+passed. Bumble and BlueZ passed at both rates on MIPS QEMU. Live BT8
+collision and timer behavior remain to be measured.
+[AVRCP 1.6.3 §4.1.1](https://files.bluetooth.com/wp-content/uploads/2024/10/AVRCP_v1.6.3.pdf#page=26)
+
+### 2026-11-30 — ATS2851 accepts AVRCP control connections from the sink
+
+The runtime listens for AVCTP on the secured link during SDP discovery
+and after an AVRCP close. Early control commands are serviced while the
+player's ControlUp event waits for A2DP to be ready. The source uses the
+existing channel when discovery finishes. Simultaneous outgoing
+connection attempts still need collision recovery.
+
+Both MIPS32r2 Bumble runs reopened the control channel from the sink
+during playback and delivered Next over the player UART. BlueZ passed
+at 44.1 and 48 kHz on the emulated source. The 237 host tests and
+14 flat-image QEMU runs passed. The standard XIP image is
+130,808 bytes, leaving 264 bytes in its 128 KiB window. Physical BT8
+interoperability remains open.
+[AVRCP 1.6.3 §4.1.1](https://files.bluetooth.com/wp-content/uploads/2024/10/AVRCP_v1.6.3.pdf#page=26)
+
+### 2026-11-30 — ATS2851 resumes interrupted NOR serial captures
+
+`inspect-aota` now reports a resume span from validated Intel HEX
+records and can assemble ordered continuation logs. It discards an
+unfinished final record, verifies overlapping bytes, and requires the
+final log to reach the end with an EOF record before saving a dump.
+If all data reached the host and only EOF was lost, it requests a replay
+of the final byte.
+
+The host tool rebuilt a modeled 2 MiB dump after a torn record and
+rejected a conflicting overlap at `0x8012` without creating an output.
+A separate replay repaired a lost EOF. All eight inspector tests
+passed. The full QEMU UART replay through the archived read wrapper
+still matched on 24Kc and 74Kf. The physical BT8 transport remains open.
+[Resume commands](../tools/ats2851-toolchain/README.md#inspect-nor-captures-and-parameter-records)
+
+### 2026-11-30 — ATS2851 verifies the full NOR capture path over an emulated UART
+
+The system QEMU check stages a deterministic 2 MiB image in a separate
+RAM range as the modeled NOR. The compact probe reads it in 1,023-byte
+blocks and the loader streams Intel HEX through the MIPSsim UART. The
+runner feeds the received log to `inspect-aota` and compares every decoded
+byte with the image staged at boot.
+
+24Kc and 74Kf both passed with the modeled SPI path and with the archived
+MIPS16e read wrapper. Peak capture stack use was 1,282 bytes. The regular
+14-run gate passed, and a failing flat-image entry still produced the
+expected UART status. The physical BT8 UART and NOR bindings remain open.
+[System replay commands](../tools/ats2851-toolchain/README.md#verify-the-nor-capture-ram-handoff)
+
+### 2026-11-30 — ATS2851 converts streamed NOR captures to verified binary files
+
+The loader's Intel HEX sink emits checksummed records with absolute
+flash addresses. It retains a partially sent record through output
+backpressure and errors, then advances the capture only once the
+complete block has been sent. The host inspector requires the requested
+span and an EOF record before creating a binary dump.
+
+Both system QEMU CPU models and the regular 14-run gate passed. The
+capture fixture crossed a 64 KiB boundary and retried a partial write
+without reading flash again, with a 1,282-byte stack watermark. The host
+encoder and decoder round-tripped two modeled 2 MiB streams byte for
+byte and rejected a stream with a missing record before creating output.
+The BT8 UART binding and installed NOR readback still need verification.
+[Capture commands](../tools/ats2851-toolchain/README.md#inspect-nor-captures-and-parameter-records)
+
+### 2026-11-30 — ATS2851 runs compact NOR capture from staged RAM in system QEMU
+
+The MIPSsim fixture copies the 3,272-byte flat probe from staging to a
+cacheable KSEG0 address, runs the loader's instruction-cache synchronization,
+and hands off to the o32 capture replay on its separate stack. Both 24Kc
+and 74Kf completed the modeled 2 MiB capture with a 994-byte stack
+watermark, including when using the archived MIPS16e read wrapper.
+Replacing the staged capture-init entry with a failing stub produced the
+expected UART failure. The regular 14-run QEMU gate also passed. BT8
+still needs a verified RAM entry, NOR binding, and live cache checks.
+[System replay commands](../tools/ats2851-toolchain/README.md#verify-the-nor-capture-ram-handoff)
+
+### 2026-11-30 — ATS2851 replays compact NOR capture through the archived read wrapper
+
+The capture harness can take the decoded AGPTEK system image. It checks
+the SHA-256 fingerprint and extracts the 16-byte MIPS16e wrapper into
+the temporary test executable. The compact 3,272-byte probe invokes it
+through the o32 read binding. The wrapper calls the modeled backend at
+the archived device and operation offsets.
+
+QEMU 24Kc and 74Kf both captured the full modeled 2 MiB and rejected a
+short read whose backend error the wrapper masked. The stack watermark
+was 994 bytes. The normal 14-run QEMU gate also passed. The installed BT8
+read-slot address and driver behavior still need verification.
+[Replay commands](../tools/ats2851-toolchain/README.md#verify-the-flat-runtime-images)
+
+### 2026-11-30 — ATS2851 keeps the original journal binding through recovery
+
+Once a save acquires the NOR guard, its record retains the journal table,
+module, flash callbacks and guard pointers. A retry with a substituted
+pointer returns `INVALID` before reading the table or calling a hook.
+The board can then resume readiness checks or release with the original
+binding.
+
+The XIP regression substitutes each pointer while mapped flash access is
+disabled, including a journal table in that mapping. It also substitutes
+the guard during release. The old loader accepted the different guard.
+All 14 QEMU runs passed. The save record grew by 16 bytes on o32, and the
+XIP replay touched 3,634 bytes of stack. BT8 recovery remains unverified.
+
+### 2026-11-30 — ATS2851 clears the write latch after an interrupted status read
+
+If the status transfer fails immediately after Write Enable, the SPI
+loader takes a fresh status sample and attempts to clear the write-enable
+latch before reporting the error. It aborts the requested erase or
+program at that point. The modeled guard stays held when the chip refuses
+Write Disable and releases after it confirms recovery.
+
+The transient-fault regression reproduced a latch left armed by the old
+loader. All 14 QEMU runs passed with the fix. Recovery timing and the SPI
+transfer adapter still need live BT8 verification.
+
+### 2026-11-30 — ATS2851 verifies journal array reads before choosing a bank
+
+The modeled single-pass reader reported a successful read without
+returning one byte of the only committed record. The journal then
+selected that bank for erase. The SPI loader now fills the destination
+and rereads in chunks of up to 256 bytes with a different fill. A
+mismatch returns a transfer error before the journal enables writes.
+
+The QEMU regression withholds the first and last body bytes in separate
+runs. It verifies that the bank remains intact and that a healthy retry
+recognizes the committed record. All 14 QEMU runs passed. A healthy
+two-bank scan now uses ten array transfers instead of four. The loader
+uses 256 bytes of aligned scratch. BT8 flash timing remains unverified.
+
+### 2026-11-30 — ATS2851 NOR loader requires a fresh idle status
+
+Each status poll starts with BUSY set in its destination byte. A read
+callback that returns success without writing the byte consumes a poll
+and cannot start an array command or release the journal guard. The
+o32 regression withholds status after a busy response, checks that
+the configured retry budget is spent, and then verifies read recovery.
+A host C check also reproduced false readiness when the first response
+was absent and automatic variables were initialized to zero.
+
+All 14 QEMU runs passed. The change is in the board-side loader. The
+BT8 flash transfer and mapped-access recovery still need a live check.
+
+### 2026-11-30 — ATS2851 recovers another 400 bytes of flash
+
+The AVCTP writer stages the response once and writes each continuation
+header over a byte already delivered to the synchronous callback. AVDTP
+shares one stream cleanup routine, and Classic ACL reuses the saturating
+deadline helper. Standard XIP is 130,568 bytes, leaving 504 bytes in
+128 KiB. The external-journal XIP image is 126,776 bytes.
+
+All 235 host tests, Clippy, 14 QEMU runs and both MIPS Bumble rates
+passed. The standard XIP and Bumble stack watermarks grew by 8 bytes
+each, to 3,618 and 11,184 bytes. Live BT8 resource measurements remain
+open.
+
+### 2026-11-30 — ATS2851 bounds initial L2CAP configuration to 120 seconds
+
+The configuration limit starts after the channel connection succeeds.
+Continued responses and the extended Pending timeout can renew only
+up to that limit. A configuration request or final response arriving at
+the limit cannot complete the expired setup. The regression crosses the
+32-bit millisecond boundary and verifies both timeout paths.
+[Bluetooth Core, standard L2CAP configuration](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host/logical-link-control-and-adaptation-protocol-specification.html)
+
+All 235 host tests, Clippy, 14 QEMU runs and both MIPS Bumble rates
+passed. The MIPS module state grew by 40 bytes to 23,064 bytes. Standard
+XIP uses 130,968 bytes, leaving 104 bytes in the tested flash slot. Live
+BT8 clock and link timing remain unverified.
+
+### 2026-11-30 — ATS2851 finishes continued L2CAP responses before closing
+
+The requester records a refusal in any Configuration Response segment
+and sends the empty requests needed to collect the remainder. It applies
+the cumulative result when the continuation flag clears. The regression
+reproduced an early Disconnect and verifies that a positive final segment
+still leaves the earlier refusal in force.
+[Bluetooth Core, L2CAP configuration](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host/logical-link-control-and-adaptation-protocol-specification.html)
+
+All 234 host tests, Clippy, 14 QEMU runs and both MIPS Bumble rates
+passed. Standard XIP uses 130,456 bytes, leaving 616 bytes. Live BT8
+interoperability still needs verification.
+
+### 2026-11-30 — ATS2851 retires stale SDP replies after an MTU reduction
+
+The regression staged a 64-byte SDP attribute response before the peer
+reduced the channel MTU to 48 bytes. The transport now acknowledges the
+new MTU, retires the oversized response and closes the discovery channel.
+After the peer confirms the close, the SDP listener rearms and responds
+to the retried query within 48 bytes. The same link still delivers A2DP
+media.
+
+All 233 host tests, Clippy, 14 QEMU runs and MIPS Bumble at both sample
+rates passed. Standard XIP uses 130,344 bytes, leaving 728 bytes. The
+behavior still needs live BT8 verification.
+
+### 2026-11-30 — ATS2851 applies live AVRCP MTU changes
+
+AVRCP reads the current transmit limit before serializing a reply. A
+metadata response after a reduction to 48 bytes splits into three
+AVCTP fragments and reconstructs to the original response bytes. If a
+queued response exceeds the new limit, the transport acknowledges the
+change and closes AVCTP while A2DP stays connected. A PDU that has
+already started finishes before the Configuration Response.
+
+Before the fix, an oversized reply still in the reliable queue could
+abort the link. A reply already in ACL staging could be sent past the
+new limit. The regressions cover both positions and a case with a
+started PDU and a queued reply that fits. All 232 host tests, Clippy,
+14 QEMU runs and both MIPS Bumble rates passed. Standard XIP uses
+130,328 bytes, leaving 744 bytes. Live BT8 verification remains open.
+
+### 2026-11-30 — ATS2851 recovers 736 bytes of flash for the runtime
+
+Bluetooth setup, shutdown and profile deadlines share one saturating
+64-bit addition on MIPS32. The intervals fit 32 bits and the absolute
+deadlines retain 64 bits. Packet queues use the same checked tail index
+for the payload and its metadata. The standard XIP image is 130,056
+bytes, leaving 1,016 bytes in 128 KiB. The external-journal XIP image is
+126,264 bytes.
+
+All 229 release host tests, Clippy, the 14 QEMU runs and both MIPS Bumble
+rates passed. Host and MIPS audio replay matched byte for byte and FFmpeg
+decoded both sample rates. The standard XIP replay's stack watermark
+rose from 3,602 to 3,610 bytes. BT8 timing and stack measurements remain
+open.
+
+### 2026-11-30 — ATS2851 updates A2DP packet sizes when the peer changes MTU
+
+The pre-fix transport sent a queued 80-byte packet after acknowledging
+the peer's 48-byte L2CAP MTU. A successful media MTU change now retires
+unstarted output built for the previous limit and blocks new media until
+the profile consumes the change. The packetizer keeps the codec, RTP
+sequence accounting, clock and SSRC. PCM waiting to be encoded stays queued.
+
+The native regression checks the Configuration Response and transmission
+hold. The profile regression verifies fragment sizes, reconstructed SBC
+bytes and RTP timestamps after a staged packet is dropped. All 229 host
+tests, Clippy, the 14 QEMU runs and Bumble on MIPS at 44.1 and 48 kHz
+passed. Standard XIP uses 130,792 bytes, with 280 bytes free. Live BT8
+latency and media reconfiguration remain unverified.
+
+### 2026-11-30 — ATS2851 measures the standalone NOR capture stack
+
+The flat-image replay now runs the complete NOR capture on a separate
+2 KiB stack through the o32 loader helper. The raw SPI and modeled
+stock-driver runs touched at most 994 bytes on both QEMU 24Kc and 74Kf.
+The fixture checks that a rejected short read never invokes the output
+callback. The 3,272-byte image and caller-owned scratch buffer are
+separate from this stack. The BT8 driver and interrupt stack use still
+need target measurements.
+
+### 2026-11-30 — ATS2851 builds standalone NOR capture in a 4 KiB slot
+
+`--ram-probe nor-capture` builds a 3,272-byte RAM image, 4,784 bytes
+smaller than the full NOR diagnostic. It takes previously verified NOR
+geometry and a raw SPI or stock-driver read path from the loader. The
+caller allocates the capture buffer and stack separately.
+
+`cargo xtask bt-controller --check-runtime` now verifies both read paths
+over a modeled 2 MiB NOR on QEMU 24Kc and 74Kf. It checks short-read
+detection, buffer boundaries and output retries. The BT8 RAM entry,
+flash binding and physical readback still need verification.
+
+### 2026-11-30 — ATS2851 verifies NOR blocks before advancing a capture
+
+The standalone NOR probe now offers a verified capture entry. It fills
+the caller's block buffer before the first read, then rereads the range
+in chunks of up to 256 bytes into a differently filled, aligned buffer.
+A mismatch leaves the cursor at the same offset and offers no block to
+the sink. Once verified, a staged block survives sink backpressure and
+errors until the sink accepts it.
+
+The host regression reproduced a successful short SPI read that left
+bytes unwritten. The 8,056-byte RAM probe rejected that failure on QEMU
+24Kc and 74Kf, then captured a modeled 2 MiB NOR with both 4,096-byte
+and 1,023-byte scratch buffers. All 227 host tests, Clippy, and 12 QEMU
+runtime configurations passed. The standard XIP image uses 130,104 bytes.
+The runtime and external journal companion use a build ID derived from
+the pre-link probe object and passed together in the runtime replay.
+Physical BT8 readback remains unverified.
+
+### 2026-11-30 — ATS2851 schedules repeated DMA reload checks on Timer0
+
+When the DMA completion flag arrives before the counter reloads, the
+runtime requests one immediate retry. If the counter stays at zero, the
+wakeup helper schedules further checks at `adc_poll_ms`, capped below
+one DMA half-buffer period. A zero interval or a half-buffer too short
+for a whole-millisecond wait requests another immediate turn.
+
+The pre-fix QEMU replay continued requesting immediate turns with the
+counter held at zero. The new replay caps a 10 ms configuration at 2 ms
+for a 128-frame half at both sample rates. It retains the completion
+across two timed checks and copies the completed half once after reload.
+
+All 226 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The standard
+XIP image uses 130,104 bytes, leaving 968 bytes in 128 KiB. Live BT8 DMA
+and wake timing remain unverified.
+
+### 2026-11-30 — ATS2851 allows idle while ACL waits for transmit credits
+
+The loader now checks whether the HCI inbox can deliver a packet or fault
+before requesting another foreground turn. The guarded idle check uses
+the same packet selection rules as the consumer, including credit
+completions behind deferred ACL. The raw inbox query reports any queued
+packet or fault and remains the input to the bond-save check.
+
+The pre-fix replay spun on blocked ACL. The QEMU regression now reaches
+the idle hook with the ACL request retained. A credit completion queued
+just before the idle lock requests another turn and every reply reaches
+the controller in order.
+
+All 226 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The standard
+XIP image uses 129,976 bytes, leaving 1,096 bytes in 128 KiB. The XIP runtime
+harness stack watermark was 3,594 bytes. Live BT8 wake timing remains
+unverified.
+
+### 2026-11-30 — ATS2851 recovers 1,008 bytes of XIP flash
+
+AVDTP and AVRCP use the runtime's shared deadline selector. Inquiry
+updates search occupied event slots for the unique matching peer and
+keep results in FIFO delivery order. The SDP client shares its typed
+sequence and 16-bit integer reads across attribute lists and protocol
+descriptors.
+
+The standard XIP image fell from 130,664 to 129,656 bytes, leaving
+1,416 bytes in the 128 KiB test slot. A repeat build produced the same
+SHA-256 hash. All 226 release host tests, Clippy, and 12 QEMU runtime
+configurations passed. The legacy replay matched all 137 response bytes
+on host and MIPS. Host and MIPS audio replays matched at 44.1 and 48 kHz,
+and FFmpeg decoded both streams. Bumble and BlueZ passed on emulated MIPS
+at both rates. Live BT8 execution and timing remain unverified.
+
+### 2026-11-30 — ATS2851 can service controller credits with one free inbox slot
+
+The reference host binding now offers a single-callback mode. After
+yielding a newly filled L2CAP queue, the service can run a verified
+worker on a later pass if the inbox has a free slot. The worker can
+deliver the credit completion that lets the foreground drain deferred
+ACL. Use this mode after verifying that all receive callbacks run through
+the worker and each step delivers at most one.
+
+The pre-fix QEMU replay stalled with a completion held inside the worker.
+The new replay leaves exactly one slot, confirms the ordinary binding
+yields, then enables the single-callback mode and verifies one worker
+step and ordered delivery of every signaling reply. The host capacity
+test verifies the guard blocks a worker when every slot is in use.
+
+All 226 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The standard
+XIP image uses 130,664 bytes, leaving 408 bytes in 128 KiB. BT8 callback
+ownership and timing remain unverified.
+
+### 2026-11-30 — ATS2851 delivers queued credits during ACL backpressure
+
+An ACL request waiting for L2CAP input space could hold up the credit
+event needed to transmit its predecessors' replies. The inbox now lets
+Number Of Completed Packets pass deferred ACL while keeping ACL order
+and HCI event order. It reclaims the credit slot when the preceding
+packets drain.
+
+The host regression reproduced the stall and verified ordered replies,
+single credit delivery, and slot reuse across counter wrap. The flat
+QEMU runtime replay withheld all three controller credits and then
+queued their completion behind a deferred request. Every signaling
+reply reached the controller in order.
+
+All 225 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The standard
+XIP image uses 130,584 bytes, leaving 488 bytes in 128 KiB. BT8 worker
+and callback timing remain unverified.
+
+### 2026-11-30 — ATS2851 waits for UART capacity before retrying profile deadlines
+
+A full UART reply queue could leave an expired profile deadline armed
+and keep the loader running immediate turns. Timer0 now schedules profile
+deadlines only when the foreground has enough reply space to service them.
+The protocol query still reports the original deadline. Controller
+deadlines remain eligible while the UART is blocked.
+
+The QEMU regression fills the queue with eight named inquiry results,
+then holds the UART past the scan deadline. The loader waits on its
+configured Timer0 poll and sends all eight results and the completion
+after the UART becomes writable.
+
+All 223 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble passed on emulated MIPS at 44.1 and 48 kHz. The standard XIP
+image uses 130,408 bytes, leaving 664 bytes in 128 KiB. Live BT8 UART
+and wake timing remain unverified.
+
+### 2026-11-30 — ATS2851 reserves linked flash in the XIP RAM plan
+
+The XIP planner now derives the mapped flash span from the linker and
+checks it against the used RAM arena, writable image, and bond journal
+companion through the cached and uncached aliases. The image builder
+checks that the reported flash end matches the flat output, including the
+initial bytes copied to SRAM.
+
+The pre-fix QEMU replay accepted a cached arena alias over the mapped
+image. All 12 runtime configurations now pass. The XIP replay rejects
+overlapping plans and refuses a companion copy before code sync. It also
+accepts a companion starting exactly after the last initializer byte.
+The standard XIP image is 130,328 bytes, leaving 744 bytes in 128 KiB.
+The `0x81400000` cached-address XIP image also builds. The BT8 memory map
+and live loader remain unverified.
+
+### 2026-11-30 — ATS2851 clears the flash write latch before releasing a bond save
+
+A failed status read after Write Enable could leave the flash idle with
+writes still enabled. The SPI readiness hook now clears the write-enable
+latch and reads it back before the save guard can release the array. If
+the latch stays set, the guard remains held and retries from RAM.
+
+The QEMU shutdown replay also writes the entire Forget commit marker while
+reporting a transfer error. The next guarded save recognizes the committed
+table without another erase or program, lets the shutdown reply finish,
+and the next cold boot restores the deletion. The replay still covers a
+partial marker and expiry of the shutdown deadline.
+
+All 223 host tests, Clippy, and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The XIP
+image uses 130,232 bytes, leaving 840 bytes in 128 KiB. Physical BT8
+flash recovery remains unverified.
+
+### 2026-11-30 — ATS2851 retains recovery on a latched UART fault
+
+Controller recovery now checks the UART restart before clearing the HCI
+inbox. A request to preserve a faulted frame boundary returns
+`ATS2851_UART_ERROR` at the software restart phase. The board can retry
+that phase after establishing a fresh boundary. The completed hardware
+reset stays recorded in the recovery state.
+
+The QEMU replay reproduced callbacks resuming while a UART fault still
+prevented Ready. It now verifies that the inbox and callback quiescence
+survive the refused restart, then confirms recovery with a fresh UART
+boundary and no second hardware reset.
+
+All 223 host tests and 12 QEMU runtime configurations passed. Bumble and
+BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The XIP image uses
+130,232 bytes, leaving 840 bytes in 128 KiB. Live BT8 recovery remains
+unverified.
+
+### 2026-11-30 — ATS2851 schedules capture follow-up after DMA stops
+
+When a managed ring reaches STOPPED with capture still active, the
+runtime requests another foreground pass. That pass can arm a fresh
+interval or report CAPTURE_GAP. If the board returns ARM_WAIT, the C
+loader schedules a retry using a nonzero `adc_poll_ms`, even with no
+general service poll configured.
+
+The QEMU replay reproduced both missing wakeups. It now verifies the
+STOPPED follow-up, the capture-gap guard and rearming when the 2 ms
+alarm expires. All 223 host tests and 12 QEMU runtime configurations
+passed. Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The
+XIP image uses 130,216 bytes, leaving 856 bytes in 128 KiB. Live BT8
+testing remains open.
+
+### 2026-11-30 — ATS2851 detects DMA faults while PCM is backpressured
+
+Before retrying a copied DMA half, capture checks the channel's start
+bit and pending flags. A healthy pending half is left for the next copy.
+An unexpected stop or overrun discards the staged suffix, shuts down the
+ring and requires a fresh capture interval. The board can use the last
+reported remainder when accounting for lost samples.
+
+The QEMU replay reproduced the old backpressure result with a stopped
+DMA channel. It now fills PCM, verifies that an expected pending half is
+preserved, then checks shutdown and the capture-gap guard for both a
+stopped channel and coalesced flags. All 223 host tests and 12 QEMU
+runtime configurations passed. Bumble and BlueZ passed on emulated MIPS
+at 44.1 and 48 kHz. The XIP image uses 130,168 bytes, leaving 904 bytes
+in 128 KiB. Live BT8 testing remains open.
+
+### 2026-11-30 — ATS2851 tunes the firmware release profile for size
+
+`ats2851-prototype`, `orpheus-bt` and `orpheus-proto` build with `"z"` in
+the ATS2851 workspace. The SBC crates and build-std memory routines use
+`"s"`. Applying `"z"` to the memory routines increased guest instruction
+counts in the audio replay, even with SBC compiled at `"s"`.
+
+The primary XIP image shrank from 130,680 to 129,896 bytes, leaving
+1,176 bytes in 128 KiB. A repeat build produced the same flat image.
+On QEMU 24Kc, two 32,768-frame stereo inputs containing tones, silence,
+noise and full-scale samples produced byte-identical media before and
+after. The replay used about 1% fewer guest instructions at 44.1 and
+48 kHz. FFmpeg decoded the host and MIPS fixtures at both rates.
+
+All 222 release host tests and 12 QEMU runtime configurations passed.
+Bumble and BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The XIP
+runtime replay's stack watermark fell from 3,706 to 3,450 bytes. The
+separate Bumble fixture grew from 10,592 to 11,160 bytes. Physical BT8
+timing and stack use still need measurement.
+
+### 2026-11-30 — ATS2851 retains the media stall deadline during signaling
+
+An inbound AVDTP request can temporarily hold an unsent media packet.
+The transport now keeps the packet's stall deadline during that hold and
+checks it when media is eligible again. The scheduler omits the held
+packet's deadline until it can act on it.
+
+The host test and runtime replay reproduced deadline extension on the
+previous build. The replay now answers L2CAP Echo and AVDTP Discover
+throughout a blocked media send and verifies HCI Disconnect at the
+original five-second deadline. All 222 host tests and 12 QEMU runtime
+configurations passed. Bumble and BlueZ passed on emulated MIPS at 44.1
+and 48 kHz. The XIP image uses 130,680 bytes, leaving 392 bytes in 128
+KiB. Live BT8 testing remains open.
+
+### 2026-11-30 — ATS2851 drains L2CAP replies before HCI Disconnect
+
+A staged L2CAP reply now counts as pending output during link teardown.
+The transport sends it when the ACL control slot becomes available and
+waits for controller completions. A peer-initiated signaling-channel
+disconnect can enter the same bounded drain. The existing 100 ms
+deadline ends the drain if the controller remains blocked.
+
+The host test and QEMU runtime replay reproduced a lost media Disconnect
+Response when an Echo Response held the ACL slot. The replay now verifies
+both replies and their completions before HCI Disconnect. A second case
+holds the signaling Disconnect Response through the 100 ms deadline.
+All 221 host tests and 12 QEMU runtime configurations passed. Bumble and
+BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The XIP image uses
+130,600 bytes, leaving 472 bytes in 128 KiB. Live BT8 testing remains open.
+
+### 2026-11-30 — ATS2851 stops media on peer Close and Abort
+
+The firmware drops queued audio when the sink initiates stream release.
+It acknowledges Close or Abort and waits for the initiator to disconnect
+the media channel. Retransmitted Abort commands receive an Accept within
+the original teardown deadline. [AVDTP 1.3 §§6.17 and 9.6](https://www.bluetooth.com/specifications/specs/a-v-distribution-transport-protocol-1-3/)
+
+The host regression reproduced the premature media disconnect on Abort.
+The QEMU runtime replay reproduced an unsent RTP packet escaping after
+Close. It now holds and retries each Accept across HCI backpressure and
+checks for no RTP or local disconnect before the peer closes the channel.
+
+All 220 host tests and 12 QEMU runtime configurations passed. Bumble and
+BlueZ passed on emulated MIPS at 44.1 and 48 kHz. The standard XIP image
+uses 130,408 bytes, leaving 664 bytes in 128 KiB. Live BT8 testing remains
+open.
+
+### 2026-11-30 — ATS2851 preserves L2CAP input order across channels
+
+Profile data waits behind older L2CAP signaling in the same input queue.
+The foreground keeps staged data in order when the profile queue is full
+and requests another pass when it can make progress. The host regression
+reproduced AVDTP data overtaking a media close and checks both event order
+and delivery after backpressure. The runtime replay sends the final
+media configuration response and a sink Start in one HCI burst. The
+firmware accepts Start and enables capture in that tick.
+
+The standard XIP image uses 130,456 bytes, leaving 616 bytes in 128 KiB.
+The module state is 23,024 bytes on MIPS32r2. All 219 host tests and 12
+QEMU runtime configurations passed. Bumble and BlueZ passed on emulated
+MIPS at 44.1 and 48 kHz. Live BT8 testing remains open.
+
+### 2026-11-30 — ATS2851 frees XIP space in AVRCP handling
+
+Classic dispatches AVRCP operations through one send and error path.
+Receive and metadata updates keep their temporary buffers off the idle
+poll stack. Full link teardown clears the track and playback state
+directly. The host test reopens an AVRCP channel on the same link and
+checks that playback state survives, then reconnects the full link and
+checks that it starts stopped with no prior track.
+
+The standard XIP image fell from 131,016 to 129,288 bytes, leaving
+1,784 bytes in the 128 KiB window. The XIP runtime stack watermark in
+QEMU fell from 4,256 to 3,698 bytes. All 218 host tests and 12 QEMU
+runtime configurations passed. Bumble and BlueZ passed on emulated MIPS
+at 44.1 and 48 kHz. Live BT8 timing remains unverified.
+
+### 2026-11-30 — ATS2851 handles crossed AVDTP Start and Suspend
+
+A valid peer Start or Suspend applies the stream transition and retires
+a matching local request. A late reply to the retired request leaves the
+stream alone. Invalid peer requests leave the local request pending.
+
+The host regression reproduced the erroneous rejection before the fix.
+All 218 Rust tests passed. The freestanding runtime accepted a crossed
+Suspend, ignored a late rejection and resumed capture on the same link
+in all 12 QEMU configurations. Bumble and BlueZ passed playback on
+emulated MIPS at 44.1 and 48 kHz. The XIP image is 131,016 bytes, with
+56 bytes free in the 128 KiB window. Live BT8 testing remains open.
+
+### 2026-11-30 — ATS2851 calculates the SBC bitpool limit directly
+
+The source derives the allowable bitpool from the media MTU, bitrate
+ceiling, frame overhead and joint-stereo bits. Each candidate format uses
+one calculation for the bitpool limit. A before-and-after comparison
+matched all 25,747,200 cases, including rejected offers. The fragment path
+also uses a fixed-size header copy before reusing the consumed buffer.
+[A2DP v1.4.1 §B.9](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/a2dp_v1-4-1_1752513648/A2DP_v1.4.1/out/en/index-en.html)
+
+The XIP image fell from 131,032 to 130,904 bytes, leaving 168 bytes in
+128 KiB. All 217 Rust tests and 12 QEMU runtime configurations passed.
+Bumble reassembled SBC fragments on emulated MIPS at both rates, and
+FFmpeg decoded matching host and MIPS audio streams at both rates.
+
+### 2026-11-30 — ATS2851 fragments oversized SBC frames
+
+The source can open a media channel too small for a complete SBC frame at
+the negotiated minimum bitpool. It stages one encoded frame in the existing
+media buffer and slides the RTP header forward as each fragment is accepted.
+The fragments share one timestamp. A refused send retries the same bytes,
+and pause reclaims the sequence number of an unsent fragment.
+
+Bumble received and reassembled three packets per frame over a 48-byte
+media channel at 44.1 and 48 kHz on host and emulated MIPS. FFmpeg decoded
+the reassembled MIPS output at both rates. BlueZ passed its regular playback
+test on MIPS QEMU. All 216 Rust tests and 12 runtime configurations passed.
+The 128 KiB XIP image used 131,032 bytes. MIPS module state is 23,000 bytes.
+
+### 2026-11-30 — ATS2851 adapts SBC to a smaller media channel
+
+Outgoing AVDTP configuration retains the sink's minimum bitpool and
+advertises the selected quality setting as the upper bound. At media
+open, the encoder uses the highest bitpool in the negotiated range that
+fits a complete frame. Get Configuration reports the negotiated range.
+
+Bumble verified complete bitpool-37 frames over a 100-byte media channel
+at 44.1 and 48 kHz on both host and emulated MIPS. BlueZ accepted the
+range and received bitpool-53 audio at both rates on MIPS QEMU. The host
+regression also checks setup failure when the MTU is below the frame
+size at the sink's minimum. All 215 Rust tests and 12 QEMU runtime
+configurations passed. The 128 KiB XIP image used 130,296 bytes.
+
+### 2026-11-30 — ATS2851 accepts a full burst of L2CAP signaling
+
+The signaling queue now has one slot per HCI inbox slot. The controller
+worker yields after a drain fills it, and the runtime keeps the pending
+hint when HCI TX is busy. A later worker step can deliver completions
+while the requests wait for transmit credits.
+
+The host reproduced the old overflow and verified that the worker can
+return credits while the queue is full. The QEMU harness held TX during
+a four-request L2CAP Echo burst and checked all four replies in order
+after release. It also verified the tighter reference RAM layout with
+target o32 state sizes. Module state grew by 1,360 bytes to 23,000 bytes.
+All 214 Rust tests and 12 QEMU runtime configurations passed. Bumble
+passed on MIPS32r2 at both rates. The 128 KiB XIP image used 130,280 bytes.
+
+### 2026-11-30 — ATS2851 encodes fixed SDP records at build time
+
+The SDP server selects preencoded attributes for its Audio Source, AVRCP
+Target and AVRCP Controller records. It still assembles the requested
+attribute list and applies the peer's MTU and continuation limits. A
+before-and-after comparison matched all 96,964 responses across every
+supported attribute selection, single and combined record queries, three
+MTUs and three byte limits.
+
+The standard 128 KiB XIP image dropped from 131,016 to 130,248 bytes,
+leaving 824 bytes. All 213 Rust tests and 12 QEMU runtime configurations
+passed. Bumble and BlueZ completed the MIPS32r2 peer tests at 44.1 and
+48 kHz.
+
+### 2026-11-30 — ATS2851 retains HCI input during a profile burst
+
+Delivering a fourth HCI ACL packet into the three-slot profile queue
+could trigger a controller reset. The inbox keeps that packet in order
+until the module makes room. The controller service yields to the
+foreground while the packet waits. An HCI event already at the head
+still drains while the profile queue is full.
+
+The host regression verifies ordered AVRCP delivery and the pending-work
+hint. The freestanding runtime harness sends four AVDTP Discover
+requests in one burst and verifies that all four replies arrive in order.
+All 213 Rust tests, 12 QEMU runtime configurations and MIPS Bumble runs
+at both rates passed. The 128 KiB XIP image used 131,016 bytes.
+
+### 2026-11-30 — ATS2851 discards unsent control packets after teardown
+
+If ACL output stalls while the peer closes a dynamic L2CAP channel, the
+transport now drops any staged control packet whose first fragment is
+still unsent. An ACL packet already in progress finishes before the
+disconnect response. Signaling on the fixed CID and audio on a separate
+open channel continue.
+
+The regression first reproduced a stale AVRCP transmission in the host
+transport. Bumble then verified on host and MIPS32r2 that AVRCP could
+close with both ACL credits held and audio could resume when credits came
+back. Both rates passed, along with 212 Rust tests and 12 QEMU runtime
+configurations. The 128 KiB XIP image used 130,968 bytes.
+
+### 2026-11-30 — ATS2851 summarizes ADC signal quality
+
+The `adc` and `adc-stream` RAM images report per-channel PCM extrema, DC
+and energy sums, counts at both sample rails and the stereo cross-product.
+The loader supplies a coherent one-shot block or a confirmed cyclic staging
+copy. These metrics support bring-up checks for channel order, saturation,
+noise and bleed when driven with a known signal.
+
+A freestanding C harness called both flat images on MIPS QEMU 24Kc and
+74Kf. It checked asymmetric stereo with repeated saturation, signed mono,
+an unaligned input buffer, malformed input and 64-bit totals. The images
+are 2,008 and 5,368 bytes. All 210 Rust tests, 12 QEMU runtime variants and
+the 137-byte legacy replay passed. The analogue path still needs a live
+BT8 capture.
+
+### 2026-11-30 — ATS2851 measures cyclic ADC delivery rate
+
+The 4,168-byte `adc-stream` image adds Timer1-bracketed snapshots of whole
+PCM frames delivered by cyclic DMA. It combines the verified half count
+with the live transfer residue. A pending event or ambiguous reload
+requires a retry. Two samples from one capture generation yield bounds
+on the average frame rate given the Timer1 frequency.
+
+The flat image passed with a freestanding o32 C caller on QEMU 24Kc and
+M14Kc. The harness modeled both DMA halves, residue, reload and a gated
+timer, and recovered 44,089 to 44,111 frames per second from a modeled
+44.1 kHz capture. All 208 Rust tests and 12 QEMU runtime combinations
+passed. Live Timer1 and ADC timing still need measurement on the BT8.
+
+### 2026-11-30 — ATS2851 measures Timer1 against a reference counter
+
+The 1,720-byte `timer-rate` image takes a checked Timer1 reading between
+two reference-counter samples. A pair of snapshots yields frequency
+bounds that account for read skew and integer ticks. The estimator
+handles wrap and rejects ambiguous or nonadvancing counters. The image
+also exports a CP0 Count callback for privileged callers.
+
+A freestanding o32 C caller on QEMU 24Kc and M14Kc recovered bounds of
+23,997,800 to 24,002,201 Hz for a modeled 24 MHz Timer1, checked wrap on
+both counters and rejected a gated timer. It also sampled the emulated
+CP0 Count. A live BT8 measurement still needs a verified reference rate.
+
+### 2026-11-30 — ATS2851 compares mapped flash with NOR array reads
+
+The 2,696-byte `nor-compare` probe compares up to 4 KiB of a linear
+mapping with its resolved array bytes. It checks the window again after
+each array transaction and mapped read, and reports the first difference.
+The probe takes board callbacks for both read paths.
+
+The flat probe passed on QEMU 24Kc and 74Kf with a modeled window. It
+matched an unaligned span, located a difference across a block boundary,
+and rejected a disabled window before attempting the mapped read. Host
+tests also cover interleaving, bounds and failures on either read path.
+The BT8 still needs a live mapping and an independent array read path.
+
+### 2026-11-30 — ATS2851 finds the reference NOR device
+
+The AGPTEK lookup at `0xbf073cdc` walks the 12-byte device records at
+`0xbfc24c8c..0xbfc24f5c`. It skips entries with a zero API pointer
+and matches the name through the configuration pointer. The decoded
+image puts `xspi_nor` at `0xbfc24d40`, with API `0xbf0a0e54`,
+public read entry `0xbf018ea5` and state `0xbfc243e0`. The backend
+table pointer is populated at startup.
+
+The `Reference NOR device` probe reads those records within supplied
+spans and checks the selected binding again before publishing it. The
+7,272-byte NOR image passed on QEMU 24Kc and 74Kf using the archived
+registry with a modeled initialized backend table. It rejected a
+missing or changing backend table. All 200 Rust tests passed. The BT8
+still needs its own live registry and operation addresses.
+
+### 2026-11-30 — ATS2851 checks reads through the reference flash driver
+
+The AGPTEK shell at `0xbf071200` calls the device API's `0x04` slot
+with the device, flash offset, buffer and length in o32 argument order.
+The `xspi_nor` wrapper at `0xbf018ea5` loads the device's state from
+`+0x08`, then calls the state operation table at `+0x38`, slot `0x14`.
+It returns zero regardless of the lower-level result.
+
+The read-only NOR image can use a board-verified device and read slot for
+capture. It bounds the span, reads twice in chunks of up to 256 bytes with
+complementary buffer fills, and forwards matching bytes to the capture.
+The 5,336-byte flat image passed on QEMU 24Kc and 74Kf through the original
+MIPS16e wrapper and a modeled lower-level driver. It rejected a no-op and
+a short read, then resumed the capture. All 198 Rust tests and all 12
+runtime configurations passed. The device binding still needs a BT8
+capture.
+
+### 2026-11-30 — ATS2851 captures the reference NOR boot-service chain
+
+In AGPTEK build `0x00070700`, `xspi_nor` at `0xbf0191f8` reads the
+descriptor pointer from `0xc00a0120`, follows its first word to the
+directory and calls the entries at `0x54` and `0x58`. The first result is
+stored in the driver's state at offset `0x38`. The caller at
+`0xbf018f80` uses that table's `0x08` slot for identification and its
+`0x0c` slot with status opcodes `0x05`, `0x35` and `0x15`.
+
+The `NOR boot services` entry now captures the directory words and the
+SPI control and status words through read callbacks. It checks both
+caller-provided extents before following pointers and detects changes
+while taking a snapshot. The flat NOR image is 4,712 bytes. Its o32
+snapshot passed on QEMU 24Kc and 74Kf, and all 196 Rust tests passed.
+The BT8 still needs a live capture to identify its transfer implementation.
+
+### 2026-11-30 — ATS2851 NOR readback can resume by block
+
+The read-only NOR image now exports a capture cursor. It validates the
+whole range before reading and sends offset-tagged blocks through one
+caller-owned buffer. SPI errors retry the same offset. When output is
+busy or fails, the buffer retains the staged block until it is accepted.
+
+The 4,104-byte image captured a modeled 2 MiB NOR through an independent
+o32 C caller on QEMU 24Kc and 74Kf. Both models passed with 4,096-byte
+and 1,023-byte buffers, including injected SPI and output failures.
+The physical YM03 SPI and loader path still needs verification.
+
+### 2026-11-30 — ATS2851 adds an SRAM scratch probe
+
+The 1,096-byte `sram-check` image tests an explicit uncached scratch range
+with walking data patterns and distinct address patterns. It restores
+the sampled words and reports separate test and restoration mismatches.
+The MIPSsim C fixture passed on 24Kc and M14Kc with the image loaded through
+both cached and uncached aliases. Rust tests injected stuck data, address
+mirroring and a failed restoration.
+
+All 192 Rust tests and 12 QEMU runtime configurations passed. The BT8
+still needs a verified loader entry and board-owned scratch range.
+
+### 2026-11-30 — ATS2851 loader stages and opens the RAM journal
+
+The loader copies a flat journal companion into the verified slot,
+synchronizes the instruction cache through the execution address and
+validates the table and build ID before returning it to the board.
+The XIP runtime replay now loads the companion from separate staging
+RAM. It rejects aliased sources, overlapping destinations, invalid
+entry offsets, a synchronization failure and a wrong build ID.
+
+All 12 QEMU runtime configurations and 188 Rust tests passed. The BT8
+still needs verified writable executable RAM and a live cache check.
+
+### 2026-11-30 — ATS2851 checks the RAM journal placement before loading
+
+The loader checks the proposed journal extent against the main image,
+used working RAM and board reservations, including MIPS cached and
+uncached aliases. Startup checks the table and its operations against
+that extent. Scheduled saves use the table selected at startup through
+flash recovery.
+
+All 12 QEMU runtime configurations and 188 Rust tests passed. The
+placement replay covers an unmapped candidate, aliased overlaps and a
+truncated table. The BT8 still needs board-verified RAM ranges.
+
+### 2026-11-30 — ATS2851 gives bond saves time during orderly shutdown
+
+Boards that enable `flush_bonds_on_shutdown` can schedule a dirty bond
+save after the final HCI Reset. The module sends the UART completion
+after a verified write or at its original 900 ms deadline. The QEMU
+replay exercises the scheduled save guard, an interrupted Forget commit,
+and the paired list recovered at the next boot.
+
+All 12 QEMU runtime configurations and 188 Rust tests passed. The MIPS
+Bumble peer passed at 44.1 and 48 kHz. Keeping the Classic event dispatcher
+out of the inlined UART poll leaves 120 bytes in the standalone 128 KiB
+XIP test slot and 3,864 bytes in the compact one. Player timing remains to
+be measured.
+
+### 2026-11-30 — ATS2851 loader verifies the RAM journal build
+
+The v2 bond table carries an ID derived from the common ATS2851 object
+before linking. Cold startup and scheduled saves reject a companion from
+a different build before touching the bond banks. The compact runtime
+also rejects a save with its own table before acquiring the flash guard.
+The journal record format is unchanged.
+
+All 12 QEMU configurations and 187 Rust tests passed. The compact XIP
+image is 127,288 bytes and the companion is 4,648 bytes. The standalone
+XIP image is 131,032 bytes. These sizes use the QEMU map.
+
+### 2026-11-30 — ATS2851 compact XIP build moves the journal out of flash
+
+The optional `--external-bonds` XIP build relies on the matching 4,632-byte
+RAM journal for bond persistence. The image is 127,272 bytes, down 3,744
+bytes from the standalone build, leaving 3,800 bytes in the 128 KiB test
+slot. Startup with persistence and no companion fails before a NOR read.
+
+All 12 RAM and XIP QEMU configurations and 187 Rust tests passed. The BT8
+still needs verified flash and RAM mappings and a board SPI binding.
+
+### 2026-11-30 — ATS2851 defers bond saves around foreground work
+
+The loader checks the pending flag, capture interval, foreground report,
+HCI inbox and next protocol deadline before taking the flash guard. It
+uses the board's flash budget and a fresh Timer1 sample. Once the save
+owns the guard, retries use the RAM path through release.
+
+The replay defers during capture, after a late HCI event and when the
+Reset deadline falls within the budget. A clean table skips flash access.
+All eight RAM and XIP QEMU configurations and 187 Rust tests passed.
+The board still needs to measure its BT8 flash and wake timing.
+
+### 2026-11-30 — ATS2851 loader holds flash access through journal recovery
+
+The RAM loader save entry serializes board acquisition, one journal
+save, device readiness and release. It retains the guard across a busy
+chip or board error and preserves the journal result for the caller.
+
+The QEMU replay holds XIP access through a timed-out erase and a failed
+status check. A successful commit followed by a release error resumes
+at release without another journal read or program. All eight RAM and
+XIP configurations and 187 Rust tests passed. The board still needs a
+verified BT8 mapping and interrupt policy during flash operations.
+
+### 2026-11-30 — ATS2851 can run the bond journal from a RAM companion
+
+The `bond-journal` RAM image exports the existing journal table for a
+matching runtime built with the same sources and toolchain. The loader
+can use it at cold startup and for saves with the main runtime in XIP.
+The companion is 4,632 bytes, and the XIP firmware is 131,016 bytes.
+
+The QEMU SPI model revokes access to the main flash mapping during
+transfers and busy periods. The RAM journal returns from a timed-out
+erase with that mapping still inaccessible. The loader waits for NOR
+readiness and retries the commit. Substituting the built-in XIP journal
+faults under this model. All eight QEMU configurations and 187 Rust
+tests passed. The BT8 still needs a verified RAM allocation and SPI
+binding, including interrupt handling while flash is busy.
+
+### 2026-11-30 — ATS2851 loader drives journal NOR over SPI transfers
+
+The loader SPI backend implements three-byte array reads, page programs
+and supported sector erases. It verifies write enable, bounds BUSY
+polling and settles the device after an ambiguous write transfer.
+It rejects a page crossing and unsupported erase opcode before writing.
+
+The flat-image replay runs the whole bond journal through simulated SPI.
+It checks missing write enable, rejection, BUSY timeout and a torn marker
+that reports a transfer error. Both injected driver regressions failed
+their checks. All eight RAM and XIP QEMU configurations and 187 Rust
+tests passed. BT8 SPI transfer wiring and a RAM-resident write path
+still need board verification.
+
+### 2026-11-30 — ATS2851 loader maps the bond journal onto NOR erase units
+
+The loader adapter checks both erase units against verified flash
+geometry, the allowed range and protected regions. It splits the body
+at page boundaries and places the commit marker on a separate page.
+The board supplies read, erase and page-program operations, with a
+read-only binding available for startup.
+
+The flat-image replay used simulated 4 KiB erase units and 256-byte
+pages. It rejected a protected unit, stopped a failed body write before
+the marker and recovered the previous bond after a torn marker. Both
+adapter regressions failed when their checks were removed. All eight RAM
+and XIP QEMU configurations and 187 Rust tests passed. The XIP image
+measures 131,016 bytes. Actual BT8 offsets and NOR busy behavior remain
+unverified.
+
+### 2026-11-30 — ATS2851 reports bond changes awaiting a journal save
+
+The runtime exposes a RAM-only pending flag for changes to bond keys,
+names, order and deletions. A completed save or committed restore clears
+it. A failed save retains it, and a retry that verifies the same table
+clears it without erasing. Forget now removes the selected record in
+place while preserving the other bonds' order.
+
+The flat-image replay carries a pending pairing through controller reset
+and verifies pending deletion across a torn save and a clean state after
+the retry. An absent-peer Forget leaves the table clean. All eight QEMU
+configurations, 187 Rust tests, the Bumble MIPS peer suite and Clippy
+passed. The XIP image measures 131,016 bytes, leaving 56 bytes in the
+128 KiB test slot. Physical NOR access and write timing remain open.
+
+### 2026-11-30 — ATS2851 loader restores committed bonds at cold startup
+
+The C loader can restore the journal through a read-only callback before
+publishing an instance. It reports a committed record, an empty journal
+or a restore error. The existing journal API handles saves.
+
+The flat-image replay pairs through HCI, saves to simulated NOR and clears
+runtime RAM for each cold start. The player's paired list recovers the
+bond after an interrupted Forget commit and stays empty after the
+verified deletion. The replay also verifies the read error path and
+unchanged-save behavior. All eight RAM and XIP configurations and all
+186 Rust tests passed. Physical BT8 NOR geometry and access remain open.
+
+### 2026-11-29 — ATS2851 loader preserves controller recovery progress
+
+After the foreground stops capture, the loader coordinates board
+quiescence, hardware reset, software restart and callback reattachment.
+It retains the current phase across a pending hook or error and resumes
+foreground service once callback delivery is ready.
+
+The flat image replay covers delayed quiescence and reset, clock loss
+during reset, and a failed callback reattach. The retry completes with a
+single hardware reset and delivers a fresh HCI event on the first turn
+back. All eight RAM and XIP configurations and all 186 Rust tests passed.
+The recovery helper links into the loader. Physical BT8 reset and
+callback timing still need board validation.
+
+### 2026-11-29 — ATS2851 loader recovers timer setup and rebases the clock
+
+The loader retries cancellation when an incomplete Timer0 setup leaves
+the alarm owned. A timer running under another caller reports busy. The
+clock rebase entry verifies the time baseline, cancels the owned Timer0
+alarm and initializes Timer1. The next turn resumes pending protocol work.
+
+The flat image replay recovered after two ignored reload writes. It
+rejected a backwards baseline, waited for verified alarm cancellation,
+and resumed an outstanding HCI Reset after clock loss. A queued event
+was delivered and the Reset reached its original absolute deadline.
+Both regression checks failed when their fixes were removed. All eight
+RAM and XIP configurations and 186 Rust tests passed. The XIP build
+measures 130,984 bytes. Physical BT8 clock recovery remains unverified.
+
+### 2026-11-29 — ATS2851 loader can poll stalled peripherals from Timer0
+
+The loader accepts an optional foreground polling interval. Timer0 uses
+the earliest of that poll, the protocol and DMA deadlines, and the Timer1
+refresh. A zero polling interval retains the earlier wakeup policy.
+
+With the UART IRQ absent in the model, the flat image replay stalls
+Ready after two bytes and finishes it after a four-millisecond Timer0
+wake. Removing the interval reproduces the alarm regression. All eight
+RAM and XIP configurations, 186 Rust tests, the Bumble MIPS peer suite and
+Clippy passed. Sharing the deadline selector reduced the XIP build to
+130,984 bytes, leaving 88 bytes in the 128 KiB test slot. The polling
+interval and IRQ timing still need physical BT8 validation.
+
+### 2026-11-29 — ATS2851 loader rechecks late HCI work before idle
+
+The runtime exports a read-only inbox pending check. The loader uses it
+after arming Timer0 and again under the board's IRQ guard before idle.
+The guarded check also samples board wake sources. A faulted inbox still
+lets the foreground wait for timed DMA stop checks.
+
+The flat-image replay injects events during Timer0 setup and guard
+acquisition. Disabling either check reproduces its failure. All eight
+RAM and XIP configurations, 186 Rust tests, the Bumble MIPS peer suite
+and Clippy passed. The XIP image measures 131,016 bytes, leaving 56 bytes
+in the 128 KiB test slot. The board idle instruction and physical BT8
+wake behavior remain unverified.
+
+### 2026-11-29 — ATS2851 loader runs the flat runtime on its reserved stack
+
+The MIPS o32 loader helper calls a foreground entry on the planned stack
+and restores the loader stack and return value. The replay verifies that
+the callback runs inside the reservation and checks that invalid ranges
+and reuse of the active stack are rejected.
+
+The flat-image replay now uses a planned 16 KiB stack for startup,
+capture, playback and recovery. All eight RAM and XIP configurations
+passed, with the deepest observed write 4,202 bytes below the top. The
+independent Bumble MIPS harness passed at both rates and touched 11,128 bytes on its
+own stack. All 186 Rust tests passed. The loader helper is linked outside
+the firmware image. Physical BT8 interrupt stack usage remains open.
+
+### 2026-11-29 — ATS2851 loader initializes the planned runtime arena
+
+The loader startup helper plans and initializes the module, HCI inbox,
+UART, timers and optional ADC state for either loaded image. The board
+supplies the RAM reservations, I/O and DMA bus translation. Startup
+rejects a reservation conflict, wrapping DMA address or unavailable
+Timer1 before publishing an instance.
+
+The QEMU replay boots through the helper with and without ADC. The
+capture path binds the firmware HCI receive callback, plays the synthetic
+Classic peer trace from the planned DMA ring and exercises controller
+recovery. All eight QEMU configurations and all 186 Rust tests passed.
+The XIP image remains 130,936 bytes. The spare still needs a verified
+execution path and board-specific clocks, IRQs and DMA validation.
+
+### 2026-11-29 — ATS2851 loader schedules recovery from the foreground
+
+The C loader helper samples Timer1, runs the runtime tick and uses Timer0
+for controller deadlines, DMA polling and clock refresh. It reports an
+immediate retry, a wait for a board event, or controller recovery. The
+recovery handoff waits for ADC `STOPPED` when a ring is present and
+verified Timer0 shutdown. After hardware reset, the restart helper
+clears the HCI inbox, prepares UART framing and restarts the runtime with
+a fresh RTP seed.
+
+The helper links into the loader. The XIP test image measures 130,936
+bytes. The RAM and XIP images passed all eight QEMU configurations, with
+the DMA held active across a Timer0 wakeup and a fresh HCI Reset after
+restart. All 186 Rust tests passed. Physical BT8 timer, IRQ and reset
+handling still require a board test.
+
+### 2026-11-29 — ATS2851 verifies Timer0 interrupt masking on shutdown
+
+Timer0 now keeps ownership until readback confirms that the timer has
+stopped and the interrupt route is masked. If the controller ignores
+the mask write, the driver clears the timer, reports a write timeout,
+and retains the expiry for a later retry. Cancellation also keeps
+ownership until both checks pass.
+
+The previous RAM image reported success with the route still enabled.
+The new replay ignores the first mask write, verifies the timeout, and
+then reports the expiry exactly once after the next write succeeds. Both
+images passed all eight QEMU configurations. All 186 Rust tests, the
+Bumble MIPS peer suite, and Clippy passed. The flash image has 136 bytes
+free in the 128 KiB test slot. Physical BT8 IRQ behavior remains
+unverified.
+
+### 2026-11-29 — ATS2851 keeps Timer1 sampled while the runtime is idle
+
+The clocked wakeup entry uses the latest Timer1 sample to schedule the
+earliest of a Bluetooth deadline, a DMA recheck and a clock refresh.
+The refresh deadline is half a Timer1 counter period after a sample.
+Timer0 can wake earlier when the wait exceeds its reload range. A
+Timer1 configuration error requires a new clock baseline.
+
+The flat image replay verifies that a pending startup timeout takes
+priority over the clock refresh. It then drives 260 Timer0 wakeups with
+no protocol deadline, spanning more than one Timer1 counter period at
+24 MHz. The sampled time advances by the expected elapsed time. Both
+images passed all eight QEMU configurations. All 185 Rust tests, the
+Bumble MIPS peer suite, and Clippy passed. The XIP image has 168 bytes
+free in its 128 KiB test slot. Physical BT8 clock behavior remains
+unverified.
+
+### 2026-11-29 — ATS2851 RAM planner reserves Timer0 and Timer1 state
+
+The timed layout entry reports aligned storage for the alarm and
+monotonic clock alongside the module, inbox, UART, optional ADC ring,
+and stack. It applies the same board reservation checks, including
+cached and uncached address aliases, to the full layout.
+
+The flat image replay uses the returned addresses for the module, UART,
+HCI inbox and both timers during the clocked startup test. It rejects
+a reservation over the Timer1 region before initialization. The host
+test checks both timer regions through a MIPS alias, plus exact-fit
+and one-byte-short arenas. Both images passed all eight QEMU
+configurations. The standalone layout probe build, all 184 Rust tests,
+the Bumble MIPS peer suite, and Clippy passed. The XIP file has 552
+bytes free in the 128 KiB test slot. The physical BT8 memory map remains
+unverified.
+
+### 2026-11-29 — ATS2851 reclaims room in both runtime images
+
+AVDTP commands and replies now share one out-of-line packet constructor.
+The reject paths also share the code that assembles the reply. The
+all-RAM image shrank from 130,972 to 129,740 bytes. The XIP image shrank
+from 131,064 to 129,848 bytes, leaving 1,224 bytes in its 128 KiB test
+slot.
+
+Both images passed all eight QEMU configurations. The test replays
+cover startup, audio, peer signaling and DMA recovery. All 183 Rust
+tests, the Bumble MIPS peer suite, and Clippy passed. Physical BT8
+execution timing and memory placement remain unverified.
+
+### 2026-11-29 — ATS2851 exposes the Timer1 monotonic clock
+
+Both runtime images now expose a callback-based Timer1 sampler. It checks
+the clock gate before reading the timer and verifies its full-range
+configuration on each sample. A failed check requires a new baseline
+before the sampler returns more timestamps.
+
+The flat image replay drives Timer0 wakeups from Timer1 samples across a
+32-bit down-counter wrap, then checks clock loss and reinitialization at
+32,768 Hz. The shared timeout selection keeps the all-RAM and XIP files
+within their 128 KiB test slots at 130,972 and 131,064 bytes, respectively.
+Both images passed all eight QEMU configurations. All 183 Rust tests,
+the Bumble MIPS peer suite, Clippy and the standalone timer probe build
+passed. Physical Timer1 clock and interrupt timing remain unverified.
+
+### 2026-11-29 — ATS2851 keeps DMA shutdown scheduled after a controller fault
+
+The runtime wakeup adapter now selects the earlier of a Bluetooth
+protocol timeout and a pending DMA reload or shutdown check. It uses the
+DMA state directly, so a controller fault or an initial capture error
+cannot hide a ring that still needs polling. The loader supplies the DMA
+recheck interval.
+
+The flat image replay raises a controller fault while DMA is draining
+with its interrupts masked. Two Timer0 wakeups service the pending stop
+and then observe `STOPPED`. The alarm goes idle once the driver releases
+the ring. The replay also checks the initial overrun and immediate reload
+wakeup. Both images passed all eight QEMU configurations. All 182 Rust
+tests, the Bumble MIPS peer suite, and Clippy passed. Audio DMA and
+Timer0 timing on the physical BT8 remain unverified.
+
+### 2026-11-29 — ATS2851 schedules protocol wakeups on Timer0
+
+Both runtime images now expose the existing Timer0 alarm interface and
+an adapter from the next protocol deadline. The loader supplies the
+verified Timer0 frequency and its current monotonic time. Deferred
+wakeups fit the 24-bit reload, and a due deadline asks for an immediate
+foreground tick.
+
+The alarm now checks readback of the IRQ route and start writes before
+reporting it armed. The flat image replay uses two modeled 24 MHz alarms
+for the one-second startup timeout, acknowledges each once and preserves
+the neighboring interrupt. Host tests cover rounding, ignored writes and
+expiry before start readback. Both images passed all eight QEMU
+configurations. All 182 Rust tests, the Bumble MIPS peer suite, Clippy
+and the standalone IRQ probe build passed. The clock and routing on the
+physical BT8 remain unverified.
+
+### 2026-11-29 — ATS2851 exposes the next protocol deadline to the loader
+
+Both images now export a query for the earliest armed timeout across HCI,
+security, SDP, L2CAP, AVDTP, AVRCP, link teardown and queued audio. The
+query uses the tick's monotonic clock so the loader can set a wakeup when
+the links are quiet. The existing tick report and separate device wakeups
+remain available.
+
+The flat image replay advances to the reported deadline and checks that
+a missing startup reply requires reset and a stalled media stream sends
+Disconnect, with no input at either deadline. The host test follows the
+deadline from Inquiry status through cancellation and return to idle.
+Both images passed all eight QEMU configurations. All 180 Rust tests,
+the Bumble MIPS peer suite at both rates, and Clippy passed. The physical
+BT8 timer and interrupt wiring remain unverified.
+
+### 2026-11-29 — ATS2851 detects stalled media during control traffic
+
+The ACL transport now tracks progress for queued audio separately from
+the link-wide timeout. Five seconds without an accepted audio fragment
+initiates HCI Disconnect even while control traffic is moving. The
+timer starts when queued audio is eligible to send and clears while
+unstarted audio is held for inbound AVDTP signaling.
+
+The host regression left only the reserved control credit available
+and kept sending and completing control packets. The flat image replay
+refused audio fragments while L2CAP Echo replies still went through.
+The previous image stayed connected with no audio. The new image issues
+Disconnect when the media deadline expires. Both images passed all eight
+QEMU configurations. All 179 Rust tests, the Bumble MIPS peer suite at
+both rates, and Clippy passed. BT8 controller timing remains unverified.
+
+### 2026-11-29 — ATS2851 merges queued inquiry reports by address
+
+Repeated reports for an address in the same scan now update its queued
+entry in place. The entry keeps its position and complete name while
+receiving the latest class of device. The queue still reserves room for
+Inquiry Complete and other controller events.
+
+The previous RAM image filled the event queue with reports for one peer,
+then dropped a second peer and a complete name. The new image replay
+injects that burst and checks the two UART results in order. A host
+regression also checks that a queued peer can receive its complete name
+after new inquiry entries have reached the queue limit. Both images
+passed all eight QEMU configurations. All 178 Rust tests, the Bumble
+MIPS peer suite at both rates, and Clippy passed. Physical BT8 behavior
+under inquiry load remains unverified.
+
+### 2026-11-29 — ATS2851 retains a Connect received during teardown
+
+The module now retains the first Connect received while an earlier link
+is closing. It reports the prior outcome before starting the retry, and
+the retry can page only after HCI releases the original link. A later
+Cancel Connect or matching Forget can clear the deferred request.
+
+The previous image acknowledged the retry and dropped it. The host
+regression covers the order of UART results and withdrawal of the retry.
+The flat image replay sends the retry during cancellation and verifies a
+fresh HCI Create Connection after disconnection of a late link. Both
+images passed all eight QEMU configurations. All 177 Rust tests, the
+Bumble MIPS peer suite at both rates, and Clippy passed. Timing on the
+physical BT8 remains unverified.
+
+### 2026-11-29 — ATS2851 prioritizes Connect over name lookup
+
+Connect now cancels an active remote-name request and waits for its HCI
+completion before paging the selected device. Lookups still in the
+queue wait for connection setup to finish. Each completion timeout starts
+when the transport accepts that lookup.
+
+The previous RAM image left the name request running. The flat image
+replay now checks that Connect waits for the name command status, sends
+the cancel, and pages only after Remote Name Request Complete. A host
+regression verifies that queued names resume after the link is ready.
+Both images passed all eight QEMU configurations. All 176 Rust tests,
+the Bumble MIPS peer suite at both rates, and Clippy passed. Physical
+Bluetooth timing on the BT8 remains unverified.
+
+### 2026-11-29 — ATS2851 preserves complete names during inquiry
+
+The controller can report the same address more than once in an inquiry.
+For the eight entries the player can display, the prototype suppresses
+a nameless repeat once it has delivered a complete name in that scan.
+This keeps the player from replacing the name with an address. A new
+inquiry starts with an empty report list.
+
+The previous RAM image forwarded the nameless repeat. The flat image
+replay checks that the repeat is suppressed and that the same peer can
+be reported without a name in the next scan. The Bumble inquiry fixture
+also repeats the named result using an RSSI report. Both images passed
+in all eight QEMU configurations, with Bumble at both sample rates, 175
+Rust tests and Clippy. The report list adds 56 bytes to the module state.
+Physical BT8 discovery remains unverified.
+[Bluetooth Core HCI, Inquiry mode](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+
+### 2026-11-29 — ATS2851 resolves shortened inquiry names
+
+Extended inquiry now distinguishes complete names from advertised
+prefixes. A shortened result prompts the legacy player to request the
+full name. The prototype keeps the prefix and returns it if the
+controller reports that the lookup failed.
+
+The previous RAM image sent a prefix as a complete name. The flat
+image replay checks the unnamed UART result, the direct reply for a
+complete advertised name, and the prefix returned after a failed lookup.
+Both images passed in all eight QEMU configurations. Bumble also resolves
+a shortened name to the full name at 44.1 and 48 kHz. All 175 Rust tests
+and debug and release Clippy passed. Physical BT8 discovery remains
+unverified.
+[Bluetooth Core Supplement, Local name](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/CSS_v14/out/en/core-supplementary-features/data-types-specification.html)
+
+### 2026-11-29 — ATS2851 queues remote-name lookups after inquiry
+
+The player requests the name of each inquiry result that arrived unnamed.
+The prototype now queues these requests in order and gives each one a
+separate timeout once the transport accepts it. It retries a busy
+transport and ignores completions from a lookup that has already expired.
+
+The flat image replay acknowledged two consecutive UART requests and
+returned both names in order after giving each lookup three seconds to
+complete. Both images passed on QEMU 24Kc and 74Kf at 44.1 and 48 kHz. All
+175 Rust tests, the Bumble MIPS peer suite, and debug and release Clippy
+passed. Discovery on the physical BT8 remains unverified.
+
+### 2026-11-29 — ATS2851 cancellation completion deadline
+
+A stop request has up to two seconds to reach the HCI transport. Once
+the transport accepts it, the controller gets a fresh two seconds to
+report the terminal event. A refused send keeps the original dispatch
+deadline. This prevents a cancel queued behind Create Connection Status
+from resetting the controller during a valid completion wait.
+
+The flat image replay delayed cancellation, injected a late connection,
+and verified that the runtime disconnected it and processed a new Connect.
+Both images passed on QEMU 24Kc and 74Kf at 44.1 and 48 kHz. All 174 Rust
+tests, the Bumble MIPS peer suite and debug and release Clippy passed.
+The timing on the physical BT8 remains unverified.
+
+### 2026-11-29 — ATS2851 Forget cancels a pending connection
+
+Forget now clears a matching Connect request waiting behind inquiry
+or cancels a request already paging the peer. If the controller reports
+a late successful connection, the runtime disconnects it before
+authentication can recreate the bond. Forget for a different peer
+leaves the active connection attempt alone.
+
+The host regressions covered both pending stages. The previous flat
+RAM image failed to cancel paging. Both rebuilt images sent HCI Create
+Connection Cancel and disconnected the simulated late connection on
+QEMU 24Kc and 74Kf at 44.1 and 48 kHz. The Bumble peer suite, all 173
+firmware tests including the bond journal interruption sweep, and
+Clippy passed. Physical NOR placement and the BT8 timing remain open.
+[Bond journal contract](../fw-bt/README.md#bond-journal-ram-interface)
+
+### 2026-11-29 — ATS2851 cold startup and factory UART replay
+
+The saved BT8 captures showed Ready before the identity acknowledgment
+and model reply. The player's separate fallback probe treats its
+acknowledgment as evidence that the module is ready. The prototype now
+leaves cold-start input pending until it has queued Ready after HCI
+initialization.
+
+Both the host regression and the previous RAM image reproduced an early
+probe acknowledgment. The rebuilt flat images emitted Ready first and
+matched the recorded model, settings, startup and empty paired-list
+responses byte for byte at 44.1 and 48 kHz on QEMU 24Kc and 74Kf.
+The MIPS32r2 Bumble suite, factory timing replay in the player driver,
+171 firmware tests, and Clippy passed. Actual BT8 startup timing for the
+prototype remains unverified.
+[Factory UART sequence](hw/bluetooth.md#4-sequences) · [Flat runtime replay](../tools/ats2851-toolchain/README.md#verify-the-flat-runtime-images)
+
+### 2026-11-29 — ATS2851 profile service during UART backpressure
+
+An established session can now process Classic profile events while a
+player reply waits for UART TX. It reserves space in the existing batch
+for the resulting notifications and appends them in wire order. The
+runtime requests another pass when more profile events can fit, even
+while TX is blocked.
+
+The host regression verified ordered inquiry reports across two blocked
+polls. The previous flat RAM image held the sink's Suspend behind a
+deferred identity reply. The rebuilt images accepted Suspend while
+UART TX was held, then delivered the original acknowledgment and
+identity reply in order. Both images passed at 44.1 and 48 kHz on QEMU
+24Kc and 74Kf. The MIPS32r2 Bumble peer suite, all 170 firmware tests,
+and Clippy passed. Live UART flow control and BT8 timing remain open.
+[FIFO runtime contract](../fw-bt/README.md#uart-fifo-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 peer Suspend before queued audio
+
+The Classic transport defers unstarted media while inbound AVDTP
+signaling is queued. Control packets and already started ACL PDUs can
+still advance. The ACL stall timer ignores media held solely for signaling.
+
+The previous flat RAM image sent a media packet before servicing a
+pending peer Suspend. The rebuilt images accepted Suspend, discarded
+the old audio and resumed capture on the peer's Start. Both images
+passed at 44.1 and 48 kHz on QEMU 24Kc and 74Kf. The MIPS32r2 Bumble
+peer suite passed at both rates. All 169 firmware tests and Clippy passed.
+Physical BT8 radio and controller timing remain unverified.
+[Flat runtime replay](../tools/ats2851-toolchain/README.md#verify-the-flat-runtime-images)
+
+### 2026-11-29 — ATS2851 queued audio on peer media close
+
+The Classic transport now drops unstarted ACL media as soon as the peer
+closes its media channel. An ACL PDU already in flight retains its fragment
+order through completion or controller teardown.
+
+The host regression reproduced a media send after the L2CAP disconnect
+response. The flat-image harness held audio in the transmit queue, closed
+the negotiated media channel and verified the response and absence of
+further media. Both images passed at 44.1 and 48 kHz on QEMU 24Kc and 74Kf.
+The MIPS32r2 Bumble peer suite passed at both rates. All 168 firmware tests
+and Clippy passed. The physical BT8 radio remains unverified.
+[Flat runtime replay](../tools/ats2851-toolchain/README.md#verify-the-flat-runtime-images)
+
+### 2026-11-29 — ATS2851 UART reply after split Ready
+
+During controller restart, the FIFO runtime now drains stale RX before
+finishing a staged Ready frame. A full stale RX slice requests another
+drain even while Ready is staged. After the final Ready byte reaches the
+FIFO, the runtime requests a fresh poll for the player's reply.
+
+The previous build finished a split Ready and then discarded the
+immediate identity request in the same poll. The host regression also
+verified that an identity request queued before Ready was dropped.
+Both flat images preserved the immediate request and returned one
+acknowledgment and identity frame at both rates on QEMU 24Kc and 74Kf.
+All 167 firmware tests and Clippy passed. The actual BT8 UART timing
+still needs a board run.
+[FIFO restart contract](../fw-bt/README.md#uart-fifo-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 rejected HCI packet latches reset
+
+The inbox now faults the module if it rejects a packet after dequeue.
+The first rejection still reports `REJECTED`. Standalone HCI service
+then reports `RESET_REQUIRED` before processing more packets or calling
+the worker. The combined runtime uses the same path and can continue
+draining an active ADC ring through shutdown.
+
+The previous firmware reproduced the missing reset in the host test
+and the flat RAM image. The rebuilt RAM and XIP images passed the
+standalone rejection check and existing playback tests at both rates
+on QEMU 24Kc and 74Kf. All 166 firmware tests and Clippy passed. The
+physical BT8 reset and callback handoff remain unverified.
+[Controller callback contract](../fw-bt/README.md#controller-callback-ram-interface)
+
+### 2026-11-29 — ATS2851 flat runtime replay
+
+`cargo xtask bt-controller --check-runtime` now builds the flat RAM and
+XIP binaries and replays a synthetic Bumble Classic peer through their
+o32 loader interfaces. QEMU maps the split image's flash read-only and
+executable. The harness checks the writable initialization, SBC media
+output, DMA reload wakeup, interrupt enable restoration, overrun recovery
+and delayed shutdown after a controller fault.
+
+Both images passed at 44.1 and 48 kHz on QEMU 24Kc and 74Kf. All 173
+xtask tests and 165 firmware tests passed. The harness uses simulated
+UART, HCI and DMA. The live BT8 loader and peripheral timing remain open.
+[Runtime check and dependencies](../tools/ats2851-toolchain/README.md#verify-the-flat-runtime-images)
+
+### 2026-11-29 — ATS2851 flat RAM slot validation
+
+The flat image builder now applies the same address range check as the
+split-image builder before linking. The previous tool emitted a
+136-byte probe at `0x9ffffff0` with executable code crossing from
+kseg0 into kseg1, where the physical address wraps.
+
+The regression checked rejection at the three direct-map boundaries.
+The CLI rejected the original slot and built the same probe in a slot
+ending exactly at `0xa0000000`. All 173 xtask tests and 165 firmware tests
+passed. The valid all-RAM and XIP runtime binaries matched their prior
+SHA-256 hashes. The BT8 still needs a verified writable range and loader
+entry.
+[RAM image build contract](../fw-bt/README.md#build-a-ram-image)
+
+### 2026-11-29 — ATS2851 runtime wakeup during DMA reload
+
+The DMA state now records when it has seen the completion flag while
+the byte counter still reads zero. The combined runtime asks for
+another foreground tick through its existing work hint. The pending
+event remains available for the next poll to copy and acknowledge.
+During shutdown the loader continues polling through `STOPPED` after
+the DMA IRQs are masked.
+
+The previous XIP image reported idle with the completion flag still
+pending. Both rebuilt images requested another tick and submitted the
+second half exactly once after reload. The managed playback and restart
+traces passed at 44.1 and 48 kHz on QEMU 24Kc and 74Kf. All 165 firmware
+tests and Clippy passed. BT8 interrupt and counter timing remain open.
+[Runtime work and shutdown contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 managed capture restart after overrun
+
+Once the ADC ring has stopped, the managed tick reports `CAPTURE_GAP`
+for a faulted capture interval before consulting the board's arming
+callback. The board confirms bus quiescence through the same callback
+when a fresh capture interval is available.
+
+The previous XIP image returned `ARM_WAIT` after an overrun when the
+board withheld permission. Both rebuilt images reported the gap without
+calling the board and later honored the board's permission for the new
+interval. Managed playback passed at 44.1 and 48 kHz on QEMU 24Kc
+and 74Kf. All 164 firmware tests and Clippy passed. Live BT8 DMA
+shutdown and restart timing remain unverified.
+[Managed tick contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 cyclic DMA interrupt restoration
+
+Cyclic ADC capture now saves the selected DMA channel's interrupt enable
+bits at arm time. It masks the channel during shutdown, acknowledges its
+pending events once idle, and restores the saved bits while preserving
+changes to other channels. The loader still owns bus quiescence before
+reusing the ring.
+
+A host regression reproduced the lost half interrupt and checked delayed
+stop, neighboring interrupt state, and repeated stop polls. The all-RAM
+and XIP images passed managed playback and the register checks at 44.1
+and 48 kHz on QEMU 24Kc and 74Kf. All 163 firmware tests and Clippy
+passed. DMA timing on the BT8 remains unverified.
+[Cyclic ADC runtime contract](../fw-bt/README.md#cyclic-adc-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 HCI send faults require controller reset
+
+The raw and FIFO runtimes now distinguish an explicit HCI refusal from a
+failed dispatch with uncertain acceptance. A negative output callback
+stops further sends and latches controller reset. The runtime can retry
+after an explicit zero result. The combined tick reports the reset and
+can still service an active ADC ring's shutdown.
+
+The host regression reproduced the former idle success on a negative
+send. An o32 caller tested both images on QEMU 24Kc and 74Kf with the
+reference bridge. A stock-convention refusal remained retryable. An
+unexpected dispatcher status was passed to the adapter once, then
+latched reset until restart. Both images passed managed playback at
+44.1 and 48 kHz. All 162 firmware tests and Clippy passed. Live BT8
+dispatcher behavior remains open.
+[Reference HCI runtime contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 runtime wakeup at the UART receive limit
+
+The UART adapter now requests a follow-up after reading a full 64-byte
+slice when transmit staging is clear. The next pass can read bytes
+still in the hardware FIFO. The hint also applies when recovery is
+discarding stale input before sending Ready.
+
+Host regressions reproduced the false idle result during normal input
+and during restart. An o32 caller exercised both image formats on QEMU
+24Kc and 74Kf. It verified that a command behind a full slice is read
+on the requested pass, and that recovery drops the stale command and
+sends a single Ready. Both images passed managed playback replay at
+44.1 and 48 kHz. All 161 firmware tests and Clippy passed. The BT8's
+live UART wakeup remains open. [Runtime tick contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 runtime wakeup for queued UART work
+
+The foreground tick now requests another pass when a UART slice leaves
+profile events, decoded commands, replies, or staged RX bytes ready for
+the next pass. The hint requires room in TX staging. A frame still in
+staging waits for a normal UART wakeup or periodic poll.
+
+A single HCI packet with 15 inquiry results reproduced a false idle
+report after the first slice. In the fixed runtime, a simulated busy
+line stopped immediate follow-up requests. Clearing it let successive
+passes emit all 15 checksum-valid results and return to idle. An o32
+caller exercised the sequence against both image formats in QEMU 24Kc
+and 74Kf. Both builds passed managed playback at 44.1 and 48 kHz. All
+160 firmware tests and Clippy passed. Live BT8 UART and controller
+wakeup timing remain open. [Runtime tick contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 runtime wakeup after ADC submission
+
+The foreground tick now requests another pass when its ADC stage
+submits PCM to the module after the module has polled. Partial
+submission also requests a pass. An ADC attempt that accepts no samples
+leaves the existing work hint in place. Controller faults retain
+priority over the new hint.
+
+The managed playback replay reproduced an idle report after a DMA half
+submitted 256 samples with the controller worker and inbox idle. In
+both the all-RAM and mapped-flash builds, the fixed tick requested
+another pass and sent an RTP media fragment on that pass with ACL
+credits available. No additional DMA half completed between those
+passes. The replay passed at 44.1 and 48 kHz on MIPS32r2 QEMU. All 160
+firmware tests and Clippy passed. Live DMA and IRQ timing on the BT8
+remain open. [Runtime tick contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 runtime wakeup after late HCI input
+
+The foreground tick now requests another pass when it delivers HCI input
+after the UART and module poll. A Reset Complete event delivered during
+a UART register callback could otherwise advance HCI startup and leave
+the controller status idle. The next pass can send the newly unblocked
+command even when the worker reported an empty queue.
+
+A regression reproduced the idle result with an empty inbox after the
+drain. With the fix, the next tick sent Read Local Supported Features.
+The test also checked an inline command response and the idle result
+on a later empty pass. An o32 caller reproduced the sequence with the
+all-RAM and mapped-flash images on QEMU 24Kc and 74Kf. Both images passed
+managed playback replay at 44.1 and 48 kHz. All 159 firmware tests and
+Clippy passed. The live controller IRQ and wakeup path remains open.
+[Runtime tick contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — YM03 Bluetooth GPIO31 and UART flow control
+
+An ATJ2157 SRAM probe sent the same read-only `06 02` identity request
+after four factory BT8 starts. It timestamped UART bytes while holding
+GPIO31 low as a control, setting it high after Ready, setting it high
+before power-on, and raising it after the first identity byte.
+
+The module sent the complete 19-byte ACK and identity reply while
+GPIO31 was high from 960.092 to 1,400.000 ms after enable. With GPIO31
+high from power-on, Ready and both reply frames completed before the
+line was cleared. In the mid-reply trial, the final 12 bytes arrived
+within 1.043 ms after the GPIO write, during a 25 ms hold. Every Ready,
+ACK and identity frame passed checksum validation. These observations
+establish the behavior of the player-side control in the tested cases.
+The connection and level at the ATS2851 pin remain unverified.
+
+The 1,140-byte raw capture `host-busy.bin`, `src/bin/busy.rs`, and
+`decode_timing.py` are under `local/ats2851/ym03-readback/`. The capture
+SHA-256 is `9e37856e1db97bb17e01bba59671779a9158e95631538f3b030073ffa2d04cbd`.
+The player resumed its installed build with Bluetooth off. The prototype
+UART still samples the loader-supplied busy level before each write.
+[UART loader contract](../fw-bt/README.md#uart-fifo-runtime-ram-interface)
+
+### 2026-11-29 — YM03 factory Bluetooth startup timing
+
+An ATJ2157 SRAM probe timestamped the stock BT8's UART at 115200 8N1
+using Timer0 at 1 MHz. Across eight power cycles the checksum-valid
+Ready frame completed 959.882–961.548 ms after asserting module enable.
+Each trial also logged an initial zero byte and a UART stop-bit error.
+
+The first four captures ended 39–40 ms after queuing the read-only
+`06 02` identity request. An extended capture tried delays of 0, 2,
+20, and 150 ms after Ready. All four requests received an ACK and
+`ATS2851` identity. ACK latency was 39.991–188.958 ms measured from
+FIFO enqueue. The ACKs all landed 1,150.240–1,151.507 ms after enable.
+The near-constant time from enable suggests that the module services
+its first command later in startup, even when it accepts the bytes
+immediately after Ready. The observed response fits the player's
+existing 500 ms ACK timeout.
+
+The player resumed build `1df011e52860f1ba5b72cf444f35d809` with
+Bluetooth off. The raw captures `ready-timing.bin` and
+`ready-timing-delays.bin`, payload sources, and `decode_timing.py` are
+under `local/ats2851/ym03-readback/`. The extended capture SHA-256 is
+`77bf9490ef29ea5dfa1a256ad65b0c1654a9c2bd8c43394e080bf92755fa71d3`.
+The `orpheus-bt` driver test replays the captured startup byte, Ready,
+ACK, and identity with their measured delays and completes setup
+without a retry. All 50 tests and Clippy passed. Direct BT8 readback
+and execution remain open.
+
+### 2026-11-29 — ATS2851 SRAM reservation check
+
+`--ram-probe layout` builds a 2,104-byte o32 planner that checks a
+proposed placement before the full firmware is loaded. It compares the
+used working arena and the entire writable image against each supplied
+board reservation, accounting for cached and uncached MIPS aliases.
+It accesses only its request, reservation list, and report.
+
+System QEMU 24Kc and 74Kf exercised the test plan with the AGPTEK
+relocated system data and BSS, boot code and BSS, and controller worker
+stack, ACL pool, and thread record reserved. A disjoint 39,040-byte
+arena and 12-byte writable image passed. Overlaps through aliases failed
+on both the arena and image sides. The checks also covered exact
+adjacency, invalid reservation lists, and an undersized arena. The
+existing full-image entry initialized all runtime states with the
+reported layout in system QEMU. The all-RAM image is 118,284 bytes and
+the split image is 118,392 bytes. Both passed the 44.1 and 48 kHz managed
+playback replay. All 159 firmware tests and Clippy passed. The actual
+YM03 SRAM bounds and full reservation list remain to be measured.
+[Standalone probe](../fw-bt/README.md#sram-layout-ram-probe)
+
+### 2026-11-29 — ATS2851 shared Classic event code
+
+Classic now shares the code for profile teardown, link closure, and AVRCP
+transport across command and controller event callbacks. UART replies and
+asynchronous events share one frame encoder. The complete all-RAM image
+fell from 122,636 to 118,300 bytes. The split image fell from 122,744 to
+118,408 bytes and fits the nominal reference partition tail with 20,856
+bytes to spare.
+
+The all-RAM image, 39,040-byte arena, and 62,600 bytes of preserved
+reference ranges still total 219,940 bytes. That is 12,068 bytes above
+203 KiB before loader and interrupt reservations. The actual YM03 SRAM
+map and the reference state that must remain live need board evidence.
+
+The MIPS32r2 Bumble fixture passed at 44.1 and 48 kHz and touched 11,120
+stack bytes at both rates. The o32 managed playback replay passed at both
+rates with each image, including the read-only flash mapping. Host and
+MIPS matched all 137 UART response bytes and produced identical SBC
+streams that FFmpeg decoded. All 158 firmware tests, 49 `orpheus-bt`
+tests, and Clippy passed. [Runtime and test commands](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 split-image startup entry
+
+The XIP build now reports `ats2851_xip_start`, an o32 entry that copies
+the linked initialized data, zeros the rest of the writable segment,
+and returns the normal module API table. The build verifies all four
+startup addresses against the writable ELF segment. The ELF entry
+continues to expose the module table for loaders that initialize SRAM.
+
+The added startup code brings the split reference image to 122,744
+bytes. It still fits the nominal reference partition tail with 16,520
+bytes to spare and uses the same 12-byte writable segment. The QEMU
+startup check passed on 24Kc, 74Kf and M14Kc from dirty SRAM, with the
+guard bytes on both sides intact. The managed playback replay passed at
+44.1 and 48 kHz with flash mapped read-only and executable and also
+passed with the all-RAM image. All 158 firmware tests and Clippy passed.
+The YM03's flash mapping, loader and physical playback remain open.
+[Startup check](../tools/ats2851-toolchain/README.md#verify-mapped-flash-startup)
+
+### 2026-11-29 — ATS2851 XIP range verification against NOR readbacks
+
+`inspect-aota --check-xip-range` compares two full captures, verifies the
+plaintext ACPT and FVER records, and checks every byte of every erase block
+that touches the proposed image. The blocks must fit inside one linear NOR
+SYSTEM payload, and the available tables must agree about that partition.
+Two paths to the same inode on Unix are rejected as a single capture.
+
+In modeled captures assembled from the decoded AGPTEK partitions, the
+122,632-byte image passed with 4 KiB erase blocks at both reference
+offsets. A 32 KiB block size reached programmed data at `0xc8000` before
+the primary image start. A 64 KiB block size reached past the SYSTEM
+boundary. The check also caught a programmed byte beyond the end of the
+image in the last block, a disagreement between valid tables, and a
+one-byte difference between captures. Live YM03 captures and the actual
+erase geometry remain open.
+[Inspector commands](../tools/ats2851-toolchain/README.md#inspect-nor-captures-and-parameter-records)
+
+### 2026-11-29 — ATS2851 NOR window and reference partition sizing
+
+The AGPTEK boot code at `0xbfc38ab1` installs the selected SYSTEM slot's
+partition start and a 2 MiB window in NOR mapping slot 1. Both reference
+SYSTEM entries have the same start and payload offset. The loader encodes CPU
+address `0xbf000000` as control word `0x1f000001`. The resident translator
+at `0xbf072cbd` scans 16 slots in order. It uses the low 29 bits for
+segmented CPU addresses and tags originally low addresses with `0x40000000`.
+Source bit 31 selects two extra physical bytes per 32 logical bytes.
+The reference SYSTEM partition entries both select linear mapping.
+
+The decoded `zephyr.bin` ends at offset `0xc5880`. Starting at the next
+4 KiB boundary gives an execution address of `0xbf0c6000` and a primary
+physical offset of `0xca000`. The primary SYSTEM partition ends at
+`0xec000`, leaving a nominal 139,264-byte span. The locally linked
+122,632-byte XIP artifact fits with 16,632 bytes to spare. The reference
+mirror's corresponding physical offset is `0x1c4000`. A live YM03 NOR
+capture is still needed to establish its layout and available bytes.
+
+The read-only `NOR mapping` RAM probe resolves both formats and checks
+the entire physical span against the caller's allowed flash range.
+System QEMU 24Kc and 74Kf compared the flat probe with the original boot
+mapper and translator using a simulated register table. The checks
+covered both reference slots, interleaving, priority, partial overlap,
+and partition bounds. [NOR probe contract](../fw-bt/README.md#read-only-nor-ram-probe)
+
+### 2026-11-29 — ATS2851 mapped flash runtime
+
+`bt-controller --xip-image` links the normal runtime and its read-only
+tables into a supplied flash mapping. The 122,632-byte artifact includes
+eight initialized bytes for the 12-byte writable SRAM segment. The
+loader copies those bytes and zeros the four-byte tail before calling the
+runtime. The 39,040-byte example arena from the RAM layout test still
+covers the module, inbox, UART, ADC, DMA ring and 12 KiB stack. With the
+writable segment and the same 62,600 bytes of preserved AGPTEK ranges,
+the example SRAM budget falls from 224,276 to 101,652 bytes before
+other loader or IRQ reservations.
+
+An o32 QEMU user-mode loader ran 44.1 and 48 kHz managed playback with
+the flash range mapped read-only and executable and the writable range
+mapped separately. System QEMU 24Kc and 74Kf initialized SRAM from the
+flash blob and ran startup and HCI checks with the original AGPTEK
+dispatcher, worker and receive wrapper. The all-RAM image rebuilt byte
+for byte, and all 156 firmware tests and Clippy passed. The BT8's
+actual NOR window, partition fit and timing under playback remain
+unmeasured. [Build and loader contract](../fw-bt/README.md#runtime-with-mapped-flash)
+
+### 2026-11-29 — ATS2851 runtime RAM layout
+
+The runtime reports disjoint, aligned working regions for the loader's
+arena and checks the linked image against kseg0 and kseg1 aliases.
+It uses the state sizes and alignments compiled into the MIPS image.
+The result is a CPU placement plan. The board verifies SRAM
+ownership, DMA translation and IRQ stack space.
+
+For a 12 KiB stack and a 256-frame stereo DMA ring, the measured arena
+is 39,040 bytes. The 122,636-byte image brings the total to 161,676
+bytes. The reference data copy and BSS clear cover 42,296 bytes. Its
+controller worker stack, nine ACL pool entries and thread record occupy
+another 20,304 bytes. Keeping those ranges in full alongside this
+all-RAM prototype would require 224,276 bytes before other loader or
+IRQ reservations. That exceeds the advertised 203 KB even treating KB
+as KiB. This is a budget for preserving the reference ranges. The
+YM03's bank map and which stock ranges the replacement can reuse
+remain open. [Actions ATS2851 specifications](https://www.actionstech.com/index.php?id=3575&siteId=4)
+
+An o32 QEMU loader used the reported regions to initialize all four
+runtime states and run the first tick. It verified alias rejection,
+the exact minimum arena size, DMA alignment and neighboring guard bytes.
+The loader passed on 24Kc and 74Kf. Managed playback replay passed at
+44.1 and 48 kHz. All 156 firmware tests and Clippy passed.
+[Runtime build and ABI](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 packed runtime startup
+
+The RAM image build now extracts the initial module state from a
+relocatable MIPS object built with the runtime's target and library
+types. It rejects template relocations and records only the nonzero
+bytes and their offsets. The loader's init entry clears its destination
+and restores the packed state directly there before applying the
+capture rate and RTP seed.
+
+The flat image fell from 142,860 to 121,452 bytes, leaving 9,620 bytes
+in the 128 KiB test slot. The live module still takes 21,744 bytes. An
+o32 QEMU harness verified the rebuilt 44.1 kHz state against the
+compiled template byte for byte. Both initializers touched 248 bytes
+of the harness's stack area. Managed playback replay passed at 44.1
+and 48 kHz, and the original reference controller routines passed
+the runtime checks on QEMU 24Kc and 74Kf. All 155 firmware tests and
+Clippy passed. Placement next to the live controller, IRQ stack and
+DMA buffers remains a BT8 memory-map check.
+[Runtime build](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 managed runtime capture
+
+The foreground tick can now start the configured ADC ring when the
+module opens a capture interval. It validates the ring layout, waits
+for the board's clearance and reports when it arms the ring. The
+existing checked ADC path submits PCM, tracks a pending stop and
+requires a fresh capture interval after an overrun or copy fault.
+The board confirms that writes have quiesced before releasing or
+rearming the ring.
+
+The 142,860-byte flat image passed MIPS32r2 playback replay at 44.1
+and 48 kHz with modeled ADC and DMA registers. The o32 harness checked
+invalid layout, board-gated arming, PCM submission, overrun, a deferred
+stop, a fresh capture interval and shutdown after a controller fault.
+The original reference controller routines still passed the foreground
+checks on QEMU 24Kc and 74Kf. All 155 firmware tests and Clippy passed.
+The test slot has 4,596 bytes free. The ADC clock, DMA mapping and
+write-quiescence check still need validation on the BT8.
+[Runtime contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference runtime tick
+
+The new foreground tick services the reference controller and HCI inbox,
+polls the player UART and module, drains callbacks produced during that
+poll, and services the optional checked ADC ring once. A send accepted
+after the worker's queue check requests another tick. On a controller
+fault, the ADC stage can stop capture and report whether DMA still owns
+the ring. Each stage has its own status and counts.
+
+The 142,188-byte image has 5,268 bytes free in the test slot. QEMU 24Kc
+and 74Kf ran the tick with the original MIPS16e controller worker,
+dispatcher and receive wrapper and modeled peripherals. The replay at
+44.1 and 48 kHz exercised UART, HCI and DMA together, including a fault
+arriving during UART polling. That test showed ADC shutdown starting
+before another DMA copy, with the ring held until a later tick confirmed
+stop. All 155 firmware tests and Clippy passed. Timing against live BT8
+interrupts, UART and DMA remains unmeasured.
+[Loader contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference HCI diagnostics
+
+The runtime now runs the four read-only HCI information commands through
+the reference dispatcher, worker and inbox. The loader supplies an initial
+command credit, exclusive HCI ownership and a worker-call budget per
+command. An explicit refusal permits another dispatch attempt after a
+worker step. Once accepted, a command can leave a reply outstanding on
+timeout, a fault or an unexpected packet. The report tracks that state
+so the loader can settle the command before handing back HCI.
+
+The 140,956-byte flat image passed on QEMU 24Kc and 74Kf with the
+original MIPS16e dispatcher, worker and receive wrapper and modeled
+command replies. The harness verified all four results, first-send
+backpressure, a missing or mismatched reply, zero credits, queued
+input and unexpected dispatcher or worker status. All 154 firmware
+tests and Clippy passed. A bench run still requires an initialized,
+verified BT8 controller binding.
+[Loader contract](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference HCI host callback
+
+The AGPTEK controller config points to the receive wrapper at
+`0xbf02c391`. The wrapper takes a type and a packet pointer. For ACL,
+SCO and events it computes the total size from the HCI header and calls
+the separate host callback stored at `0xbfc264dc`. The host callback
+receives the packet, total size and type in o32 argument order. The
+wrapper ignores the host callback's return and reports one for the
+recognized packet types.
+
+The runtime now supplies that host callback and a single-inbox binding.
+It copies complete event and ACL packets before the reference driver
+can recycle their storage. It ignores SCO. An invalid packet or a full
+inbox latches a fault for the foreground to handle, since the reference
+wrapper has no backpressure from this callback.
+
+The 139,516-byte image ran on QEMU 24Kc and 74Kf with the original
+MIPS16e dispatcher, worker and receive wrapper and modeled controller
+dependencies. Reset completion advanced startup to the next HCI
+command. The harness also checked ACL delivery during the worker loop,
+inbox ownership, SCO handling and malformed input. All 153 firmware
+tests, Clippy and the 44.1 and 48 kHz Bumble runs on MIPS32r2 passed.
+The live BT8 callback ABI, borrowed buffer extent and stock slot still
+need verification.
+[Loader interfaces](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference lifecycle and ROM
+
+In AGPTEK build `0x00070700`, start at `0xbf0786d5` finishes by
+setting byte 12 of the linked controller state to one. Stop at
+`0xbf078825` reads the pause flag through `0xbf0852e9`. A nonzero
+flag returns `-1` with the ready byte intact. Otherwise stop clears the
+ready byte before calling its cleanup helpers. The new loader entries
+use board-verified function pointers and check the ready-byte transition.
+
+The startup helper named `_rom_api_init` at `0xbf0783f1` checks the
+seven-byte `ABTCROM` signature at `0xbfc80000`. It copies the size
+at ROM offset 40 from the address at offset 36 into SRAM at
+`0xbfc2aba0`, subject to a 2,048-byte maximum. The list at `0xbf0c0120`
+overrides 46 slots, with the highest index at `0x1f8`. The ROM
+halfword at offset 34 bounds those indices. The halfword at offset 32
+shifts the three patch reads, whose addresses are the table address
+plus 216, 252 or 288 minus four times that halfword. The helper uses
+those words to program pairs of addresses four bytes apart.
+
+The 1,960-byte configuration probe now reports the ROM fields and patch
+words from a caller-provided snapshot. An o32 harness ran the flat image
+alongside the original lifecycle and ROM setup routines on QEMU 24Kc
+and 74Kf. It verified busy shutdown, restart, both config variants,
+invalid captures, the reported patch words and the reference slot
+overrides with modeled board and ROM state. All 152 firmware tests and
+Clippy passed. The BT8's ROM contents and board binding still need a live
+read. [Probe contract](../fw-bt/README.md#controller-configuration-ram-probe)
+
+### 2026-11-29 — ATS2851 reference controller service
+
+In the AGPTEK build, the MIPS16e worker at `0xbf08374d` takes at most
+one queued callback and returns one when the queue word at context
+offset 8 is empty. The wrapper at `0xbf0789a9` inverts that result and
+calls `0xbfc80d8d` when work remains. The stock thread repeats the
+wrapper while its stop word at `0xbfc264e8` is zero. The Rust service
+uses the wrapper's queue indication and a caller-supplied step budget
+to give UART and audio time between controller polls.
+
+An o32 C loader exercised the 139,224-byte runtime and the original
+MIPS16e worker and wrapper on QEMU 24Kc and 74Kf with modeled queue,
+critical-section and ROM helpers. It verified the budget, HCI delivery
+between steps, the empty queue and fault propagation. The runtime has
+8,232 bytes free in the test image slot. Bumble passed at 44.1 and 48
+kHz on MIPS32r2 QEMU. BT8 controller readiness, IRQ and wakeup timing,
+and the relocated dependencies still need hardware verification.
+[Runtime adapter](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference HCI adapter
+
+The inner dispatcher at `0xbf0788e8` checks controller readiness and
+returns the command or ACL handler result. The outer host sender at
+`0xbf02c48c` returns the input length after calling it. The adapter uses
+the inner convention, where zero means accepted and `-1` keeps the
+packet with the host. It checks the declared packet length first and
+limits complete commands to 255 bytes, matching the command copy width
+at `0xbf0849b6`. Receive checks the board-supplied buffer extent and
+copies the declared event or ACL packet into the existing inbox.
+
+An o32 C loader exercised the 138,328-byte flat runtime with the original
+MIPS16e dispatcher and modeled controller state on QEMU 24Kc and 74Kf.
+It checked acceptance, backpressure, malformed input, and startup through
+HCI Reset completion and the next command. Bumble passed at 44.1 and
+48 kHz on MIPS32r2 QEMU. All 150 firmware tests and Clippy passed. The live
+BT8 dispatcher, callback buffer extents, and scheduler still need verification.
+[Runtime adapter](../fw-bt/README.md#reference-hci-runtime-adapter)
+
+### 2026-11-29 — ATS2851 reference controller configuration
+
+`btdrv_init` at `0xbf02c67c` clears a 36-byte record. Starting at
+`0xbf02c6da` it reverses the six parsed address bytes, writes the receive
+entry at offset 8, writes 100 at offset 12, and sets flags `0x100` plus
+`0x20` when `BT_TEST_MODE` is positive. It writes byte 4 at offset 20,
+the ACL pool slot count at offset 21 and word 63 at offset 24. It hands
+the record to `0xbf0786d5`.
+
+The count comes from offset 8 of the descriptor relocated to `0xbfc24f5c`.
+Its initial words at offsets 8, 12 and 16 contain nine, 2,048 and
+`0xbfc408e8`. The pool initializer at `0xbf074610` links nine entries
+using that stride. The corresponding buffer span is
+`0xbfc408e8..0xbfc450e8`, between the controller's 1,768-byte worker
+stack at `0xbfc40200` and 104-byte thread record at `0xbfc450e8`.
+These addresses describe the AGPTEK reference build. The YM03's memory
+allocation and controller ABI still need verification on the BT8.
+
+The 488-byte `controller-config` flat image reproduced all 36 bytes
+from the reference MIPS16e packing code for four pool sizes and both
+test flag values on QEMU 24Kc and 74Kf. The test supplied a parsed address
+and captured the argument at the controller initialization call. All 147
+firmware tests and Clippy passed.
+[Configuration probe](../fw-bt/README.md#controller-configuration-ram-probe)
+
+### 2026-11-29 — ATS2851 reference radio clock sequence
+
+The AGPTEK setup at `0xbf02c304` clears the low three bits of
+`0xc0000004`, sets `0x31` in `0xc0000110` and `0xbf` in `0xc000100c`,
+then sets the three reset bits. It writes `0x00a009ca` to `0xc00010a0`,
+waits 100 µs through the Timer1 delay at `0xbf076fbc`, and writes
+`0x00a009cb`. The new probe preserves unrelated fields in the shared
+registers and restores the clock state with the controller held in reset.
+
+The 1,272-byte `radio-clock` flat image matched the reference instructions
+at the delay boundary and on return using modeled register banks on QEMU
+24Kc and 74Kf. A C caller verified timeout recovery and explicit restore.
+The Rust tests rejected each setup write and checked that a recovery
+write failure keeps reset asserted. All 145 firmware tests and Clippy
+passed. BT8 clock behavior, controller initialization and RF still need
+live verification.
+[Loader interface](../fw-bt/README.md#radio-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 SBC timing probe
+
+The 12,504-byte `sbc-bench` RAM image times the production SBC encoder
+and RTP packet builder using CP0 Count. It reports the actual codec
+configuration, packet checksum, and the Count ticks for the first packet,
+minimum, maximum and total. The caller supplies the PCM and peer offer.
+
+An o32 C caller exercised 16, 32, 44.1 and 48 kHz on QEMU 24Kc and
+M14Kc, including mono, joint stereo and Count rollover. The 44.1 and
+48 kHz three-frame packets matched the last-packet CRC from both the
+host and MIPS audio fixtures. The independent test stack touched
+2,760 bytes in those runs. All 142 firmware tests passed and FFmpeg
+decoded the audio fixtures at both rates. Live ATS2851 cycle cost and
+interrupt headroom remain to be measured.
+[SBC timing probe](../fw-bt/README.md#sbc-timing-ram-probe)
+
+### 2026-11-29 — ATS2851 checked ADC copies
+
+The runtime and standalone ADC probe now accept a copy callback with a
+status result. A failed cache sync or partial copy drops staging,
+stops capture, and prevents the current runtime capture interval from
+rearming. The two original callback tables remain at ABI version 1.
+
+The 1,784-byte `adc-stream` flat image passed checked failure and success,
+followed by a successful legacy callback, through an o32 C caller on QEMU
+24Kc and M14Kc. The test modeled DMA acknowledgments at the register
+writes. Bumble injected a partial copy at 44.1 and 48 kHz on the host and
+in MIPS32r2 QEMU. It received no media from the failed copy and observed
+shutdown. The prototype still needs the BT8's cache and DMA timing checks.
+[ADC loader contract](../fw-bt/README.md#cyclic-adc-ram-probe)
+
+### 2026-11-29 — ATS2851 DMA receive cache maintenance
+
+The loader can query the primary data cache line size and synchronize an
+entire receive ring before startup or one completed half before copying.
+The helper checks for wrapping ranges and partial cache lines. It uses
+the MIPS32 writeback-and-invalidate operation, so the ring remains CPU
+read-only while DMA owns it. Board code supplies the DMA and CPU mappings
+and any outer-cache maintenance.
+[MIPS32 CACHE instruction](https://cgi.cse.unsw.edu.au/~dp1092/24T3/resources/MIPS32-II-r5.04.pdf)
+
+The C o32 system-emulator test verified range validation, CPU geometry,
+two passes across both ring halves, and the existing executable handoff
+on QEMU 24Kc, 74Kf and M14Kc. Its producer writes through an uncached RAM
+alias. Cache behavior and DMA visibility on the YM03's BT8 still need
+hardware verification.
+[Loader test](../tools/ats2851-toolchain/README.md#verify-the-ram-image-handoff)
+
+### 2026-11-29 — ATS2851 managed cyclic ADC capture
+
+The runtime now exposes `ats2851_module_adc_start_managed`. The entry
+prepares the ADC FIFO, arms and checks the DMA channel, then enables FIFO
+requests and the selected analog channels. Shutdown masks requests and
+clears the digital channel bits. A failed readback keeps the ring reserved
+while the loader polls for recovery. The original cyclic ADC table still
+provides state initialization, polling and stop requests.
+
+Bumble exercised the managed runtime with modeled registers at 44.1 and
+48 kHz on the host and on MIPS32r2 QEMU. It checked ordering, retained
+audio on backpressure, a refused DMA start and a refused ADC stop after
+overrun. An o32 C loader verified entry and table calls against the
+137,448-byte flat image. All 142 firmware tests and Clippy passed. BT8
+clock setup, ADC routing, DMA timing and cache behavior need live checks.
+[Runtime loader contract](../fw-bt/README.md#cyclic-adc-ram-probe)
+
+### 2026-11-29 — ATS2851 analog ADC setup
+
+The AGPTEK startup at `0xbf02186a` programs both converters and sets the
+rate-dependent common control bit before enabling the path clocks.
+At `0xbf021926` it writes the complete common analog word `0x02385252`.
+The input-device lookup at `0xbf025164` and its table at `0xbf0a4e24`
+determine the converter selections. The two routing source codes arrive
+separately through the device configuration at `0xbf02192c`.
+
+The new 1,272-byte `adc-setup` image takes the board's analog words and
+converter mask. It leaves the digital channels stopped until the loader
+arms DMA. On QEMU 24Kc and 74Kf, an o32 C loader compared the register
+results against the AGPTEK startup code at all four supported PCM rates
+and for either converter or both. The Rust model injected a failure at
+each write and verified rollback and the restore failure status. All
+142 firmware tests and Clippy passed. The common control word, route and
+gain for the YM03's BT8 still need live evidence.
+[Analog ADC setup probe](../fw-bt/README.md#analog-adc-setup-ram-probe)
+
+### 2026-11-29 — ATS2851 ADC input routing planner
+
+The AGPTEK reference dispatches its first and second source codes at
+`0xbf021932`. Three common helpers at `0xbf0211bc`, `0xbf021208`, and
+`0xbf021260` use the same eight-bit layout in successive bytes of
+`ADC_INPUT_CTL` and update shared bits in `ADC_CTL`. Other cases set
+distinct values or skip these writes. The reference clears both words at
+shutdown at `0xbf021b10` and `0xbf021b16`. The separate converter startup
+at `0xbf02186a` sets bits 14, 12, and 11 of both converter control words.
+The branch at `0xbf0218ac` sets bit 20 of the common analog control for a
+sample-rate code greater than 16 and clears the bit otherwise. Its
+electrical function and the BT8's bias and routing still need verification.
+
+The 3,256-byte `adc-fifo` flat image exposes `ADC route planning` as an
+o32 entry. QEMU 24Kc and 74Kf compared the probe to the original MIPS16e
+routing instructions across 1,600 combinations of codes and starting
+words. Each valid case matched both register values. The planner rejected
+the unsupported codes without changing its output. All 139 firmware tests
+and Clippy passed.
+[ADC probe contract](../fw-bt/README.md#adc-fifo-and-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 ADC analog clock and gain controls
+
+The AGPTEK gain routine at `0xbf0212d0` writes the low nibble of
+`0xc0051004` or `0xc0051008` for the selected converter. The startup
+routine writes the FIR and CIC clock bits at `0xbf0218dc` and enables the
+analog ADC clock at `0xbf0218f0`. The probe exposes those controls and reads
+the analog and input selection registers without draining the FIFO.
+[Actions ATS2853 CMU_ADCCLK register, section 9.2.3](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+The 2,744-byte `adc-fifo` flat image reports an `ADC analog control` entry.
+An o32 C loader exercised register reads, clock changes, independent gain,
+and the active channel guard on QEMU 24Kc and M14Kc with modeled registers.
+The Rust model exercised clock write failures and rollback. All 137
+firmware tests and Clippy passed. Live BT8 input selection, bias, physical
+channel order, and gain calibration still need hardware evidence.
+[ADC probe contract](../fw-bt/README.md#adc-fifo-and-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 ADC digital channel control
+
+The AGPTEK initialization at `0xbf0218fc` and `0xbf02191e` sets bits
+0 and 1 of `ADC_DIGCTL` for its two selected inputs, then writes the
+word at `0xbf02192a`. Shutdown at `0xbf021af6` clears FIFO enable.
+The write at `0xbf021b0e` clears the channel bits along with setup
+fields. The probe uses just the channel mask for digital start and stop.
+
+The 1,992-byte `adc-fifo` flat image reports an extra `ADC channel control`
+entry. Enabling a channel requires FIFO DMA requests, and switching the
+mask requires a stop. The clock driver checks the digital channels as
+well as the FIFO before changing the rate. The o32 C loader verified
+both individual channels, stereo, and shutdown on QEMU 24Kc and M14Kc
+with the ADC registers modeled. Rust tests covered a rejected channel
+write and retry. All 135 firmware tests and Clippy passed. The input mux,
+analog bias and gain, and physical channel order need live BT8 evidence.
+[ADC probe contract](../fw-bt/README.md#adc-fifo-and-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 ADC clock application
+
+The reference's PLL selection routine at `0xbf01fe88` chooses a family
+before the ADC divider write at `0xbf020244`. The new Rust clock driver
+applies the existing plan with capture stopped. It calls the loader's
+bounded stability check before switching the ADC clock and rejects an
+enabled FIFO. If the new divider fails readback, it restores the old
+selection before releasing a newly enabled PLL. Failure to restore the
+selection leaves that PLL running for board recovery.
+
+`--ram-probe adc-fifo` reports the extra `ADC clock apply` entry in its
+1,736-byte flat image. An o32 C loader ran the production image on QEMU
+24Kc and M14Kc with guest RAM mapped at the expected MMIO addresses. It
+checked the FIFO guard, stability timeout, PLL reuse and both audio
+families. Register-model tests verified divider rollback and failure to
+restore. All 134 firmware tests and Clippy passed. PLL stabilization
+timing and the analog input path still need live verification.
+[Loader contract](../fw-bt/README.md#adc-fifo-and-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 runtime image size
+
+The module calls the same HCI poll routine on both sides of UART
+processing. Keeping that routine out of line removed a duplicate under
+LTO. The flat runtime at `0x01801230` fell from 141,032 to 135,448 bytes.
+The tested alternative of constructing the whole module at startup saved
+more image space and generated a 17,920-byte initialization stack frame.
+The runtime continues to copy the compile-time template.
+
+The MIPS32r2 Bumble harness passed at 44.1 and 48 kHz and touched
+11,016 bytes of stack at both rates. The independently compiled o32 C
+loader passed both audio rates with the production flat image. All 131
+firmware tests and Clippy passed. BT8 SRAM ranges, interrupt stack and
+controller memory still require live measurements.
+[Runtime interface](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 RAM loader cache synchronization
+
+The 96-byte o32 loader routine `ats2851_loader_sync_code` uses the CPU's
+SYNCI step, covers the last byte of an unaligned range and clears the
+instruction hazard before returning. Null nonempty or wrapping ranges
+are rejected. The helper is linked into the loader that copies the image.
+
+The C harness copied and called the 136-byte production `hello` image
+between two distinct stubs at the same entry. The handoff passed on
+QEMU's 24Kc and M14Kc at `0x810000f0` and `0xa1801230`.
+Emulation checked the copy, instructions and o32 handoff. Cache behavior
+and a loader entry on BT8 remain open.
+[Reproduction commands](../tools/ats2851-toolchain/README.md#verify-the-ram-image-handoff)
+
+### 2026-11-29 — ATS2851 array reads through the NOR probe
+
+The AGPTEK `xspi_nor` initializer follows a boot service pointer at
+`0xc00a0120` and calls through offsets `0x54` and `0x58`. Current evidence
+identifies the delegation and SPI control register. The service table
+and underlying transfer register contract still need a YM03 check.
+
+`--ram-probe nor` now reports a second C entry for a single range-checked
+array read of up to 4 KiB. The existing geometry entry and bus callback
+remain compatible. The 2,920-byte flat image reads using `0x03` in
+three-byte mode. An o32 C loader read a complete modeled 2 MiB flash in
+512 calls on QEMU 24Kc and M14Kc. It checked every byte, confirmed that
+invalid ranges and four-byte-only geometry made no transfers, and retried
+a controlled error. All 131 firmware tests passed. The live SPI transfer
+adapter and RAM entry remain open.
+[NOR probe contract](../fw-bt/README.md#read-only-nor-ram-probe)
+
+### 2026-11-29 — ATS2851 fallback to standard inquiry
+
+Cold startup now accepts an unsupported Write Inquiry Mode response in
+either Command Status or Command Complete. The controller can choose
+either event for Unknown HCI Command. The Rust tests exercise both forms.
+The Bumble fixture rejects the first mode change using Command Status,
+returns a standard inquiry result, and verifies the UART result, remote
+name and paging hint. Subsequent starts exercise extended inquiry. The
+full fixture passed on the host and MIPS32r2 QEMU at 44.1 and 48 kHz.
+[Bluetooth Core, HCI §4.5.1](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+
+### 2026-11-29 — ATS2851 NOR readback inspection
+
+`inspect-aota --check-nor-readback` compares two captures at the supplied
+NOR capacity and reports the first differing byte. It also checks any
+plaintext parameter blocks. `--inspect-params` validates a separately
+decoded block. Both modes check the ACPT and FVER CRC32 values, partition
+overlap, and the NOR address bounds. The AGPTEK block validated with
+11 entries and build `0x00070700`. Its `0x180`-byte table and FVER field
+offsets come from the decoded image. The newer Actions SDK corroborates
+the partition entry layout and uses a larger table. [Actions SDK layout](https://github.com/lvgl/lv_port_actions_technology/blob/master/action_technology_sdk/zephyr/tools/build_firmware.py#L38-L86)
+
+Two synthetic 2 MiB images populated from the decoded reference exercised
+both system-parameter copies. Checks also caught truncation, a changed
+NVRAM byte, uniform data, an out-of-range entry, overlap, and a corrupt
+mirror FVER. A capture with no plaintext metadata reports only the byte
+comparison. A full live BT8 NOR capture remains open.
+[Inspector commands](../tools/ats2851-toolchain/README.md#inspect-nor-captures-and-parameter-records)
+
+### 2026-11-29 — ATS2851 Timer0 and DMA interrupt routing
+
+The AGPTEK reference starts Timer1 as a free-running counter and uses
+Timer0 at `0xc0120100` for the alarm. `0xbf018cd0` enables source 4.
+The timer program at `0xbf018930` stops the counter, clears its local
+pending bit, writes a reload value capped at `0xffffff`, and starts
+one-shot mode with control `0x22`. The interrupt enable routine at
+`0xbf073624` uses `0xc00b0010` and `0xc00b0014`. The dispatcher reads the
+pending words at `0xc00b0000` and `0xc00b0004`. DMA routing at
+`0xbf01b3e0` selects sources 18–22 for channels 0–4 and 39–41 for
+channels 5–7. [Actions ATS2853 datasheet, sections 9.4 and 9.5](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+System startup calls `0xbf0736cc`, which clears both enable banks and
+initializes the routing bitplanes at `0xc00b0020/24/28` and
+`0xc00b0030/34/38`. It writes `1` to `0xc00b0020` and zero to the other
+five words. Under the ATS2853 bitplane encoding, that would put source 0
+on output 1 and Timer0 and DMA on output 0 at initialization. The
+relocated dispatcher at `0xbfc235cc` reads pending and enable bits, and
+its nested path at `0xbfc23600` enables CP0 Status bit 11. The output-to-CPU
+mapping on BT8 is still an inference. The dispatcher also writes a single
+pending bit back to the controller after servicing a source at
+`0xbfc236a0`. The ATS2853 datasheet describes these pending registers as
+read-only and specifies clearing the device flags. The prototype clears
+the Timer0 device flag and leaves controller pending writes for a live
+ATS2851 check. [Actions ATS2853 datasheet, section 9.5.3](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+`--ram-probe irq` builds a 2,296-byte flat image. It exposes read-only
+interrupt snapshots, DMA route masking and a bounded Timer0 alarm
+lifecycle. The Rust tests verified both banks, shared mask preservation,
+write timeouts and recovery after clock loss. A cross-compiled o32 C
+loader ran the flat image in QEMU system emulation on 24Kc and M14Kc.
+QEMU's actual CP0 Count/Compare interrupt entered the loader's handler,
+which used the probe to observe and acknowledge the modeled Timer0
+expiry. The ATS2851 peripheral registers were modeled. The physical CPU
+interrupt line, Timer0 timing and live BT8 loader remain open.
+[Loader contract](../fw-bt/README.md#timer0-and-interrupt-controller-ram-probe)
+
+`--ram-probe irq-routing` builds a 1,176-byte image with a separate
+read-only entry. It reports both enable and pending banks, the six
+routing words, and CP0 Status and Cause. It samples Cause on both sides
+of the register reads to expose changes during collection. The o32 C
+caller verified the 56-byte record and rejection of invalid arguments
+using the flat image at `0x81000000` and `0xa1801230` on QEMU's 24Kc
+and M14Kc models. It changed a real emulated software pending bit midway
+through the modeled controller reads and recovered both Cause values.
+Matching a physical controller source to a CPU pending bit still needs
+the BT8 RAM entry path.
+[Routing report contract](../fw-bt/README.md#read-only-cpu-and-routing-snapshot)
+
+### 2026-11-29 — ATS2851 software exception probe
+
+`--ram-probe exception` adds a privileged breakpoint round trip. The
+probe masks interrupts and programs EBase while BEV is set. It then
+routes `break` through a temporary general exception vector at
+`EBase + 0x180`, records Cause and EPC, and resumes via `eret`.
+It restores Status, EBase and EPC. Cause retains the synthetic exception.
+[MIPS32 M4K Software User’s Manual, sections 4.5, 4.8.11 and 5.2.12](https://hades.mech.northwestern.edu/images/c/c1/M4K_Software_Manual.pdf)
+
+The flat image is 760 bytes from an aligned base. A separately compiled
+o32 C caller ran the actual images at `0x81000000` and `0xa1801230` on
+24Kc and M14Kc in QEMU system emulation. It verified breakpoint dispatch,
+the reply and restoration with both incoming BEV settings, and checked
+that invalid pointers and exception-mode callers left state untouched.
+Two test-only images forced a wrong exception and a rejected vector
+to verify their status and restoration. No BT8 execution or peripheral
+interrupt routing has been verified.
+[Probe contract](../fw-bt/README.md#software-exception-ram-probe)
+
+### 2026-11-29 — ATS2851 reference startup and CPU probe
+
+The decoded AGPTEK images give these startup addresses. Ranges exclude the
+end address.
+
+| Phase | Reference location | Evidence |
+|---|---|---|
+| Boot entry | Image at `0xbfc38000..0xbfc39000`, entry `0xbfc38444` | Boot header and 4,096-byte decoded image |
+| Boot entry | Boot stack pointer `0xbfc4bff0` | Code at `0xbfc38450`–`0xbfc3846c` saves the four input registers below it |
+| Boot entry | BSS clear `0xbfc39000..0xbfc39190` | Loop at `0xbfc384bc`–`0xbfc384dc` |
+| System entry | Pattern fill `0xbfc206c8..0xbfc20ec8`; stack pointer then `0xbfc2d118` | Code at `0xbf000060`–`0xbf000094` |
+| System startup | Copy from `0xbf0c14a8` to `0xbfc21000..0xbfc253bc` and clear `0xbfc253c0..0xbfc2b53c` | MIPS16e helpers at `0xbf073e18` and `0xbf073dfc` |
+
+The system entry supplies `0xbfc21180` to CP0 EBase. In the MIPS32
+definition the vector base uses the upper 20 bits, and the start of the
+reference's general exception prologue is at offset `0x180` in the
+relocated block. The initial MIPS32 code of both reference images ran in
+Unicorn up to their MIPS16e handoffs and reproduced the observed stack
+values, boot BSS clear, system pattern fill and exception base.
+[MIPS32 M4K Software User’s Manual, sections 4.5 and 5.2.12](https://s3-eu-west-1.amazonaws.com/downloads-mips/documents/MD00249-2B-M4K-SUM-02.03.pdf)
+
+`--ram-probe cpu` builds a 168-byte image that samples CP0 and the
+stack pointer without changing processor control state. The actual flat
+images passed on Unicorn's 24Kc and M14Kc models at `0x01000000` and
+`0x01801230`. The test set exception-base and pending-interrupt
+values, then verified the reply, argument rejection and unchanged CP0
+state. The reference ranges do not establish free SRAM on the BT8. The
+loader and live CPU snapshot remain open.
+[CPU probe ABI](../fw-bt/README.md#cpu-context-ram-probe)
+
+### 2026-11-29 — ATS2851 player UART FIFO runtime
+
+The full runtime image exposes `ats2851_module_uart_api` for the
+player-facing UART. A call services one RX burst of up to 64 bytes and
+up to two attempts to write staged TX. The adapter checks host-busy per
+byte, retains incomplete input and output, and keeps HCI moving while the
+UART is paused. A controller-only restart finishes any partially sent
+frame and drains old RX before the new Ready. The board can clear a
+latched wire fault after establishing a fresh wire boundary.
+
+On MIPS32r2 the adapter uses 140 bytes of 4-byte-aligned state. The FIFO
+and raw UART entry points share the module polling code, avoiding two
+copies in the linked image. The complete image occupies 140,952 bytes.
+An independent o32 C loader replayed Bluetooth setup through modeled UART
+FIFOs and produced A2DP audio at 44.1 and 48 kHz from two load addresses.
+It exercised both UART indices, mid-frame host-busy, TX saturation, stale
+input after restart and hardware-error acknowledgment. Firmware-crate tests, Clippy, both
+Bumble builds and the FFmpeg replay passed. The BT8 wire assignment,
+live flow-control timing and RAM loader remain unverified.
+[C loader contract](../fw-bt/README.md#uart-fifo-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 controller callback inbox
+
+The AGPTEK receive dispatcher at `0xbf02c3e6`–`0xbf02c3f2` calls its
+registered callback with packet pointer, byte count and packet kind in
+`a0`, `a1` and `a2`. It computes the count from the HCI header before
+the call. The RAM runtime now exports `ats2851_module_hci_rx_api` so that
+callback can copy data while the foreground processes UART, HCI and PCM.
+Its four-slot inbox uses 2,752 bytes of 4-byte-aligned state. A malformed
+packet, overflow or same-side overlap latches a transport fault. The
+foreground closes the media path and asks for a controller reset.
+
+The firmware tests exercised counter wrap, concurrent copies and reset
+after overflow. Bumble passed at 44.1 and 48 kHz on the host and in
+MIPS32r2 QEMU through the inbox ABI. A separately compiled C loader
+mapped the 143,048-byte flat image and replayed virtual Bluetooth setup
+at both rates. It copied a stack-backed reply during outbound HCI,
+produced A2DP audio, retired capture after a forced overflow and resumed
+HCI startup after reset. The MIPS32r2 harness stack watermark was 11,184
+bytes with the inbox in static RAM. Clippy passed. The actual YM03
+controller binding, callback timing and RF remain unverified.
+[C loader contract](../fw-bt/README.md#controller-callback-ram-interface)
+
+### 2026-11-29 — ATS2851 ADC FIFO and clock probe
+
+The AGPTEK ADC enable path passes gate 24 to `0xbf072120`. Its
+clock-enable routine uses the register address `0xc0001008`; the
+related ATS2853 datasheet identifies the same ADC gate. The FIFO
+sequence at `0xbf021856`–`0xbf021868` clears enable, writes the
+reference mode `0x0b` VERBATIM and then sets bit 7. The reference stop
+at `0xbf021af6`–`0xbf021afc` clears bit 0. [Actions ATS2853 datasheet, section 9.2.3](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+`--ram-probe adc-fifo` builds an 808-byte diagnostic with a read-only
+register snapshot and clock planner. Its FIFO calls separate mode
+setup from enabling DMA requests so the loader can arm the ring between
+them. Register model tests verified the reset sequence, the disabled gate
+and refusal to enable requests before setup. A C caller in MIPS32r2 QEMU
+checked the clock planner in the production flat image and all FIFO
+operations in a build with register addresses relocated to guest RAM.
+Firmware-crate tests, Clippy and the 44.1 and 48 kHz MIPS32r2 Bumble
+regression passed. Live execution, the board's analog routing and actual
+ADC/DMA behavior await hardware verification.
+[Loader contract](../fw-bt/README.md#adc-fifo-and-clock-ram-probe)
+
+### 2026-11-29 — ATS2851 cyclic ADC loader interface
+
+The runtime RAM image now exports `ats2851_module_adc_api` alongside
+the existing runtime and bond tables. The loader configures the ADC,
+supplies the DMA ring and implements synchronous register and copy
+callbacks. The table owns 1,060 bytes of separate 4-byte-aligned state
+on MIPS32r2, including staging for a half of up to 512 interleaved samples.
+The flat runtime image is 140,888 bytes. The standalone ADC probe remains
+available for board bring-up.
+
+Bumble drove the new interface on the host and in MIPS32r2 QEMU at both
+44.1 and 48 kHz, with an 11,176-byte QEMU harness stack watermark. An o32 C
+loader independently mapped the actual flat images at `0x01000000` and
+`0x01801230`, replayed the virtual Bluetooth setup at both rates and observed
+A2DP output, both DMA halves, overrun, deferred stop and rearm after a
+reported gap. Firmware-crate tests and Clippy passed. The DMA registers
+were modeled. BT8 RAM execution, real DMA and on-chip RF remain open.
+[C loader contract](../fw-bt/README.md#cyclic-adc-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 cyclic DMA to A2DP
+
+`adc::capture::CaptureDma` now connects the cyclic ADC transfer to the
+Bluetooth module. It submits a half only after the copy is verified, keeps
+the unaccepted suffix across backpressure, and stops when the module
+retires the capture interval. A DMA fault requires both an idle channel
+and a fresh capture interval before rearm. The prototype uses this adapter
+in Rust with a register model.
+
+Bumble verified both 44.1 and 48 kHz on the host and in MIPS32r2 QEMU.
+The peer filled the PCM queue, accepted 94 samples and later the remaining
+162, and checked the resulting SBC frame byte for byte. It also exercised
+capture retirement on Suspend and disconnect, alternating halves after
+rearm, and RTP continuity across an overrun with 256 known missing sample
+frames. The QEMU harness stack watermark was 10,968 bytes. The
+firmware-crate tests, Clippy and independent FFmpeg decode passed.
+The actual BT8 loader, DMA behavior and on-chip radio remain unverified.
+[Rust capture adapter](../fw-bt/src/adc/capture.rs)
+
+### 2026-11-29 — ATS2851 cyclic ADC DMA probe
+
+The reference's DMA setup at `0xbf01b0d4` adds `0x00040000` for reloadable
+transfers. Its stop path at `0xbf01ab44` clears that bit before stopping
+the channel. The related ATS2853 register description identifies bit 18 as
+automatic reload. The Rust ADC path uses control `0x00140085` for a cyclic
+16-bit ADC capture with two equal halves. [Actions ATS2853 datasheet, DMA control](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+`--ram-probe adc-stream` packages a 1,544-byte o32 interface. It tags each
+half copy with the capture generation and checks both the remaining count
+and DMA flags around the copy. Missed or overlapping halves trigger a
+stop and leave buffer ownership with the loader until the channel is idle.
+The register model checked alternating halves, coalesced IRQs, a full lap
+during a copy, and deferred stop. A C caller in MIPS32r2 QEMU exercised the
+staging copy, generation, reload transition and overrun using simulated
+registers. The production flat binary passed the C argument checks.
+Bumble and the two-rate SBC replay passed on MIPS32r2 QEMU. Real ADC timing,
+interrupt delivery, cache behavior and the loader still need board testing.
+[Cyclic ADC probe ABI](../fw-bt/README.md#cyclic-adc-ram-probe)
+
+### 2026-11-29 — ATS2851 watchdog read and feed probe
+
+The AGPTEK watchdog uses control register `0xc012001c`. The feed routine
+at `0xbf01a1e4` reads it and sets bit 0. The start routine at `0xbf01a184`
+sets bit 4. The expiry handler at `0xbf01a1a8` writes the sampled register
+back before dispatching its callback. The related ATS2853 register
+description identifies bit 6 as write-one-to-clear expiry pending.
+[Actions ATS2853 datasheet, WD_CTL](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+`--ram-probe watchdog` packages a 184-byte C interface for reading the
+register and feeding an already-enabled watchdog. The feed write preserves
+the sampled configuration and leaves the pending bit for its handler. A
+register model verified both expiry modes, all clock selectors and an
+expiry arriving during a feed. A C test in MIPS32r2 QEMU verified the same
+interface with guest RAM for the watchdog register. Live expiry timing and
+the YM03 loading path still need verification.
+[Loader interface](../fw-bt/README.md#watchdog-ram-probe)
+
+### 2026-11-29 — ATS2851 Timer1 monotonic clock
+
+The AGPTEK initializer at `0xbf0188d4` enables clock gate 14, loads Timer1
+with `0xffffffff` at `0xc0120124`, and starts it by writing `0x24` to
+`0xc0120120`. The relocated helper at `0xbfc23b68` complements the count
+read at `0xc0120128`. A second path at `0xbf018b70` adds a high word on
+rollover. The related ATS2853 register descriptions corroborate the Timer1
+offsets and enable and reload bits. The loader supplies the measured clock
+rate on the YM03. [Actions ATS2853 datasheet, section 9.4](https://www.scribd.com/document/1037233882/52bluetooth-ATS2853-Datasheet-V1-1)
+
+`--ram-probe timer` packages a 1,352-byte read-only Timer1 diagnostic.
+Its C table checks full-range reload, samples the raw counter, and carries
+fractional milliseconds across samples and counter rollover. The MIPS32r2
+QEMU C test used guest RAM for the register window and verified both setup
+errors, rollover, fractional carry and an epoch above 32 bits. The Rust
+tests also exercised a non-integral ticks-per-millisecond rate and nearly a
+full counter period. [Loader ABI and sampling contract](../fw-bt/README.md#timer1-ram-probe)
+
+### 2026-11-29 — ATS2851 standalone RAM diagnostics
+
+The RAM-image builder can link individual `hello`, `uart`, `adc` and `nor`
+probes. At the QEMU test base, their flat images occupy 136, 9,608, 664
+and 2,632 bytes respectively. The linker rejected an 8 KiB slot for UART.
+The default runtime still exposes both its main and bond journal entries.
+
+The hello entry returns an immutable image tag, ABI version and caller
+challenge without a peripheral dependency. A MIPS32r2 QEMU loader copied
+the flat bytes into RAM at two bases and verified the reply. It also ran the
+NOR geometry callback and checked the UART and ADC argument rejection from
+their packaged binaries. With registers relocated to guest RAM in test
+builds, it verified UART Ready through busy and full FIFO states and checked
+the ADC DMA busy and timeout paths. The runtime and bond journal passed the
+existing C loader exercise. A verified loader on the YM03 remains open.
+[RAM image command and probe ABIs](../fw-bt/README.md#build-a-ram-image)
+
+### 2026-11-29 — ATS2851 read-only NOR geometry probe
+
+In the AGPTEK image, startup at `0xbf073e18` copies `0x43bc` bytes from
+`0xbf0c14a8` to `0xbfc21000`. The relocated routine at `0xbfc23a48`
+accesses SPI control at `0xc0110000` and polls bit 8 at `0xc0110004`.
+The `xspi_nor` initializer at `0xbf0191f8` follows the boot service pointer
+at `0xc00a0120` and installs the NOR operation table. Its bring-up code
+uses that table for identification and array reads. This identifies the
+reference's hardware path and leaves the YM03 transfer implementation open.
+
+The new RAM probe uses a loader-supplied SPI callback to read JEDEC ID and
+SFDP. It reports density, address modes, page size and erase types, and
+preserves the ID if the SFDP lookup fails. The Rust NOR layer also bounds
+three-byte array reads by the reported size and address field. Tests used
+malformed tables, synthetic geometries and a published SST26VF064B capture.
+An o32 C caller in MIPS32r2 QEMU verified the returned record on success and
+with missing SFDP. The direct-entry ELF has 2,625 bytes of allocated sections
+and no unresolved symbols. [Probe ABI](../fw-bt/README.md#read-only-nor-ram-probe) ·
+[Published SFDP capture](https://docs.kernel.org/driver-api/mtd/spi-nor.html#minimum-testing-requirements)
+
+### 2026-11-29 — ATS2851 bond journal through the RAM loader
+
+The flat RAM image now exports a second C entry for the bond journal while
+the main runtime's v1 table retains its layout. The loader supplies read,
+erase and program callbacks for two independently erasable banks. Rust
+selects the latest valid generation, verifies writes, commits a separate
+marker and skips writes when the table is already committed. The image is
+137,384 bytes, including the bond journal entry.
+
+The host ABI test issued player UART Forget and interrupted the new commit
+marker. Reinitializing the runtime restored the last committed bond. Issuing
+Forget again and committing it preserved the deletion across reinitialization. A C caller
+loaded the flat image at two MIPS32r2 QEMU addresses and exercised the
+callback ABI, torn first commit, recovery and unchanged-save behavior.
+Physical NOR access and erase-unit placement on the YM03 remain open.
+[Bond journal interface](../fw-bt/README.md#bond-journal-ram-interface)
+
+### 2026-11-29 — ATS2851 fixed-address RAM image
+
+`cargo xtask bt-controller --ram-image` links the runtime into a caller-supplied
+RAM image slot. The output includes a MIPS32r2 o32 ELF and a flat binary.
+The command checks the load segments and entry point, fills any gaps and
+zero-initialized storage, and reports the exact load address and entry offset.
+The linker rejected a 128 KiB slot. The command rejected misaligned and
+overflowing address ranges.
+
+The flat image was 133,624 bytes at both QEMU test addresses, including a
+base aligned to 16 bytes within a page. It matched `llvm-objcopy` byte for
+byte. A separate QEMU loader read the flat bytes into RAM and called the
+reported entry at each address. Its C caller completed player UART identity,
+HCI startup and controller restart. The tested addresses are emulator
+placements. The YM03 memory map, stack, state and board I/O still need a
+verified allocation. [Build and loader instructions](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 RAM image footprint at both capture rates
+
+The direct-entry runtime now shares a single read-only startup template at
+44.1 and 48 kHz. Initialization copies the template to the loader's storage
+and configures the AVDTP endpoint, PCM capture format and RTP seed in place.
+Allocated ELF sections fell from 155,165 to 133,613 bytes. The loader still
+supplies 21,744 bytes for the live module state. The MIPS compiler reports a
+72-byte local stack frame for `init`.
+
+The C caller passed startup and controller restart in MIPS32r2 QEMU.
+The Bumble replay now runs both rates and checks capture format, endpoint
+selection, SBC frame headers and RTP timing through playback, reconfiguration
+and controller recovery. Its QEMU stack watermark reached 10,352 bytes at
+both rates. The actual YM03 memory layout and board stack budget still need
+measurement. [Loader ABI](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 Bluetooth runtime RAM interface
+
+`ats2851_module_api` exports a versioned C interface for the Rust UART and
+Classic Bluetooth runtime. The loader owns module state and delivers complete
+HCI packets through the same packet boundary identified in the AGPTEK image.
+The interface also accepts generation-tagged 44.1 or 48 kHz stereo PCM and
+recovers in place after a controller reset while retaining in-memory bonds.
+
+The host ABI test verified startup, UART and HCI backpressure, player identity
+and controller fault recovery. A C caller in MIPS32r2 QEMU exercised both
+initialization rates, startup through the packet callbacks, the Ready and
+identity frames, and controller restart. The Bumble Classic peer and the
+stock UART replay passed on MIPS32r2 QEMU. The direct-entry ELF has 155,165
+bytes of allocated sections, including the two initialization templates, and
+the loader supplies another 21,744 bytes for one live instance. The ELF uses
+o32 soft float and has no unresolved symbols or remaining relocations.
+Live execution still needs the YM03 loader, SRAM layout and board bindings.
+[Loader ABI](../fw-bt/README.md#bluetooth-runtime-ram-interface)
+
+### 2026-11-29 — ATS2851 ADC DMA RAM probe
+
+`ats2851_probe_capture_adc` takes a loader-owned DMA buffer and starts one
+16-bit PCM transfer on the configured ADC. It polls with the selected
+channel's interrupts masked. It checks both channel idle and zero bytes
+remaining before reporting success. A timed-out transfer gets a stop
+request and a second bounded wait. If the channel stays active, the loader
+retains the buffer until DMA has quiesced.
+
+The register model verified completion, early idle with a partial block,
+busy-channel refusal, timeout and a stop that remains pending. A separate
+MIPS32r2 QEMU ABI smoke test used a relocated RAM page for DMA registers and
+verified invalid input, channel busy, and the timeout and stop writes. The
+direct-entry ELF at the production register addresses linked as MIPS32r2
+o32 soft float with no unresolved symbols. Rust tests, Clippy, legacy and
+audio replay passed. Physical ADC sampling and DMA bus visibility await a
+live BT8 test. [Loader ABI](../fw-bt/README.md#adc-ram-probe)
+
+### 2026-11-29 — ATS2851 one-shot ADC DMA
+
+The reference audio driver passes ADC request `5`, a two-byte transfer
+width and a zero source address into the DMA path. The generic DMA
+configuration at `0xbf01b09c` forms `0x00100085` for a one-shot capture
+with those settings. `0xbf01aaf0` starts the channel after setting source,
+destination and byte count. Channel registers start at `0xc0010100` with
+stride `0x100`. Offsets `0x00`, `0x04`, `0x08`, `0x10`, `0x18` and `0x1c`
+are control, start, source, destination, byte count and remaining bytes.
+The reference rejects byte counts above `0x3ffff`.
+
+The reference interrupt configuration at `0xbf01aa44` uses the low channel
+bit for completion and the high halfword's bit for the half-buffer event.
+The global pending and enable registers are `0xc0010000` and `0xc0010004`.
+The Rust driver clears stale flags only for its channel and checks that
+the channel is idle before arming. Both buffer halves end at PCM frame
+boundaries. Its register model checks setup order, concurrent channel
+flags, coalesced half and completion, and stop behavior.
+
+Rust tests, Clippy, the MIPS32r2 build and the existing emulated Bumble
+regression passed. The board still owns DMA channel allocation, cache
+operations, the physical ADC start sequence and IRQ delivery.
+[ADC DMA driver](../fw-bt/src/adc/dma.rs)
+
+### 2026-11-29 — ATS2851 ADC clock settings
+
+The AGPTEK reference's `adc_dump_regs` identifies `ADC_DIGCTL` at
+`0xc0051000`, `ADC_FIFOCTL` at `0xc005100c`, `ADC_STAT` at `0xc0051010`
+and `ADC_DAT` at `0xc0051014`. The transmitter reaches the analogue capture
+driver through `acts_audio_in_open`. The ADC branch prepares a halfword
+transfer for 16-bit capture and selects DMA request 5
+at `0xbf01faea`–`0xbf01fb08`. The physical ADC enable path writes
+`0x0b` to `ADC_FIFOCTL` and then sets bit 7 at `0xbf021862`–`0xbf021868`.
+The actual BT8 input pins and channel order still need measurement.
+
+The reference routine at `0xbf020244` looks up 256 times the PCM rate in
+the clock table at `0xbf0a2bf8`. It writes the divider and PLL select to
+bits 0–5 of `CMU_ADCCLK` at `0xc0001080`. The PLL control registers are
+`0xc0000118` and `0xc000011c`. Their initial low-bit values are `0x1c`
+for the 44.1 kHz family and `0x14` for the 48 kHz family.
+
+| PCM rate | ADC clock | Divider field |
+|---:|---:|---:|
+| 16,000 Hz | 4,096,000 Hz | 6 |
+| 32,000 Hz | 8,192,000 Hz | 4 |
+| 44,100 Hz | 11,289,600 Hz | 3 |
+| 48,000 Hz | 12,288,000 Hz | 3 |
+
+`ClockPlan` converts a capture rate and current registers into the required
+clock settings. It prefers a running PLL whose family matches, preserving
+its trim. If both PLLs are running in the incompatible family it reports
+that capture cannot be configured. The plan preserves the existing ADC
+clock gates and leaves pin mux, bias, PLL stabilization and DMA to board
+bring-up. A separate read of the binary table matched all four divider
+values. Rust tests, Clippy and the MIPS32r2 library build passed. The
+existing 44.1 and 48 kHz audio replay matched on host and MIPS32r2 QEMU
+and decoded with FFmpeg. [Rust clock planner](../fw-bt/src/adc.rs)
+
+### 2026-11-29 — ATS2851 RAM probe through the UART FIFO
+
+`ats2851_probe_run_uart` runs the existing serial responder through the
+UART FIFO. It selects UART0 or UART1 and takes an o32 callback for the
+player's host-busy level and the probe deadline. The loader supplies UART
+configuration and owns the wire before entry and after return. The probe
+checks for cancellation while RX is empty and while TX is full.
+
+The register model received exact Ready, acknowledgment and identity
+frames and exercised cancellation with a full FIFO. A MIPS32r2 QEMU
+ABI check used a guest RAM page at a relocated UART base. It verified
+argument rejection, host-busy and full-FIFO waits, the five Ready bytes,
+and a clean return. The direct-entry ELF at the production register
+bases linked as static little-endian MIPS32r2 o32 soft float with no
+unresolved symbols. Host tests, Clippy, legacy replay and the two-rate
+audio replay passed. The actual RAM loader and BT8 signal assignments
+remain unverified. [RAM probe ABI and build](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 UART registers and internal HCI
+
+The decoded AGPTEK reference's UART descriptors at `0xbf0a0870` and
+`0xbf0a0880` give the two register bases. Its initialization at `0xbf017a74`
+sets control to `0xf0008003`, mirrors the rounded `24 MHz / baud` divisor
+into both halves of the baud register, and clears status errors with
+`0x00c0001c`. UART1 at `0xc01b0000` uses `0x00d000d0` for 115200 baud.
+UART0 at `0xc01a0000` uses `0x00080008` for 3 Mbaud.
+
+| Offset | Operation in the reference |
+|---|---|
+| `+0x00` | UART control |
+| `+0x04` | Read RX data if status bit 5 is clear (`0xbf0177f0`) |
+| `+0x08` | Write TX data if status bit 6 is clear (`0xbf0177c4`) |
+| `+0x0c` | FIFO status and write-one-to-clear errors (`0xbf017784`) |
+| `+0x10` | RX and TX baud divisors (`0xbf017af6`) |
+
+The Rust FIFO driver uses these operations behind board-supplied register
+access. Its test model checks baud values, bounded reads, error flags and
+short writes. Rust tests, Clippy and the MIPS32r2 library build passed.
+Legacy replay matched all 137 response bytes on the host and MIPS32r2 QEMU.
+TX checks the supplied host-busy signal before loading each
+byte. Bytes already accepted by the FIFO can remain queued. The factory
+player gives a 100 µs guard at 115200 when it raises GPIO31. The BT8-side
+pin and the effect on bytes in flight remain unverified. Bit 12 is clear
+in the reference's initial control value. The related ATS2853 datasheet
+identifies that bit as hardware flow-control enable on the ATS2853.
+[Rust UART driver](../fw-bt/src/uart.rs) · [Actions ATS2853 datasheet, §11.3](https://www.52bluetooth.com/page-36768.html)
+
+The reference host registers `H:ACTS` at `0xbf0c4874`. The send operation
+at `0xbf018d20` extracts the packet pointer, length and kind from the host's
+buffer. `0xbf02c48c` passes it to `0xbf0788e8`, which dispatches a command to
+`0xbf0849ac` or ACL data to `0xbf084a14`. The controller returns packets
+through `0xbf02c390` and the `btdrv_rx_cb` callback at `0xbf018db0`.
+`btdrv_init` at `0xbf02c67c` supplies the callback, board Bluetooth address
+and controller configuration, then starts the controller thread. This
+identifies a callable HCI boundary in the reference system image. The
+called scheduler, memory allocation, ROM entry points and radio setup
+still need mapping on the YM03 firmware before using that path.
+
+### 2026-11-29 — ATS2851 reference controller dependencies
+
+This call inventory is for AGPTEK system build `0x00070700`, whose
+decoded SHA-256 starts with `905ba02520baa8ae`. Function pointers with
+bit 0 set enter MIPS16e.
+
+| Reference stage | Observed dependency |
+|---|---|
+| `btdrv_init` at `0xbf02c67c` | Reads the `BT_MAC` parameter, parses six address bytes and reverses them for the controller config. Installs the host callback at `0xbfc264dc`, builds a 36-byte config and calls `0xbf0786d5`. After success it creates `btcon_thread_loop` at `0xbf02c229` with a 1,768-byte stack argument. |
+| Controller initialization at `0xbf0786d4` | The callee at `0xbf07853c` clears 68 bytes at `0xbfc20280` and 72 bytes at `0xbfc2b3a0`, then links the blocks. It invokes the board startup at `0xbf02c305`, whose register accesses include `0xc0000004`, `0xc0000110`, `0xc000100c` and `0xc00010a0`. This is evidence of the clock and reset sequence in the reference. Register semantics and safe ownership on BT8 remain open. |
+| IRQ source 0 | `0xbf02c2ac` enables source 0. The relocated interrupt table entry at `0xbfc21358` points to `0xbfc23c09`, which calls `0xbfc80a11`. The shared dispatcher treats source 0 separately from the ordinary sources. IRQ 23 has separate request and enable routines named `bt_request_tws_irq` and `bt_enable_tws_irq`. |
+| Commands at `0xbf0849ac` | The routine calls `0xbfc801f1` for a buffer, copies the command at offset 4, calls `0xbfc80485` with the copied command and its queue, and calls `0xbfc810b5` before returning. The host wrapper at `0xbf02c48c` returns the supplied length when its receive callback is installed. That return alone cannot establish controller acceptance. |
+| ACL and foreground work | The ACL entry at `0xbf084a14` also calls the allocator at `0xbfc801f1`. `btcon_thread_loop` calls `0xbf0789a9`, which branches to `0xbfc80d8d` when the worker at `0xbf08374d` returns zero. |
+
+The `0xbfc8xxxx` targets are outside the decoded boot and system images.
+They are candidate on-chip ROM entry points. Their contents, calling
+contracts and presence on the YM03 revision remain unverified. A live
+binding needs the scheduler, controller state, interrupt path and command
+credits together with the packet callbacks.
+
+The standalone `--ram-probe hci` image is 1,528 bytes. Its C entry uses
+an initialized controller binding to read version, BR/EDR features,
+buffer limits and address without issuing Reset. The o32 C harness ran
+the flat image on QEMU 24Kc and M14Kc. It checked the 44-byte report,
+command ordering, a zero-credit stop, transport failure, malformed or
+mismatched events, and controller rejections. The harness modeled the
+binding. Live controller entry and RF tests still need the spare.
+[HCI probe contract](../fw-bt/README.md#hci-ram-probe)
+
+### 2026-11-29 — Factory YM03 UART metadata order
+
+The factory ATJ2157 `MENGINE.AP` compares ID3 tags against its table at
+`0x1da36a06` and picks the destination pointer by table index at
+`0x1da36546`. Its setup at `0x1a171954` installs the four tag buffers, and
+`0x1a1716a0` copies them into the outgoing frames in the order below.
+`BTENGINE.AP` bank 72 puts selectors `02`–`05` in those frames.
+
+| Selector | ID3 tag | Field | Text bytes |
+|---|---|---|---:|
+| `02` | `TIT2` | Title | 72 |
+| `03` | `TALB` | Album | 52 |
+| `04` | `TCON` | Genre | 20 |
+| `05` | `TPE1` | Artist | 52 |
+
+The player transmitter and prototype responder now translate between this
+wire order and the existing `TrackInfo` order. The indexed player tag buffers
+and AVRCP attribute storage use the corresponding field widths. The AVRCP
+regression checks that an album longer than 20 bytes reaches the correct
+attribute in full.
+
+Rust tests, Clippy, legacy UART replay, Bumble and BlueZ passed. Both peers
+ran against the host and MIPS32r2 builds, with BlueZ at 44.1 and 48 kHz.
+The player release passed the size, resident-code and stack checks with
+146,944 bytes of BSS and a 4,112-byte static stack margin.
+
+The separate AGPTEK reference's `0x31` branch at `0xbf012b34` logs and
+returns. The factory host code establishes the order the YM03 sends. A live
+query of the factory ATS2851 is still needed to verify what it publishes.
+[UART and AVRCP implementation](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 preserves player UART framing during controller reset
+
+The peer adapter clears H4 staging on controller reset and keeps the
+unwritten suffix of any legacy UART frame already started. Bumble injected
+an HCI hardware fault with three acknowledgment bytes already sent. The
+controller came back while UART was still paused. Releasing UART completed
+the old acknowledgment before the new Ready. The queued Identity reply and
+a Forget submitted during the restart were discarded. Audio resumed with the
+existing RAM bond and a fresh RTP seed.
+
+Rust tests, Clippy, and 137-byte legacy replay passed. Bumble and BlueZ passed
+on the host and MIPS32r2 QEMU, with BlueZ at 44.1 and 48 kHz. The MIPS harness
+stack watermark was 10,352 bytes. [UART adapter contract](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 preserves legacy UART frames across short writes
+
+`UartSender` accepts one complete 48-byte-or-smaller player-facing frame.
+The board can drain its suffix via a nonblocking write or advance it by the
+accepted byte count. The H4 sender shares the same byte staging logic.
+Complete-frame acceptance is separate from draining bytes on both ports.
+
+BlueZ received audio while the legacy UART acknowledgment was stopped after
+three bytes. On release, the acknowledgment and identity reply arrived in
+order. The test passed at 44.1 and 48 kHz on the host and MIPS32r2 QEMU.
+Bumble, Rust tests and Clippy passed. Moving hex serialization out of the
+acceptance callback reduced the MIPS harness watermark from 11,908 to
+10,328 bytes. Physical UART pacing and reset boundaries remain open.
+[UART adapter contract](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 reuses bond journal buffers
+
+The two-bank journal scans and verifies writes with two 513-byte buffers.
+It validates the stored bond image before decoding it into the live table.
+On MIPS32r2, the save frame fell from 2,632 to 1,096 bytes and the restore
+frame from 2,080 to 1,256 bytes. The full Bumble stack watermark fell
+from 12,380 to 11,908 bytes.
+
+The journal read and reproduced a byte-for-byte record in the existing
+format. Power-cut tests covered every erase, body and marker byte and a
+write that reported failure after committing. A malformed bond table
+with valid checksums was skipped. Rust tests, Clippy and both Bumble builds
+passed, as did the 44.1 and 48 kHz MIPS32r2 BlueZ regressions. NOR timing
+and erase geometry still need hardware validation.
+[Bond journal](../fw-bt/src/classic/native/bond_store.rs)
+
+### 2026-11-29 — ATS2851 queues HCI payloads directly into their slots
+
+Incoming L2CAP signaling, profile data and outgoing reliable packets now
+copy into preallocated FIFO slots. The queue advances using only packet
+metadata and length. Tests cover a full queue, oversized packets,
+wraparound, shorter packets in reused slots and teardown.
+
+In the optimized MIPS32r2 ELF, HCI receive dropped from 1,944 to 416 stack
+bytes, the profile event enqueue from 1,088 to 48, and the reliable send
+frame from 1,080 to 8 bytes plus its 48-byte enqueue call. Module state
+fell by 8 bytes to 21,744. The emulator watermark fell from 12,816 to
+12,380 bytes in Bumble and 11,908 bytes in both BlueZ sample-rate runs.
+Rust tests, Clippy, Bumble and BlueZ passed. Physical driver and interrupt
+stack usage remains unmeasured. [Packet queue](../fw-bt/src/classic/native/queue.rs)
+
+### 2026-11-29 — ATS2851 initializes Classic link buffers in place
+
+The native controller keeps the ACL, L2CAP and SDP storage in the module.
+After authentication it resets connection state in place and exposes the
+link only once SDP is ready to open. SDP resets its existing response
+buffer's lengths when a query starts. Disconnect and recovery retire the
+old link before the next one can reuse its buffers.
+
+LLVM's MIPS32r2 stack metadata shows the security event frame dropping
+from 2,512 to 144 bytes. The full emulator stack watermark fell from
+13,048 to 12,816 bytes in Bumble and both BlueZ sample-rate runs. Module
+state grew by 8 bytes to 21,752. Rust tests, Clippy, Bumble and BlueZ passed,
+including bond reuse, discovery and reconnect. Embedded driver and interrupt
+stack usage still needs board measurement.
+[Connection storage](../fw-bt/src/classic/native.rs)
+
+### 2026-11-29 — ATS2851 static module placement and MIPS stack measurement
+
+`Module::new` now supports compile-time initialization with the normal
+endpoint validation. The MIPS32r2 peer moved its 21,744-byte module to one
+writable static slot and uses read-only templates for both fixture rates.
+Cold reboot still replaces the complete state before restoring bonds.
+
+The QEMU stack watermark dropped from 55,888 to 13,048 bytes in the full
+Bumble suite. The entry frame in the ELF dropped from 48,976 to 6,328
+bytes. BlueZ at 44.1 and 48 kHz also reported a 13,048-byte watermark and
+passed playback and reconnect. All 272,800 cases in a local comparison
+matched the previous SBC selection algorithm. Rust tests, Clippy, UART
+replay and FFmpeg audio checks passed. The watermark measures the deepest
+observed write in the emulator. Physical driver, interrupt and RAM budgets
+remain open. [Harness](../fw-bt/examples/avdtp_peer.rs)
+
+### 2026-11-29 — ATS2851 negotiates AVDTP sink delay reporting
+
+The source advertises Delay Reporting through Get All Capabilities and
+selects it when a compatible sink offers it. A sink that rejects the
+delay category gets one retry with the same SBC settings. The board reads
+the stream's latest reported value through `Module::sink_delay_tenths_ms`.
+The value describes sink buffering, decoding and rendering.
+
+Rust tests cover the initial report, zero, malformed reports, legacy
+capabilities and configuration fallback. BlueZ reported zero before
+playback and 137.5 ms during playback. The report cleared on disconnect,
+even with a UART reply blocked, and the next stream started with its own
+report. BlueZ passed at 44.1 and 48 kHz on the host and emulated MIPS32r2.
+Bumble passed on both builds. The MIPS32r2 module state is 21,744 bytes.
+Physical playback latency remains unmeasured.
+[AVDTP 1.3, sections 5.5 and 8.19](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=260860)
+
+### 2026-11-29 — ATS2851 accepts SBC reconfiguration after Suspend
+
+The A2DP source accepts peer Reconfigure while the stream is Open. It
+validates the SBC parameters against the PCM format and actual media MTU,
+then installs a fresh encoder on the existing RTP stream. Failed requests
+leave the previous configuration available to Get Configuration.
+
+Bumble changed bitpool from 53 to 35 and block count from 16 to 12 after
+Suspend. The resumed stream kept consecutive RTP sequences and advanced
+the timestamp by 96 samples per channel per new frame. This passed on the
+host and emulated MIPS32r2. Rust tests covered state and MTU rejection.
+BlueZ passed the existing 44.1 and 48 kHz regressions on both builds.
+The MIPS32r2 module state grew by 8 bytes to 21,736 bytes.
+[AVDTP 1.3, sections 8.11 and 9.8](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=260860)
+
+### 2026-11-29 — ATS2851 H4 transmit backpressure during playback
+
+The H4 sender can advance directly from a nonblocking byte sink's write
+result. A busy sink leaves the unsent suffix staged, and the module can
+continue to handle host UART input. The virtual peer now accepts HCI
+packets into the sender before draining its bytes.
+
+The BlueZ fixture sent 17 bytes of an outgoing media frame, stopped the
+byte sink, and queued a second SBC packet. It checked the UART identity
+reply and that BlueZ received no audio during the stall. Both packets
+arrived in order with continuous RTP headers after release. The test
+passed at 44.1 and 48 kHz on the host and emulated MIPS32r2. Bumble,
+Rust tests and Clippy passed as well. Hardware UART timing and flow
+control still need measurement. [Adapter contract](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 H4 byte-stream transport adapter
+
+The allocation-free H4 adapter assembles controller events and ACL packets
+across short reads and retains the next packet's bytes for the caller. TX
+owns one accepted command or ACL packet and advances by the number of bytes
+written. Invalid indicators and oversized ACL lengths stop receive framing
+until a fresh transport boundary is established.
+
+Rust tests covered every split of a maximum-size ACL frame, adjoining
+frames, refused and short writes, and reset after a framing fault. BlueZ
+now sends raw short reads to the Rust adapter. Its 44.1 and 48 kHz playback
+and reconnect runs passed on the host and emulated MIPS32r2. Bumble and
+legacy UART replay also passed on both builds. The physical controller
+transport and reset wiring still need identification.
+[Adapter contract](../fw-bt/README.md) · [Bluetooth Core UART transport](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host-controller-interface/uart-transport-layer.html)
+
+### 2026-11-29 — ATS2851 reconnects to BlueZ after disconnect during playback
+
+BlueZ 5.87 disconnected while the source had two unstarted encoded packets
+and 47 unencoded sample frames queued. The module reported the control and
+Bluetooth links down over UART. The next UART Connect rebuilt the media
+transport, and the HCI exchange showed a reply with the saved link key.
+The old capture token was rejected. The new stream waited for a complete
+PCM frame and emitted its first SBC packet with a fresh SSRC, sequence
+number and timestamp origin. UART shutdown completed afterward.
+
+The reconnect test passed at 44.1 and 48 kHz on both the host and emulated
+MIPS32r2. It uses BlueZ's graceful profile and ACL disconnect on a virtual
+controller. Over-the-air link loss and recovery still need a bench test.
+[Test setup](../fw-bt/README.md) · [BlueZ Device API](https://bluez.readthedocs.io/en/latest/device-api/)
+
+### 2026-11-29 — ATS2851 48 kHz interoperability with BlueZ
+
+The virtual peer harness selects 44.1 or 48 kHz at boot. BlueZ 5.87
+negotiated the requested SBC rate, and the test checked that the capture
+format and SBC frame headers matched it. Each rate passed on the host and
+under MIPS32r2 QEMU, with 350 ordered packets per run across a capture gap
+and sink Suspend and Start. AVRCP metadata, Next, absolute volume and UART
+shutdown also passed in all four runs.
+
+`cargo xtask bt-controller --peer-bluez` accepts `--sample-rate 48000`
+and `--mips`. The 44.1 kHz default also passed the Bumble regression on
+both builds. On-chip sample clocks, DMA and over-the-air playback still
+need hardware evidence. [Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 capture overrun recovery
+
+The ADC/DMA adapter can report lost sample frames through
+`Module::report_capture_gap`. The module starts a fresh capture interval,
+clears queued PCM and unstarted media, and resets the SBC analysis filter.
+The next packet keeps consecutive RTP sequence numbering and advances the
+sample clock by the missing and discarded frames.
+
+BlueZ received 350 ordered packets in both the host and emulated MIPS32r2
+runs. The test reported 512 missing frames with two encoded packets and
+47 unencoded frames queued, then verified an 815-frame timestamp advance
+and rejection of old PCM and duplicate gap reports. Rust tests, Clippy,
+Bumble on both builds, and FFmpeg decode at 44.1 and 48 kHz passed.
+Physical ADC/DMA and radio timing still need validation.
+[Adapter contract](../fw-bt/README.md#ats2851-firmware-prototype)
+
+### 2026-11-29 — ATS2851 RTP numbering after a congested pause
+
+The prototype reclaims the sequence numbers of encoded packets discarded
+on pause before any ACL fragment reaches the controller. This covers the
+codec's pending packet and an unstarted packet in the HCI queue. A partially
+sent packet keeps its sequence number and finishes. The encoded sample
+duration still advances the RTP timestamp, and the SBC analysis filter is
+cleared when encoded packets are dropped.
+
+The regression reproduced a jump from sequence 7 to 9 when one pending
+packet was discarded. BlueZ and Bumble then passed on the host and
+emulated MIPS32r2 with two packets held back at suspension. They saw
+consecutive sequence numbers and a timestamp advance accounting for
+256 discarded sample frames. The 44.1 and 48 kHz FFmpeg decode checks
+also passed. Physical RF and capture timing remain open.
+[Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 PCM capture intervals
+
+The module exposes the active capture interval and PCM format to the ADC/DMA
+adapter. A completed block and any unconsumed suffix retain the interval
+from the start of the transfer. Submissions distinguish a full FIFO from
+an obsolete block. Pause, media closure, link loss, and in-place controller
+restart invalidate the old interval.
+
+The host and MIPS32r2 BlueZ tests rejected a held capture block during
+suspension and again after the same stream resumed. Both still received
+all 350 expected RTP packets. The Bumble tests distinguished full FIFO
+backpressure from stale input, and rejected an old block after a controller
+fault and restart while exercising UART backpressure. The MIPS32r2 module
+state grew by 8 B to 21,728 B. Physical ADC/DMA setup and timing remain
+open. [Adapter contract](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 respects sink-initiated audio suspension
+
+A sink's AVDTP Suspend used to trigger an immediate source Start while
+the player still wanted audio. The prototype now keeps the media channel
+open, drops its staged PCM, and waits for a sink Start or an explicit
+player UART audio-start command. The regression covers both ways to
+resume and checks that a partial PCM frame cannot carry over.
+
+The BlueZ 5.87 fixture releases and reacquires its sink transport while
+the player's audio request stays on. It checks 350 consecutive RTP
+sequence numbers and timestamps, spanning 44,800 sample frames at
+44.1 kHz across the pause, and verifies no staged PCM leaks on resume.
+The BlueZ and Bumble tests passed with the host and emulated MIPS32r2
+builds. Physical capture timing remains open. [Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 absolute volume with BlueZ
+
+BlueZ previously returned volume unavailable over UART because the
+prototype's SDP records omitted its AVRCP Controller role. The new AVRCP
+1.4 Controller record advertises Category 2 for sink volume. The separate
+AVRCP Target record continues to support metadata and playback keys. The
+SDP responder now encodes a 16-bit sequence length when all three records
+exceed 255 bytes.
+
+The isolated BlueZ 5.87 test passed with the host and emulated MIPS32r2
+builds. BlueZ reported the initial level, applied two player-set levels,
+and sent two sink-side changes that reached the player UART. The test read
+each level back from the prototype. Audio, metadata and Next passed in
+the same runs, and the host and MIPS32r2 Bumble tests still passed.
+The MIPS32r2 module state remains 21,720 B. Physical sink volume and radio
+behavior remain unverified. [Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 source records and BlueZ AVRCP
+
+The authenticated BR/EDR link now accepts incoming SDP on a separate
+channel while its outgoing SDP client looks for a sink. The server
+publishes stable Audio Source and AVRCP Target records. It handles service
+search, attribute lookup and combined queries, with continued attribute
+replies limited by the peer MTU and requested byte count. The module
+state grew by 56 B to 21,720 B on MIPS32r2.
+
+BlueZ 5.87 exposed both source UUIDs, established AVRCP, and received the
+SBC/RTP packet with both the host and emulated MIPS32r2 builds. BlueZ's
+media player reported the UTF-8 title, artist, album, genre and duration
+set over UART. Its Next command produced the player's UART key event.
+The host and MIPS32r2 Bumble tests also passed. BlueZ absolute volume and
+the physical ATS2851 radio remain unverified. [Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 audio against an independent BlueZ peer
+
+The host build of the Rust module discovered and paired with BlueZ 5.87
+using Linux 7.2.11 in an isolated x86 QEMU guest. BlueZ's `btvirt` connected
+the Rust H4 stream to the guest's VHCI adapter. BlueZ registered an SBC sink,
+reported the device as paired, and passed a media socket to the test.
+The test received a 132-byte RTP packet with its expected SBC header,
+sequence, timestamp and SSRC, then verified UART shutdown.
+
+`cargo xtask bt-controller --peer-bluez` runs the fixture with an explicit
+adapter and H4 socket. The capture also shows BlueZ's inbound SDP query
+refused and its AVRCP channel closing during setup. Independent AVRCP
+metadata, keys, and volume still need a working control channel. Radio and
+pairing ran through the virtual controller. [Test setup](../fw-bt/README.md)
+
+### 2026-11-29 — Indexed artist, album and genre over Bluetooth
+
+The player now supplies artist, album and genre from the open track's library
+record. It matches the volume serial, directory locator and filename hash.
+The existing gapless metadata chore reads one field per budgeted step and
+restarts the lookup if the library generation changes. It publishes the
+three fields together. The Bluetooth task reads the snapshot in RAM and
+queues the updated track through the existing UART metadata command.
+
+The host library and driver tests passed. The UART test adds UTF-8 tags after
+the first title update, resends them on reconnect and clears them on the next
+untagged track. Host and MIPS32r2 Bumble checks also passed. The title still
+comes from the filename, and library misses use title and duration alone.
+The firmware build uses 146,944 B of zero-initialized RAM and 127 code and
+62 rodata pages. Moving directory-row work, library header parsing and
+Vorbis floor ordering into separate calls keeps the static stack margin at
+4,112 B against the existing 4,096 B budget. The Vorbis conformance suite
+passed, including the three-track gapless fixture.
+Headset display and gapless timing on the player remain unverified.
+[Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — Player track metadata over ATS2851 UART
+
+The player sends its published track title and duration in the seven legacy
+`0x31` frames when a music or MIDI track opens, including gapless handover.
+The Bluetooth task waits for the title and duration to describe the same
+track and reuses the audio snapshot without additional card reads. It retries
+when the command queue is busy, refreshes on reconnect and sends an empty
+update when playback stops. The prototype clears the AVRCP track on that
+update.
+
+The player and responder test passed UTF-8 title delivery, queue contention,
+track change, reconnect and clearing. The Classic integration test also
+checked the resulting AVRCP attributes and cleared duration. Both Bumble
+peer modes passed. The current playback snapshot provides the filename title
+and duration. Artist, album and genre are left empty by the player.
+The Cortex-M4 full-layout release built with 8 more BSS bytes and the same
+page counts. Size, resident-code and stack checks passed. Hardware display
+behavior remains unverified. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — Player reconnect after ATS2851 restart
+
+The player now re-arms the configured auto-reconnect budget after a Ready
+event interrupts a connection, including when Disconnected arrived first.
+It rereads the paired list before reconnecting. Explicit Disconnect and
+Forget, a missing bond or disabled auto-reconnect prevent reattachment.
+Repeated Ready events do not refill an exhausted budget.
+
+The driver UART model checked both event orders and verified that the player
+resends volume and playback state. The host and MIPS32r2 peer tests resumed
+using the retained bond and default paging parameters before any new inquiry.
+The Cortex-M4 full-layout release built with 127 code and 62 rodata pages.
+The size, resident-code and stack checks passed. Physical reset and
+reconnection remain unverified. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 controller restart in place
+
+`Module::restart_after_controller_reset` preserves RAM bonds and restarts GAP
+and the legacy UART session after the board resets the controller and clears
+its I/O. It drops deferred commands and replies, profile state, metadata and
+PCM. UART commands are discarded until the replacement Ready frame is
+accepted. The fatal reset flag stays set until the board restarts the session.
+
+Host and MIPS32r2 Bumble runs injected a hardware fault during playback,
+restarted the same module and reconnected with the retained key. They checked
+that an old Forget was ignored, metadata cleared and the fresh RTP seed was
+used. A module test also failed startup again while Ready was held and
+verified that the stale Ready never went out. LLVM reported a 1,104-byte
+frame for the restart function in the MIPS peer ELF. Physical reset sequencing
+remains unverified. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 HCI transport stalls
+
+Startup and shutdown now time out after one second if their next HCI command
+cannot be sent. The board receives separate causes for exhausted command
+credits and repeated transport refusal. The deadline for an accepted command's
+reply still applies separately. A link with ACL packets queued or outstanding
+is disconnected after five seconds without a send or a nonzero completion.
+
+The Bumble test delayed credits for 4.9 virtual seconds and received the
+buffered audio on both the host and MIPS32r2. When credits stayed missing for
+five seconds, the source sent HCI Disconnect and waited for Disconnection
+Complete. A zero-packet completion did not extend the deadline. Board timing
+and recovery still need hardware verification. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 recoverable bond commits
+
+`bond_store` alternates snapshots between two independently erasable banks.
+It verifies the erase and new image before programming a separate commit
+marker. Generation and CRC checks select the last complete table at boot.
+It rescans before retry and skips flash writes when the same table is already
+committed. The board supplies the two banks and schedules durable operations.
+
+A NOR model checked 1,026 byte-boundary interruptions before the final marker
+completed, with the previous table restored every time. It also checked
+interruption after full publication, short writes reported as successful and
+generation wraparound. The host and MIPS Bumble tests restored a bond after
+an interrupted Forget commit, retried the deletion and paired afresh after
+restart. Physical NOR access and placement remain unverified.
+[Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 PCM capture buffering
+
+The Classic source now queues 2,048 interleaved PCM samples, about 21 ms
+of 48 kHz stereo. It assembles complete SBC frames across capture blocks and
+returns the accepted sample count to the board. It retries an encoded packet
+without changing its RTP header and drops staged PCM on pause or link loss.
+Media polling can continue with UART TX held while the controller event queue
+is empty. MIPS32r2 module state measured 21,632 bytes. LLVM reported a
+1,440-byte stack frame for the inlined encoder and media pump in the peer ELF.
+
+The integrated test coalesced partial blocks and compared every packet from
+a full and compacted FIFO with direct encoding of the same input. The host
+and MIPS Bumble runs withheld both ACL credits and a UART response, then
+released only ACL credits and delivered all ten SBC frames in timestamp order.
+The UART and 44.1/48 kHz SBC replays also passed. ADC timing and DMA behavior
+still need board measurements. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 UART backpressure
+
+The board can refuse a complete UART frame while host-busy is asserted or
+TX has no room. `Module` retains the frame and returns the number of received
+bytes consumed. It resumes from the refused frame and keeps wire order across
+command ACKs, asynchronous events and commands recovered during checksum
+resynchronization. HCI polling continues while UART responses wait. The
+buffered runtime measures 17,520 bytes of module state on MIPS32r2.
+
+The host and MIPS Bumble tests both held UART output, released it and
+resubmitted the unconsumed input. Regression tests covered an inquiry
+completing while TX was blocked and a corrupt frame exposing a burst of bond
+list commands. The UART-only and SBC replays passed. The GPIO host-busy
+input and FIFO or DMA behavior still need board measurements.
+[Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 MIPS32r2 peer test and bond restore
+
+`cargo xtask bt-controller --peer-mips` builds the shared peer adapter as a
+`no_std` MIPS32r2 ELF and runs it against the full Bumble sink test with
+QEMU user-mode syscalls. The host `--peer` mode uses the same adapter and
+advances the same simulated clock. Both runs report `Module` state size.
+The MIPS test reported 16,400 bytes and completed the same pairing,
+playback, AVRCP and shutdown checks as the host. The probe and SBC replay
+also passed with the shared QEMU entry shim.
+
+The board storage API encodes all eight bond slots in a 497-byte image.
+It preserves keys, names, order and deletions. Restore checks the version,
+CRC-32 and records before replacing the live table. Both virtual peer tests
+saved the image into simulated storage and rebuilt the module, then verified
+key reuse and fresh pairing after Forget and a second restart. Tests also
+checked truncated and malformed images. Physical storage and atomic writes
+remain with the board adapter. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 portable module runtime
+
+`fw-bt::module::Module` combines the legacy UART responder, Classic source
+and packet-level HCI transport without heap allocation. The board supplies
+UART, HCI, PCM and a monotonic clock. The runtime bounds its queues, starts
+the controller before announcing UART readiness, and keeps up to eight
+bonds in memory with hooks for a board to load and read back keys.
+
+The same Bumble test passed on the host and in MIPS32r2 QEMU via a temporary
+o32 shim. It covered controller startup and shutdown, pairing and bond reuse,
+SDP, AVDTP and AVRCP, and delivery of SBC audio. The MIPS build measured
+16,400 bytes for the module state. Four integration tests cover refused HCI
+output, a controller startup timeout, inquiry bursts and bond eviction.
+The ATS2851 controller adapter, PCM capture and persistent bond storage
+remain open. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 cold HCI startup and shutdown
+
+The Rust GAP instance now starts a dedicated controller with HCI Reset,
+discovers its address and BR/EDR features, configures its event mask and
+inquiry mode, enables Secure Simple Pairing, and reads its ACL limits. It
+derives the paging packet mask from controller capabilities. Five tests
+cover startup sequencing, optional inquiry fallback, incompatible
+controllers, shutdown during startup and teardown with a live link.
+A standalone fixture produced the same eight HCI commands on the host and
+in MIPS32r2 QEMU. Bumble decoded them all.
+
+`cargo xtask bt-controller --peer` now connects Rust directly to the source
+controller. It receives the simulated headset name in extended inquiry,
+plays audio and handles AVRCP, then acknowledges UART shutdown after the
+last ACL link closes and the final HCI Reset completes. The test checks
+both reset commands and the initialization order. Bumble runs the headset
+host stack. The virtual source fixture still supplies inquiry and encryption
+events. Physical power sequencing and the on-chip HCI adapter remain open.
+[Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 Classic pairing and encryption checks
+
+Rust now handles the host side of SSP and uses the same HCI command window
+for pairing and GAP. It answers link-key requests from an in-memory bond
+store and permits Just Works for an explicitly selected, unbonded device.
+It leaves an existing bond in place when the peer tries to pair again.
+Rust opens SDP and releases a newly negotiated bond for storage after the
+controller confirms encryption and a permitted key size.
+
+`cargo xtask bt-controller --peer` completed initial pairing, declined a
+simulated six-byte encryption key, compared a reused key with the sink's
+stored copy, and paired again after UART Forget. The fixture provides HCI
+cached-key acceptance and encryption events. The virtual link does not
+exercise the radio cipher. Six new host tests cover authorization, malformed
+events, key length, timeouts, encryption loss and the shared command window.
+A standalone pairing fixture produced identical HCI command bytes on the
+host and in MIPS32r2 QEMU. Bumble decoded all six commands.
+Controller initialization, persistent bond storage and physical radio tests
+remain open. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 BR/EDR connection lifecycle over HCI
+
+Rust sends HCI commands for controller ACL limits, inquiry, remote name,
+outgoing connection, cancellation and disconnect. It respects command
+credits, retains current paging hints from inquiry, and waits for terminal
+events before giving a connection slot to another caller. A successful
+page that races with cancellation is disconnected before SDP or profiles
+see it. Seven tests cover those races, malformed events and controller
+timeouts. A standalone cancellation fixture produced identical HCI command
+bytes on the host and in MIPS32r2 QEMU. Bumble decoded all four commands.
+
+`cargo xtask bt-controller --peer` verified the raw HCI command sequence
+through remote-name lookup, three outgoing connections and three closes.
+The virtual controller receives the actual commands for those operations.
+The fixture injects inquiry results at the HCI boundary. The Bumble host
+still initializes the controller and authenticates the link. The device
+path to the ATS2851 radio remains open. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 Audio Sink discovery over SDP
+
+The Rust SDP client searches for Audio Sink records, verifies the service
+class and AVDTP protocol descriptors, and closes SDP before opening AVDTP
+signaling. It follows opaque continuation tokens with new transaction IDs
+and a bounded response buffer. Five host tests cover requests, backpressure,
+continuation across every byte boundary, service selection, malformed
+responses and timeouts.
+An independent fixture produced identical initial and continuation request
+bytes on the host and in MIPS32r2 QEMU. Bumble decoded both packets.
+
+`cargo xtask bt-controller --peer` now hands the authenticated HCI link to
+Rust before SDP. The independent Bumble server verified the continuation
+requests. The UART reported connection failure when the peer advertised no
+sink. The subsequent connections selected Get All Capabilities for AVDTP
+1.3 and Get Capabilities for 1.2, then completed audio and control setup.
+The run recorded 87 completed HCI packets. Bumble still provides the source
+side of HCI connection establishment and authentication.
+[Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 Basic L2CAP over raw HCI ACL
+
+Rust now sets up and tears down Classic Basic L2CAP channels with independent
+transmit and receive MTUs. The channel table handles SDP, AVDTP signaling
+and media, and AVCTP. Five host tests cover separate AVDTP CIDs, both sides
+of configuration, request backpressure, malformed commands, refusals and
+timeouts.
+
+`cargo xtask bt-controller --peer` hands the established ACL connection to
+Rust after the Bumble source authenticates and queries SDP. The UART test
+then drives A2DP and AVRCP through Rust L2CAP and ACL. It passed with two
+64-byte controller buffers, 13 transmit continuations, two receive
+continuations and 71 completed packets. The fixture fragments the incoming
+Echo Request because Bumble's virtual controller delivers complete PDUs.
+Native SDP, HCI connection and security procedures, and the ATS2851 radio
+adapter remain open. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 HCI ACL packet transport
+
+`classic::hci::AclLink` transfers Basic L2CAP PDUs over an established BR/EDR
+handle. It fragments and reassembles packets, limits transmission using the
+controller's buffer count, prioritizes queued control traffic, and reclaims
+credits and discards partial packets on disconnect. Host tests cover
+malformed lengths, send retries, and invalid credit reports. A standalone
+fixture produced identical bytes on the host and in MIPS32r2 QEMU. Bumble
+0.0.236 decoded both output ACL fragments and their reassembled L2CAP
+payload. This fixture exercises the packet layer separately from the UART
+peer check. Dynamic L2CAP channels and HCI connection and security procedures
+remain software work. BT8 pad identification, original module NOR readback
+and target execution still need electrical access or a verified loader.
+[Prototype entry points](../fw-bt/README.md)
+
+### 2026-11-29 — UART-driven Bumble Classic integration
+
+`cargo xtask bt-controller --peer` runs the UART responder and `classic::Classic`
+against Bumble 0.0.236. UART drives the virtual connection, Classic
+authentication, SDP, media start and suspend, AVRCP, explicit disconnect and
+shutdown. The independent sink skipped an incompatible endpoint and received
+five SBC packets across suspend and resume. The test also reads, deletes and
+recreates a bond in the virtual host's in-memory key store. The inquiry result
+uses a fixture and Classic link encryption remains unverified.
+
+The test found that the peer's AVDTP stream stayed open when shutdown dropped
+its media channel directly. Shutdown now gives AVDTP Close up to 300 ms
+before requesting radio shutdown. Bumble reports the endpoint free at power
+down. A Rust regression covers a peer that never answers Close. [Prototype checks](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 integrated UART and Classic profiles
+
+`classic::Classic` connects the UART responder to AVDTP, the SBC encoder,
+and AVRCP through a bounded transport interface. It reports Connected after
+the media channel opens. PCM packets wait for transport credit and are
+discarded on pause or link loss. Connection tokens isolate late completions
+from subsequent attempts. Explicit disconnect closes the AVDTP stream before
+releasing the link. Shutdown completion requires a transport acknowledgment.
+
+The existing ATJ2157 `Driver` passed startup, inquiry and name resolution,
+A2DP setup and playback, AVRCP controls, paired list and removal, disconnect,
+and shutdown against the integrated backend and a modeled transport. The
+tests cover delayed cancellation, transport backpressure, link loss during
+playback, and fallback shutdown when the transport stops responding. The
+Bumble test still exercises the profile wire protocols over virtual L2CAP.
+The physical transport adapter, real bond storage and ATS2851 timing remain
+open. [Prototype entry points](../fw-bt/README.md)
+
+### 2026-11-29 — ATS2851 AVRCP controls and UART bridge
+
+The [control prototype](../fw-bt/README.md) bridges AVRCP headset keys,
+now-playing metadata, playback status and absolute sink volume to the
+existing UART responder. It forwards supported key presses once per
+press-and-release sequence, reports changed sink volume, and re-registers
+for notifications. Reads after a volume write report the sink's effective value.
+The four metadata fields are mapped to title, artist, album and genre for
+the prototype. The factory ordering remains unverified.
+
+The Bumble virtual Classic test passed with AVDTP, media and AVCTP channels
+open together. The sink read UTF-8 metadata, observed track and playback
+notifications, sent a headset key that reached UART once, and sent two volume
+changes after receiving a UART-originated set request. The Rust wire test
+covered both sending and receiving AVRCP fragments at MTU 48. Bumble 0.0.236
+rejected the standard continuation headers, so the Bumble test used its
+negotiated MTU. [AVCTP 1.4, §6.1.2](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=260858)
+
+### 2026-11-29 — ATS2851 AVDTP signaling and virtual sink
+
+The [prototype](../fw-bt/README.md) now negotiates and controls one SBC
+stream over AVDTP. The Rust tests cover initiator and acceptor flows,
+compatibility with Get Capabilities, fragmented replies, abort, media MTU,
+timeouts and media channel loss. The signaling state machine consumes and
+emits L2CAP payloads. It also compiled to a little-endian MIPS32r2 o32
+object. On-chip transport and the BlueZ peer check remain open.
+
+Bumble 0.0.236 ran two virtual BR/EDR controllers with separate L2CAP
+signaling and media channels. The Rust source skipped the 48 kHz-only
+endpoint, configured the 44.1 kHz endpoint, and sent five SBC media packets.
+Bumble received the expected RTP sequence and timestamps across suspend and
+resume. Close released the media channel and freed the selected endpoint.
+
+### 2026-11-29 — ATS2851 SBC encoding from PCM
+
+The [audio prototype](../fw-bt/README.md) selects a fixed SBC format and
+bitpool from the sink's offer and media MTU. The Rust `nanoaudio-sbc`
+encoder writes complete frames directly into the RTP output buffer.
+`cargo xtask bt-controller --audio` matches host and MIPS32r2 packet bytes
+at 44.1 and 48 kHz and uses FFmpeg to check the decoded stereo signal.
+
+Host and MIPS32r2 QEMU also matched on Bluetooth SIG samples 07, 09 and
+10. FFmpeg decoded 132,224, 144,000 and 98,304 PCM frames respectively.
+On samples 07 and 09, each channel's aligned correlation against the
+decoded SIG bitstreams 27 and 28 exceeded 0.99999998. These comparisons
+cover two joint-stereo settings. The complete encoder conformance suite
+and target cycle measurements remain open. The MIPS audio build reported
+1,448 bytes for the `SbcSource::encode` stack frame and 120 bytes for the
+separate bit-allocation frame. The fixture entry, including its I/O
+buffers, used 3,968 bytes. [Bluetooth SIG test files](https://www.bluetooth.com/specifications/specs/advanced-audio-distribution-profile/)
+
+### 2026-11-29 — ATS2851 UART and audio packet prototypes
+
+The [Rust prototype](../fw-bt/README.md) parses the legacy UART commands,
+including 78-byte metadata frames, and publishes a track after receiving the
+complete update. The existing ATJ2157 driver interoperates with the responder
+and a modeled speaker through startup, discovery, connection, metadata and
+shutdown. The hardware-independent build reports an empty scan and failed
+connection while its RF backend is unavailable.
+
+`cargo xtask bt-controller` matched all 137 UART response bytes on the host
+and in MIPS32r2 QEMU. A separate callback-based RAM entry point linked as
+ELF32 little-endian MIPS32r2, o32 soft float, with no undefined symbols.
+The A2DP packetizer has host tests for complete SBC frames, RTP counters,
+format changes and MTU limits. Target RAM entry, UART registers, audio input,
+RF operation and the original module's flash readback remain unverified.
+
+### 2026-11-29 — Rust ATS2851 controller development plan
+
+The [controller plan](plan/10-bluetooth-controller.md) proposes a separate
+Rust workspace, legacy UART compatibility, verified recovery and staged
+radio bring-up. It records the stock parity tests and the prerequisites
+for a module-backed vault, CTAP2 and additional Bluetooth personalities.
+The readback and on-chip radio gates remain open.
+
+### 2026-11-29 — YM03 Bluetooth NOR readback attempt (D-6)
+
+The owner asked for a flash dump of the attached YM03's ATS2851. The
+AGPTEK reference remains a different build. Its dispatcher at
+`0xbf011468` uses a 128-entry table at `0xbf011500`. All 51 active
+entries were enumerated. The filesystem command `43` logs and returns.
+The host UART update path consumes incoming image data. Neither path
+returned a NOR read command in this reference.
+
+The reference Zephyr shell registers `kernel flash` at `0xbf0bd4b8`.
+Its read branch calls the selected flash driver's read operation through
+the indirect call at `0xbf071200` and prints hex in chunks of up to 256 bytes.
+The shell
+initialization at `0xbf070a4c` installs UART input at `0xbf017550`,
+which binds to `UART_0`. The default baud in that device's configuration
+at `0xbf0a0888` is 3,000,000. The binary slave protocol binds to
+`UART_1` at `0xbf0134b8` with a default 115200 baud. The reference board
+initializes GPIO5/6 with mux function 6, while the UART1 application sets
+GPIO8/9 to function 7. GPIO5/6 are candidates for the debug UART. A
+different ATS2851 board exposes labeled GPIO5 and GPIO6 pads in its FCC
+photos. The BT8 pad assignments still need electrical confirmation.
+[UGREEN FCC internal photos](https://fccid.io/2AQI5-CM591/Internal-Photos/Internal-Photos-5921174.iframe)
+
+A temporary ATJ2157 SRAM payload opened the YM03's existing Bluetooth
+UART at 115200 8N1. Its capture logged the checksum-valid startup ready
+frame `AA 00 01 23 DC`. `help` and then
+`kernel flash xspi_nor read 0 10` each returned zero bytes. The following
+binary query `06 03` returned 16 bytes comprising a checksum-valid
+acknowledgment and firmware code `0x00010101`. The UART reported a
+stop-bit error during the run. No receive overflow or transmit timeout
+was recorded. The 50-byte report and payload source are in
+`local/ats2851/ym03-readback/`. The report SHA-256 is
+`17d91b696c30a190e35dc137f570cb0e2e9778222878a6e77d6c4b39064b51f2`.
+The player rebooted to the same Orpheus build and Bluetooth was off.
+
+A second check, using standard SDP from the bonded workstation, found
+one A2DP source record and no Serial Port Profile record. The two
+RFCOMM records were Hands-Free and Hands-Free Audio Gateway. USB
+enumerated the Orpheus player at `1209:0001` while the Bluetooth module
+was powered. The module returned to off after discovery. No flash
+bytes were recovered. The separate shell UART is the remaining
+readback lead.
+
+`local/ats2851/ym03-readback/read_shell.py` is a host collector for
+that UART. It requires the shell prompt, validates the address and
+length of each returned row, and saves a range only after two reads
+with different request boundaries agree. A pseudo-terminal test
+reproduced a 5,219-byte fixture and rejected mismatched data and wrong
+addresses without producing a file. The collector awaits a live debug
+UART connection.
+
+A follow-up used receive-only ATJ2157 SRAM code on the existing module
+TX wire. The host TX pad was a high-impedance input with a weak pull-up.
+Two separate startups were sampled for 2.5 seconds each. At 3 Mbaud the
+receiver logged 13 zero bytes and a stop-bit error, consistent with
+sampling the slower boot reply at the wrong baud. At 115200 baud it
+received the five-byte ready frame `AA 00 01 23 DC` with no UART errors.
+This produced no readable debug output on the wired host UART during the
+tested startup window. The raw report is
+`local/ats2851/ym03-readback/passive-baud.bin`, SHA-256
+`2be97f512851a13128b1d9885f478d1c8ebe681e39a7556256341b876541ad11`.
+The player returned to the same Orpheus build with Bluetooth off.
+
+The reference tuning tools open `stub_usb` at `0xbf00a586` and
+`0xbf00a80e`, through the USB device registered at `0xbf090420`.
+That provides a separate firmware tooling route on devices that expose
+the module USB pins. The attached YM03 exposed only the ATJ2157 USB
+interface, and no USB UART or CDC serial adapter enumerated. The
+separate BT8 UART pads therefore remain the hardware lead for testing
+the shell. The pad functions and signal voltage on the YM03 are still
+unverified.
+
+With USB-C down and the microSD slot to the right in the wider
+photograph, the four candidates are the upper, middle and lower pads
+on the right edge of BT8 and the single round pad beside the left
+corner of the chip. The photos give positions for continuity and
+voltage measurements of ground and the serial pair.
+[Spare board photo](photos/PXL_20261129_132034528.NIGHT.jpg)
+
+The reference shell uses the read slot in the `xspi_nor` operation
+table and prints its buffer even when the driver reports an error.
+The serial collector now varies both the request size and the
+internal 256-byte read boundaries between passes. It also sets 8N1
+explicitly. A pseudo-terminal test restored the original port
+settings and refused a simulated driver failure that reused stale
+buffer contents. No serial adapter was attached for a live test.
+
+### 2026-11-29 — BT firmware investigation (D-6)
+
+The owner authorized non-destructive work on the YM03's Bluetooth module.
+The connected ATJ2157 player ran Orpheus build
+`1df011e52860f1ba5b72cf444f35d809` over USB `1209:0001`.
+
+**Live evidence.** The bundled `bt probe` briefly powered the module and ran
+its regular startup exchange. `bt status` recovered the ready event
+`23`, ACKs for `06`, `30` and `2A`, an eight-byte identity event
+`06` reporting `ATS2851`, and a paired-list event `2A`. Six frames in
+60 received bytes passed the checksum with zero bad lengths or command
+timeouts. The module was off before and after the probe. A separate
+`bt listen` power cycle sampled the UART GPIOs without transmitting bytes.
+GPIO39 (module TX) had 13 falling edges and GPIO38 (module RX) had one, in
+8,975,610 samples. The UART counters and off state were unchanged after
+that run.
+
+The controller also answered the standard BR/EDR HCI remote-version and
+feature requests over a short-lived L2CAP SDP connection from the already
+paired workstation. It returned company `0x03e0` (Actions Technology),
+LMP version `0x09` (Bluetooth 5.0), LMP subversion `0x0201`, and page-0
+features `bf fe 0d fa db bd 79 87`. This identifies the installed
+controller firmware for comparison with another unit or image. The
+mapping from the radio subversion to Actions firmware builds remains
+unknown. The module returned to off. [Bluetooth SIG Assigned Numbers](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Assigned_Numbers/out/en/index-en.html)
+
+The decoded reference identified the read-only UART version selectors
+inside command `06`. The connected module acknowledged `06 01` and
+returned event `06` with payload `01 00` for the UART protocol
+version. In a separate power cycle it answered `06 03` with
+`00 01 01 01 00`. The reference handler sends the 32-bit firmware code
+in big-endian order followed by a zero byte, so the YM03's code is
+`0x00010101`. The module returned to off after each query.
+
+**Image search.** The read-only file query found no `/BTUPG.HEX` on the
+attached card. Its control opened `/CREDITS.txt` (14,695 bytes). The 96
+extracted files from the original ATJ2157 NOR and the saved dumps contain
+the updater's filename references. The two sets of references in the
+descrambled NOR are inside byte-identical copies of `BT.AP` (base
+`0x71a800`) and `FWUPDATE.AP` (base `0x750000`). `BTENGINE.AP` at
+`0x72d000` contains the model string used by the host. The stock player
+SRAM at `0x10e00c` holds the checksum-valid reply
+`aa 00 09 06 41 54 53 32 38 35 31 00 39`. The archived module settings
+reply is at `0x10e01f` and contains `06 07` (baud index and power setting).
+These are host-side files and captured UART replies. The stock updater
+streams the separate card file to the module and handles its status
+replies. Its command and event tables expose no module flash or ROM
+readback. The player's USB developer interface reaches the ATJ2157.
+Direct access to the module's storage remains unverified.
+
+**Sources.** Actions publishes a 234 MHz 32-bit RISC CPU, 203 KB RAM,
+16 Mbit SPI NOR, dual UART, USB full-speed and a QFN32 package for
+ATS2851. The summary leaves the ISA, boot map, programming interface and
+recovery procedure unspecified. A publicly indexed one-page comparison
+sheet also leaves those details unspecified. Yoton's manual directs
+customers to support for firmware. The public searches for the YM03
+module image, `ZS285AH_TARNS` and `BTUPG.HEX` found no Yoton download
+or chip-specific SDK. Linux supports a separate ATS2851 USB HCI product at
+`10d7:b012` through its Bluetooth driver, which supplies no YM03
+module image. [Actions transmitter specifications](https://www.actionstech.com/index.php?id=3575&siteId=4)
+[Yoton YM03 manual, EN6](https://cdn.shopify.com/s/files/1/0761/7894/8403/files/YOTON_YM03_User_Manual.pdf?v=1684925605#page=8)
+[Linux Bluetooth USB driver](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux.git/+/c17fdf62aeecbbaf2c2fd5c494e2089c02b0e75b/drivers/bluetooth/btusb.c)
+
+**AGPTEK module image.** The manufacturer's A16 and A09 Bluetooth
+update archives from 2022-12-21 contain identical `btupg.hex` files.
+Their included guide names the A19, A02, A16 and A09. The A19 download
+returned HTTP 404, but the two accessible archives provide the
+companion image. The host identifies the binary as `AOTA` for
+`ats2851_dvb`, version `7.7.0_2211110908`, code `0x70700`. The file
+is 888,832 bytes with SHA-256
+`83518a9a62d272e880b3371ff5377e9b7ea1a8ae53ee644ad3d690380413bb6f`.
+It is preserved offline under `local/ats2851/agptek-20221221/`
+along with the guide and extracted files. YM03 build identity and
+board compatibility remain unverified.
+[AGPTEK A16 release](https://www.agptek.com/agptek_a16-firmware-upgrade-2/)
+[AGPTEK A09 release](https://www.agptek.com/agptek-a09x-firmware-upgrade/)
+
+The AOTA header and data CRC32 values and all five directory CRC32
+values validate. The manifest records four partitions, with file IDs
+1, 2, 4 and 5. Its size and CRC for each partition independently agree
+with the container directory.
+
+| AOTA file | Offset | Bytes | CRC32 | Manifest role |
+|---|---:|---:|---:|---|
+| `ota.xml` | `0x400` | 1,090 | `a7a68149` | Manifest |
+| `zephyr.bin` | `0xa00` | 809,088 | `5c67be70` | System |
+| `sdfs.bin` | `0xc6400` | 72,064 | `8cf103c3` | Data |
+| `mbrec.bin` | `0xd7e00` | 4,096 | `2d16a106` | Boot |
+| `param.bin` | `0xd8e00` | 512 | `50576778` | System parameters |
+
+The four partitions decode with the Actions DVB transform. The public SDK
+build script calls `fw2x` with a 32-byte unit. Its bundled legacy host
+library reproduced all four stored payloads byte for byte when the
+decoded data was encoded again. The Rust inspector independently
+reproduced the four decoded files and checks their CRCs before writing.
+It recovers the starting state from a known all-zero block at boot
+partition offset `0xc80`. The transform resets for each 32-byte block
+and feeds the decoded byte into the state for the following byte.
+The decoded files are saved in `local/ats2851/agptek-20221221/decoded/`.
+The published SDK omits the `ats2851_dvb` board configuration.
+[Inspector and reproduction commands](../tools/ats2851-toolchain/README.md#inspect-and-decode-the-reference-firmware)
+[Actions SDK build script](https://github.com/lvgl/lv_port_actions_technology/blob/master/action_technology_sdk/zephyr/tools/build_firmware.py#L567)
+[Actions SDK host bundle](https://github.com/lvgl/lv_port_actions_technology/blob/master/action_technology_sdk/zephyr/tools/prebuilt/lark/common/bin/encrypt.bin)
+
+| Decoded file | Findings | SHA-256 |
+|---|---|---|
+| `mbrec.bin` | `ACTHHTCA` boot header, `285X` guard, load `0xbfc38000`, entry `0xbfc38444` | `66601ccd3220f62679a3a785b4a0ad2ef213ac6467f39a71ebdd298159e29fc5` |
+| `zephyr.bin` | `ACTHHTCA` system header, base `0xbf000000`, entry `0xbf000030` | `905ba02520baa8ae219d992d894e24accbe06856b4ffbf5588ee3bbf958b76af` |
+| `param.bin` | `ACPT` partition table and `FVER` version record. Both internal CRC32 values validate | `2104ab3be01a0ce2a156b0f151575c488b59b1835c27efb49e847ba9d02b0b56` |
+| `sdfs.bin` | 46 entries including MP3 voice prompts and effect presets. All file, directory and data sums validate | `cc119d6a547d1e8b8382d355a72140b15c6b88bf7fa8f65c482c93e8fb50a472` |
+
+Reference NOR offsets are separate from the AOTA file offsets above.
+The final NVRAM range ends at `0x200000`, consistent with the chip's
+16 Mbit NOR specification. The package contains one copy of each
+firmware partition and omits the three NVRAM sections.
+
+| Role | Primary NOR offset | Mirror NOR offset | Capacity per copy |
+|---|---:|---:|---:|
+| Boot | `0x000000` | `0x002000` | `0x1000` |
+| System parameters | `0x001000` | `0x003000` | `0x1000` |
+| System | `0x004000` | `0x0fe000` | `0xe8000` |
+| SDFS | `0x0ec000` | `0x1e6000` | `0x12000` |
+| Factory NVRAM | `0x1f8000`, `0x1f9000` | | `0x1000`, `0x2000` |
+| User NVRAM | `0x1fb000` | | `0x5000` |
+
+The executable includes a Zephyr version log, private Actions Bluetooth
+stack source paths under the `zs285ah` project, a transmitter mode,
+UART master and slave applications, and model string `ATS2851`.
+Its Bluetooth name string is `ZS2851AH`. The connected YM03 advertises
+`ZS285AH_TARNS`. The reference handler at `0xbf0116a2` loads the
+firmware code from the second word of its mapped version record. The
+decoded `FVER` record at parameter offset `0x180` stores `0x00070700`
+in that word, matching the manifest. The live YM03's `0x00010101`
+identifies a different build. The YM03's flash layout and exact bytes
+remain unverified.
+
+**Yealink comparison.** The FCC chip declaration refers to BHB710,
+identified in the manufacturer's quick start guide as the station.
+The earlier `BH71-14.411.0.10.rom` is the BHM711 earpiece update.
+The station package `BH71-workstation-166.411.0.20.rom` is now saved
+under `local/ats2851/`. It is 14,716,816 bytes with SHA-256
+`e23b29d91700a8fe75d6b48e5d4598b67cc3a4cf05795f4f8d389e1eb0c3ae3b`.
+The 128-byte Yealink header reports four blocks and crypto type
+`0x81`, which the published Yealink update parser labels DES and
+leaves unsupported. The station package yielded no readable
+ATS2851 executable or ISA evidence.
+[Yealink's FCC chip declaration](https://fccid.io/m/9b7c9d76f20f9a36d89cbe347097cbfc6fa7cc4ff1bd952bbbaac947ec033554.pdf)
+[Yealink product documentation](https://www.yealink.com/website-service/download/yealink-bh71-datasheet.pdf)
+[Yealink station archive](https://support.yealink.com/support-service/front/document/zipDownload?documentCode=3c5a36fe9a15403b)
+[Published Yealink format tooling](https://github.com/synacktiv/yealink_tools)
+
+**ISA and Rust.** Both executable partitions start with little-endian
+MIPS32 code. Release 2 instructions `ext` and `seh` occur together in
+the system routine at `0xbf0017a0`. System startup at `0xbf0000a0`
+uses `jalr` with target `0xbf0733b9`. GNU disassembly at `0xbf0733b8`
+shows a MIPS16e `save 24,ra` followed by three calls with delay slots.
+Actions lists MIPS M4K for the related ATS2853. The reference executable
+establishes the ATS2851 instruction modes independently of that sibling.
+[MIPS16e architecture reference](https://jnastarot.io/arch_index/pdf/MD00076-2B-MIPS1632-AFP-02.63.pdf)
+[Actions speaker specifications](https://www.actionstech.com/index.php?id=3581&siteId=4)
+
+Rust nightly 2026-11-05, `rust-src` and LLD 21.1.8 produce a little-endian
+MIPS32r2 ELF32 object with the o32 soft-float ABI. Two clean builds
+produced the same relocatable object with no undefined symbols, SHA-256
+`535b97ff74415151976950f6853a460fad1f995b0870d3f1f76f7bade50df545`.
+The MIPS16e path uses Rust's `+mips16` assembly output and GNU
+`as` 2.40. Direct LLVM MIPS16 object emission produced incorrect
+encodings and omitted the compressed function's symbol marking. Both
+working builds passed all three o32 call vectors on QEMU 10.1.5 with
+the 24Kc CPU model. YM03 startup, hardware drivers, ROM services and
+integration with the vendor Bluetooth stack remain unverified.
+[Build and emulation commands](../tools/ats2851-toolchain/README.md#build-a-rust-object-and-run-it-in-qemu)
+
+**Board photos.** The owner identifies the pictured YM03 as a
+separate, identical player. Its exposed daughterboard is marked
+`BT8`. The diagonally mounted chip is visibly marked `ATS2851`, with
+the package index dot at the corner toward the headphone-jack end. With USB-C
+down and microSD to the right, three round gold pads run down the
+microSD-facing edge and a fourth sits to the left of the chip, by a
+separate unpopulated 2 × 2 footprint. There are no visible signal
+labels beside the round pads. The photographs establish the spare's
+part marking and pad locations. Electrical assignments remain open
+because a logic analyzer is unavailable this round.
+[Wider board photo](photos/PXL_20261129_132034528.NIGHT.jpg)
+[Second board angle](photos/PXL_20261129_132105902.NIGHT.jpg)
+
+The same-chip UGREEN CM591 FCC exhibit shows a different breakout
+with numbered GPIO labels. Its pad order cannot establish the BT8
+assignments. A passive capture of the BT8 pads during `bt probe`
+can match them against the known signals. At 115200 8N1 the ready
+frame `AA 00 01 23 DC` identifies module TX and the request
+`AA 00 02 06 02 F6` identifies module RX. Any additional interface
+needs its own identification before use.
+[UGREEN FCC internal photographs](https://fccid.io/2AQI5-CM591/Internal-Photos/Internal-Photos-5921174.iframe)
+
+Neither processor was reflashed. All 42 `orpheus-bt` host tests passed.
+The Orpheus milestone gate was not run for this isolated build check.
+
 ### 2026-12-23 — BT-2: music silent on real sinks: 0x05 subs swapped (contributor, own player)
 
 Report: AirPods Pro 2 and a Bluetooth speaker connect, but music is silent,
@@ -585,6 +5555,50 @@ smoke`, `xtask wasm`, cargo-fuzz.
 
 **Open:** user checks 14 and 17 as written (headset keys, volume, wired
 output while streaming); speech and key clicks after a pause, by ear.
+
+### 2026-12-22: `xtask` on macOS; first install on a second, stock player (no package)
+
+`dev msc-bench` used `libc::O_DIRECT`, which only Linux has, so `cargo xtask`
+did not compile on macOS. The flag is now Linux-only and `msc-bench` refuses
+to run elsewhere, before it talks to the player; Linux behaviour (and card
+throughput) unchanged. No regression test: a compile error on another host.
+Run: `test -p xtask -p orpheus-host` (macOS), clippy for `xtask` (macOS and
+Linux), `cargo xtask build` (Linux container before this change; macOS with an
+equivalent patch). The full gate was not run. Afterwards, on a
+second YM03 with the stock firmware (not the reference player; its owner's
+OK): the companion repository's `actions_probe.py --usb adfu-reboot` (pyusb,
+`sudo`) put it into ADFU from macOS, and two whole-chip `dev nordump` reads
+(9 s each) were identical, JEDEC `17405e`. No NOR write. **Open:** `dev adfu`
+itself still needs Linux (`/dev/sg`) for the stock firmware;
+`flows::classify` wants a raw byte 2 of `0xA5` for a stock chip, this one has
+`0x6f` (the vendor data is scrambled), so the browser installer would
+probably not accept this backup as stock.
+Descrambled read of the same player (`yoton.py nordump --descramble`, ROM DMA
+path, twice, identical): boot record sum right with `0xA5` at byte 2, LFI
+`1.101.56` at `0xF400`, directory sum and all 97 file sums right (32-bit word
+sums; file offsets are 512-byte sectors from `0xF400`), files end at `0x760E00`.
+`backup-verify` (and so every ADFU NOR write command) now also accepts another
+player's own backup: its full SHA-256 recorded in `dumps/nor_backup_8m.sha256`;
+without that file only the reference player's passes, as before
+(`regress_backup_of_another_player_refused`; `test -p xtask` 174 ok, clippy ok).
+`restore vendor --verify` on that player, after it had run the stock firmware
+again: 6 sectors differ, all in the vendor data (`0x7E7000`, `0x7E9000`,
+`0x7EA000`, `0x7EC000`, `0x7EE000`, `0x7EF000`), none below `0x7E0000`.
+New `dev install-boot --i-have-a-backup`: stage 2 (with the descrambled vendor
+record copy `install-stage2` wants), then sector 0, on a player whose NOR
+below `0x7E0000` equals its backup (`regress_boot_stages_on_a_stock_player`;
+`test -p xtask` 176 ok, clippy ok). `install-stage2` cannot do a first install
+(no record copy there). On that player, from macOS (its owner's OK): `install-boot` ok; `dev ram lcd
+--test lcd` PASS (panel id `0xf0897c00`, 64/64 pixels, back in ADFU by itself
+through the new stages); `restore vendor --i-have-a-backup` wrote both sectors
+back (sector 0 through `norprog0`), then `0x000000-0x7DFFFF` equal to the
+backup. On a stock boot record a RAM test's result is lost: "return to ADFU"
+needs stage 2. Then `install-boot` and `install-full` (`162afc97`, built in a
+Linux container, 1,613,824 B): slot A read back equal, `0x18B000-0x7DEFFF`
+erased, vendor data unchanged; Orpheus answered about 8 s after the reset and
+logged `healthy start`; still up at 40 s, battery 4144 mV, stack free 5,152 B.
+**Open:** keys, sound, card, radio, Bluetooth and SD/USB throughput not checked
+on that player; a whole-firmware restore untried; full gate not run.
 
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 

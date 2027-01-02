@@ -5,8 +5,7 @@ use orpheus_audio::SeekSource;
 use crate::io::{self, goto, peek, peek_logical, skip_logical, unsync_in_place};
 use crate::text::{self, Encoding};
 use crate::{
-    BUF, Located, Lyrics, LyricsKind, MetaError, Mime, Opts, Picture, Progress, SCRATCH, Tags, apply_key,
-    tryp,
+    BUF, Located, Lyrics, LyricsKind, Mime, Opts, Picture, Progress, SCRATCH, Tags, apply_key, tryp,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +45,8 @@ enum Kind {
     AlbumArtist,
     Genre,
     Year,
+    /// Of the first release: only without a year of this one.
+    FirstYear,
     Track,
     Disc,
     Txxx,
@@ -62,7 +63,8 @@ fn kind(id: &[u8]) -> Option<Kind> {
         b"TALB" | b"TAL" => Kind::Album,
         b"TPE2" | b"TP2" => Kind::AlbumArtist,
         b"TCON" | b"TCO" => Kind::Genre,
-        b"TYER" | b"TYE" | b"TDRC" | b"TDOR" => Kind::Year,
+        b"TYER" | b"TYE" | b"TDRC" => Kind::Year,
+        b"TDOR" => Kind::FirstYear,
         b"TRCK" | b"TRK" => Kind::Track,
         b"TPOS" | b"TPA" => Kind::Disc,
         b"TXXX" | b"TXX" => Kind::Txxx,
@@ -111,15 +113,14 @@ impl Id3 {
         }
     }
 
-    /// Parse the tag at the read position; `fill` only sets empty fields.
+    /// Parse the tag at the read position.
     pub(crate) fn step(
         &mut self,
         src: &mut dyn SeekSource,
         tags: &mut Tags,
         opts: &Opts,
         scratch: &mut [u8; BUF],
-        fill: bool,
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             match self.phase {
                 P::Header => {
@@ -130,7 +131,7 @@ impl Id3 {
                     let Some(size) = size.filter(|_| ok) else {
                         // Not a tag after all: step over the magic.
                         src.consume(3);
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     };
                     self.ver = h[3];
                     let flags = h[5];
@@ -173,10 +174,10 @@ impl Id3 {
                                 self.phase = P::Finish;
                                 continue;
                             }
-                            return Ok(Progress::Need(((n - k).min(4096) as usize).max(src.available() + 1)));
+                            return Progress::Need(((n - k).min(4096) as usize).max(src.available() + 1));
                         }
                     } else if io::skip(src, n).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     self.phase = P::Frame;
                 }
@@ -210,7 +211,7 @@ impl Id3 {
                         let want = (size as usize).min(SCRATCH);
                         tryp!(peek_logical(src, self.unsync_tag, self.prev_ff, &mut scratch[..hl + want]));
                         let body = src.position() + raw_h as u64;
-                        self.frame(k, flags, &mut scratch[hl..hl + want], size, body, tags, opts, fill);
+                        self.frame(k, flags, &mut scratch[hl..hl + want], size, body, tags, opts);
                     }
                     self.left -= hl as u64 + size;
                     self.phase = P::Skip(hl as u64 + size);
@@ -221,7 +222,7 @@ impl Id3 {
                         let a = src.available();
                         src.consume(a);
                     }
-                    return Ok(Progress::Done);
+                    return Progress::Done;
                 }
             }
         }
@@ -237,7 +238,6 @@ impl Id3 {
         body: u64,
         tags: &mut Tags,
         opts: &Opts,
-        fill: bool,
     ) {
         // Frame format flags.
         let (compressed, encrypted, grouped, unsync, dli) = match self.ver {
@@ -262,7 +262,9 @@ impl Id3 {
         // v2.4 data length indicator: the content's length once
         // unsynchronisation is removed.
         let logical = if dli {
-            synchsafe(&content[usize::from(grouped)..usize::from(grouped) + 4]).unwrap_or(size)
+            synchsafe(&content[usize::from(grouped)..usize::from(grouped) + 4])
+                .unwrap_or(size)
+                .min(size - pre as u64)
         } else {
             size - pre as u64
         };
@@ -277,30 +279,26 @@ impl Id3 {
         let cp = opts.code_page;
         let Some((&e, rest)) = c.split_first() else { return };
         let Some(enc) = Encoding::from_id3(e) else { return };
-        let set = |t: &mut crate::Text, v: crate::Text| {
-            if !fill || t.is_empty() {
-                *t = v;
-            }
-        };
         match k {
-            Kind::Title => set(&mut tags.title, enc.decode(rest, cp)),
-            Kind::Artist => set(&mut tags.artist, enc.decode(rest, cp)),
-            Kind::Album => set(&mut tags.album, enc.decode(rest, cp)),
-            Kind::AlbumArtist => set(&mut tags.album_artist, enc.decode(rest, cp)),
-            Kind::Genre => set(&mut tags.genre, text::genre(&enc.decode(rest, cp))),
-            Kind::Year => apply_key(tags, b"YEAR", enc.decode(rest, cp).as_str(), fill),
-            Kind::Track => apply_key(tags, b"TRACK", enc.decode(rest, cp).as_str(), fill),
-            Kind::Disc => apply_key(tags, b"DISC", enc.decode(rest, cp).as_str(), fill),
+            Kind::Title => tags.title = enc.decode(rest, cp),
+            Kind::Artist => tags.artist = enc.decode(rest, cp),
+            Kind::Album => tags.album = enc.decode(rest, cp),
+            Kind::AlbumArtist => tags.album_artist = enc.decode(rest, cp),
+            Kind::Genre => tags.genre = text::genre(&enc.decode(rest, cp)),
+            Kind::Year => apply_key(tags, b"YEAR", enc.decode(rest, cp).as_str(), false),
+            Kind::FirstYear => apply_key(tags, b"YEAR", enc.decode(rest, cp).as_str(), true),
+            Kind::Track => apply_key(tags, b"TRACK", enc.decode(rest, cp).as_str(), false),
+            Kind::Disc => apply_key(tags, b"DISC", enc.decode(rest, cp).as_str(), false),
             Kind::Txxx => {
                 let Some((dl, after)) = enc.terminated(rest) else { return };
                 let desc = enc.decode(&rest[..dl], cp);
-                apply_key(tags, desc.as_str().as_bytes(), enc.decode(&rest[after..], cp).as_str(), fill);
+                apply_key(tags, desc.as_str().as_bytes(), enc.decode(&rest[after..], cp).as_str(), false);
             }
             Kind::Comm => {
                 let Some(r) = rest.get(3..) else { return };
                 let Some((dl, after)) = enc.terminated(r) else { return };
                 if enc.decode(&r[..dl], cp).as_str().eq_ignore_ascii_case("iTunSMPB") {
-                    apply_key(tags, b"ITUNSMPB", enc.decode(&r[after..], cp).as_str(), fill);
+                    apply_key(tags, b"ITUNSMPB", enc.decode(&r[after..], cp).as_str(), false);
                 }
             }
             Kind::Pic => {

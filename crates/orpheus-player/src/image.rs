@@ -16,29 +16,34 @@
 //! then per mark the track locator and frame; VER-13) |
 //!
 //! The firmware keeps the resume slots in RAM ([`StoreImage`]; the
-//! bookmarks live in the player) and writes only the changed span back in
-//! place, so a write cut short by a power loss damages at most the slot
-//! being written (the other slot still loads). A 588-byte file of an
+//! bookmarks live in the player) and writes what changed with
+//! `orpheus_fs::Volume::save_range`: a resume slot in place (one sector),
+//! the bookmarks, which lie across two sectors, in a new copy of the file. A
+//! write cut short by a power loss leaves the old values or the new ones. A
+//! 588-byte file of an
 //! older firmware loads with no automatic bookmarks.
 //!
 //! `queue.bin` (little-endian):
 //!
 //! | Offset | Bytes | Value |
 //! |---|---|---|
-//! | 0 | 4 | magic `YQU1` |
+//! | 0 | 4 | magic `YQU2` |
 //! | 4 | 4 | item count `n` |
 //! | 8 | 4 | queue identity ([`queue_id`]: CRC-32 of serial and locators) |
 //! | 12 | 4 | volume serial |
-//! | 16 | 8·n | locators: parent directory first cluster, entry index |
-//! | 16 + 8·n | 4 | CRC-32 of everything before |
+//! | 16 | 10·n | items: parent directory first cluster, entry index, name ([`Item::name`], 2 bytes; 0: not known) |
+//! | 16 + 10·n | 4 | CRC-32 of everything before |
+//!
+//! An older firmware's file (`YQU1`) has 8-byte items without the name;
+//! it is still read.
 //!
 //! [`ResumeRecord`]: crate::ResumeRecord
 
 use core::ops::Range;
 
-use orpheus_fs::Locator;
 use orpheus_proto::hash::{crc32, crc32_update};
 
+use crate::queue::Item;
 use crate::store::{
     AUTO_MARKS_LEN, AutoMarks, BOOKMARKS_LEN, Bookmark, Bookmarks, Key, PlayerStore, RECORD_LEN,
 };
@@ -76,12 +81,14 @@ fn bit(key: Key) -> u8 {
 pub struct StoreImage {
     resume: [u8; 2 * RECORD_LEN],
     dirty: u8,
+    /// Bookmarks that could not be written: the user was told.
+    told: bool,
 }
 
 impl StoreImage {
     #[must_use]
     pub const fn new() -> Self {
-        Self { resume: [0; 2 * RECORD_LEN], dirty: 0 }
+        Self { resume: [0; 2 * RECORD_LEN], dirty: 0, told: false }
     }
 
     /// Take the resume slots from `file` (the bytes of `player.bin`; a
@@ -129,8 +136,35 @@ impl StoreImage {
         r
     }
 
+    /// [`StoreImage::dirty_range`], or in two pieces, in the order to write
+    /// them: the automatic marks, then the resume slots. Each lies in a
+    /// sector of its own and is one write there; together they took a new
+    /// copy of the file. The marks first: a cut in between leaves the resume
+    /// point of the save before with them, never a resume point that has gone
+    /// on to the next song and the long file's place lost.
+    #[must_use]
+    pub fn dirty_parts(&self) -> [Option<Range<usize>>; 2] {
+        let resume = bit(Key::ResumeA) | bit(Key::ResumeB);
+        let marks = bit(Key::AutoMarks);
+        if self.dirty & marks != 0 && self.dirty & resume != 0 && self.dirty & bit(Key::Bookmarks) == 0 {
+            [Some(key_range(Key::AutoMarks)), Some(0..2 * RECORD_LEN)]
+        } else {
+            [self.dirty_range(), None]
+        }
+    }
+
     pub fn clear_dirty(&mut self) {
         self.dirty = 0;
+        self.told = false;
+    }
+
+    /// What changed could not be written (it stays dirty: the next save
+    /// tries again). True: the user is to hear that the bookmarks are not
+    /// saved, once until they are, or others are made.
+    pub fn not_written(&mut self) -> bool {
+        let tell = self.dirty & bit(Key::Bookmarks) != 0 && !self.told;
+        self.told |= tell;
+        tell
     }
 
     /// Invalidate both resume slots ("stop and clear the resume point").
@@ -152,6 +186,9 @@ impl PlayerStore for StoreImage {
             let r = key_range(key);
             let n = data.len().min(r.len());
             self.resume[r.start..r.start + n].copy_from_slice(&data[..n]);
+        }
+        if key == Key::Bookmarks {
+            self.told = false;
         }
         self.dirty |= bit(key);
     }
@@ -193,14 +230,18 @@ impl PlayerStore for Loading<'_> {
 
 // ------------------------------------------------------------ queue file
 
-pub const QUEUE_MAGIC: [u8; 4] = *b"YQU1";
-/// Header bytes before the locators.
+pub const QUEUE_MAGIC: [u8; 4] = *b"YQU2";
+/// Without names (firmware before 2026-12-26).
+const QUEUE_MAGIC_1: [u8; 4] = *b"YQU1";
+/// Header bytes before the items.
 pub const QUEUE_HEAD: usize = 16;
+/// Bytes per item.
+const ITEM: usize = 10;
 
 /// Bytes of a queue file with `n` items.
 #[must_use]
 pub const fn queue_file_len(n: usize) -> usize {
-    QUEUE_HEAD + 8 * n + 4
+    QUEUE_HEAD + ITEM * n + 4
 }
 
 /// What a queue file says about its queue.
@@ -211,38 +252,40 @@ pub struct QueueHeader {
     pub serial: u32,
 }
 
-fn loc_bytes(l: Locator) -> [u8; 8] {
-    let mut b = [0u8; 8];
-    b[..4].copy_from_slice(&l.dir.to_le_bytes());
-    b[4..].copy_from_slice(&l.index.to_le_bytes());
+fn item_bytes(i: Item) -> [u8; ITEM] {
+    let mut b = [0u8; ITEM];
+    b[..4].copy_from_slice(&i.dir.to_le_bytes());
+    b[4..8].copy_from_slice(&i.index.to_le_bytes());
+    b[8..].copy_from_slice(&i.name.to_le_bytes());
     b
 }
 
 /// The queue's identity (what the resume record compares): CRC-32 of the
-/// volume serial and the locators, never 0.
+/// volume serial and the locators (not the names: it stays the same when a
+/// name becomes known), never 0.
 #[must_use]
-pub fn queue_id(serial: u32, locs: &[Locator]) -> u32 {
+pub fn queue_id(serial: u32, items: &[Item]) -> u32 {
     let mut c = crc32_update(0xFFFF_FFFF, &serial.to_le_bytes());
-    for &l in locs {
-        c = crc32_update(c, &loc_bytes(l));
+    for &i in items {
+        c = crc32_update(c, &item_bytes(i)[..8]);
     }
     (c ^ 0xFFFF_FFFF).max(1)
 }
 
-/// Write the queue file for `locs` into `out`; returns its length, or
+/// Write the queue file for `items` into `out`; returns its length, or
 /// `None` if `out` is too small.
 #[must_use]
-pub fn encode_queue(serial: u32, locs: &[Locator], out: &mut [u8]) -> Option<usize> {
-    let len = queue_file_len(locs.len());
+pub fn encode_queue(serial: u32, items: &[Item], out: &mut [u8]) -> Option<usize> {
+    let len = queue_file_len(items.len());
     let out = out.get_mut(..len)?;
-    let n = u32::try_from(locs.len()).ok()?;
+    let n = u32::try_from(items.len()).ok()?;
     out[..4].copy_from_slice(&QUEUE_MAGIC);
     out[4..8].copy_from_slice(&n.to_le_bytes());
-    out[8..12].copy_from_slice(&queue_id(serial, locs).to_le_bytes());
+    out[8..12].copy_from_slice(&queue_id(serial, items).to_le_bytes());
     out[12..16].copy_from_slice(&serial.to_le_bytes());
-    for (i, &l) in locs.iter().enumerate() {
-        let o = QUEUE_HEAD + 8 * i;
-        out[o..o + 8].copy_from_slice(&loc_bytes(l));
+    for (i, &l) in items.iter().enumerate() {
+        let o = QUEUE_HEAD + ITEM * i;
+        out[o..o + ITEM].copy_from_slice(&item_bytes(l));
     }
     let crc = crc32(&out[..len - 4]);
     out[len - 4..].copy_from_slice(&crc.to_le_bytes());
@@ -252,22 +295,27 @@ pub fn encode_queue(serial: u32, locs: &[Locator], out: &mut [u8]) -> Option<usi
 /// Read a queue file back into `out`. `None` if it is damaged, or holds
 /// more items than `out` (the firmware's queue length).
 #[must_use]
-pub fn decode_queue(b: &[u8], out: &mut [Locator]) -> Option<QueueHeader> {
+pub fn decode_queue(b: &[u8], out: &mut [Item]) -> Option<QueueHeader> {
     let w = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
-    if b.get(..4)? != QUEUE_MAGIC {
+    let magic = b.get(..4)?;
+    let named = magic == QUEUE_MAGIC;
+    if !named && magic != QUEUE_MAGIC_1 {
         return None;
     }
+    let each = if named { ITEM } else { 8 };
     let n = usize::try_from(w(4)?).ok()?;
     if n > out.len() {
         return None;
     }
-    let len = queue_file_len(n);
+    let len = QUEUE_HEAD + each * n + 4;
     if b.len() < len || crc32(&b[..len - 4]) != w(len - 4)? {
         return None;
     }
     for (i, slot) in out[..n].iter_mut().enumerate() {
-        let o = QUEUE_HEAD + 8 * i;
-        *slot = Locator { dir: w(o)?, index: w(o + 4)? };
+        let o = QUEUE_HEAD + each * i;
+        let name =
+            if named { u16::from_le_bytes(b.get(o + 8..o + 10)?.try_into().ok()?) } else { Item::UNNAMED };
+        *slot = Item { dir: w(o)?, index: w(o + 4)?, name };
     }
     let h = QueueHeader { len: w(4)?, id: w(8)?, serial: w(12)? };
     // The stored identity must be the one these locators give.
@@ -372,12 +420,14 @@ mod tests {
 
     #[test]
     fn queue_file_round_trip_and_damage() {
-        let locs: [Locator; 5] =
-            core::array::from_fn(|i| Locator { dir: 100 + i as u32, index: 3 * i as u32 });
+        let locs: [Item; 5] = core::array::from_fn(|i| {
+            let i = i as u32;
+            Item { dir: 100 + i, index: 3 * i, name: 7 * i as u16 }
+        });
         let mut buf = [0u8; 128];
         let n = encode_queue(0xCAFE, &locs, &mut buf).unwrap();
         assert_eq!(n, queue_file_len(5));
-        let mut out = [Locator { dir: 0, index: 0 }; 8];
+        let mut out = [Item::EMPTY; 8];
         let h = decode_queue(&buf[..n], &mut out).unwrap();
         assert_eq!(h, QueueHeader { len: 5, id: queue_id(0xCAFE, &locs), serial: 0xCAFE });
         assert_eq!(&out[..5], &locs);
@@ -392,6 +442,15 @@ mod tests {
         assert_eq!(decode_queue(&buf[..n - 1], &mut out), None);
         assert_eq!(decode_queue(&buf[..n], &mut out[..4]), None);
         assert_eq!(encode_queue(1, &locs, &mut buf[..n - 1]), None);
+        // An older firmware's file: the same queue, the names not known.
+        let mut old = b"YQU1".to_vec();
+        old.extend_from_slice(&buf[4..QUEUE_HEAD]);
+        for l in &locs {
+            old.extend_from_slice(&item_bytes(*l)[..8]);
+        }
+        old.extend_from_slice(&crc32(&old).to_le_bytes());
+        assert_eq!(decode_queue(&old, &mut out), Some(h));
+        assert_eq!(out[..5], locs.map(|l| Item { name: Item::UNNAMED, ..l }));
         // An empty queue is valid.
         let n0 = encode_queue(7, &[], &mut buf).unwrap();
         assert_eq!(decode_queue(&buf[..n0], &mut out).map(|h| h.len), Some(0));

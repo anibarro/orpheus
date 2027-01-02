@@ -7,15 +7,40 @@ license.workspace = true
 publish = false
 
 [features]
+# BOOK-GAP: card writes that leave the card busy (`sd::Sd::set_late`). Off:
+# the driver is the one it was.
+late-write = []
+# Developer: `Sd::open_write`, one multi-block write fed in pieces (trials).
+open-write = []
 # WP-T-8: the PC sampler's vector and the pager fault log. Only the
 # firmware enables it: small images (the ymon payloads) have no room for
 # the profiler's code and state.
 prof = []
+# PG-4: the pager behind MemManage (`pager::init`). An image that pages
+# nothing records every MemManage as a crash and does not carry the
+# pager's code and tables: the ymon payloads run in 6 KiB.
+paging = []
 # PG-2: cold code in the rodata window and the trampoline that runs an
 # instruction whose constant shares its physical line (`pager`,
 # `orpheus_pager::bounce`). Only the firmware enables it: without it such a
 # fault is fatal, as before PG-2, and the payloads keep their room.
-cold-code = []
+cold-code = ["paging"]
+# PG-4: calls into code banks and their gates (`pager`, 02 §3.7). As
+# `cold-code`: the firmware only; without it a fetch at a bank's link
+# address is fatal, and the payloads keep their room.
+code-banks = ["paging"]
+# PG-4: the page store is in RAM (`pager::init` takes its address) and the
+# last jump into a bank is kept: the bring-up image `bankjump` only, which
+# runs the real handler without anything on the NOR.
+bank-probe = ["code-banks"]
+# UAC-0 (M16): isochronous endpoints (`usb::iso`). Measured on the
+# player by the bring-up image (01 §9 U-USB-12). Only that image and the
+# firmware's `usb-audio` feature (off) enable it; without it `usb`
+# compiles as before.
+usb-iso = []
+# UAC-B (02 §3.8): the packet handler as an overlay in lent RAM
+# (`overlay`), on the pager's last MPU region. The firmware's `usb-audio` only.
+overlay = ["paging", "usb-iso"]
 # Writing NOR sector 0 (`nor::sector0`): only `payloads/norwrite0`.
 sector0 = []
 

@@ -1,0 +1,13 @@
+tag = "v0.1.1"
+version = "0.1.1+8bbbd9e2"
+
+[files]
+"orpheus-0.1.1.ofw" = { size = 1933696, sha256 = "b3e26d403639d0e2581f71ddd31e1d4eb2093592f3102b29b107afd0b77114e2" }
+"monitor.bin" = { size = 2048, sha256 = "387206c82d9bbaaa8bf8c45721b67e9b3ceac9bfcf6fe8829d7ed45f0235365d" }
+"norread.bin" = { size = 2188, sha256 = "55ae47e865c914db4207f2cc7f00e87aa77da1a0aba5d5cbc520655d14b8338d" }
+"norwrite.bin" = { size = 5412, sha256 = "f264de33ef6ce9fc287ff445b150ae0d507e73cdd066cc4276502f589f78418e" }
+"norwrite0.bin" = { size = 4048, sha256 = "5c9997f71b0669cc06bef60c9987989ca3764f0aa3603e1df924086e54531bcd" }
+"stage1.bin" = { size = 512, sha256 = "b928a1d10fa1096e21ccff60b87fbf9a47ba058b67d0cc13248dd4acd48fbab3" }
+"stage2.bin" = { size = 1024, sha256 = "ab5674a9ade1e46c5788abeb5c3d73d51655621f624413bfb46c981be4e31daa" }
+"orpheus-recovery-linux-x86_64" = { size = 451688, sha256 = "10f2124e22fc308d724f50cbdf8bcc44ea10eef9b36f2e986a0cd37109fcf469" }
+"orpheus-recovery-linux-aarch64" = { size = 405304, sha256 = "e184cd5ed91e22477f173d4ad6df62be494816bebdc6d721615b53d9308c9175" }

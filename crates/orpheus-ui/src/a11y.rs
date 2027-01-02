@@ -42,6 +42,8 @@ use crate::text::StrBuf;
 use crate::widgets::bars::Status;
 use crate::widgets::list::{Accessory, Item, ListSource, ListView, Row};
 
+pub mod mic;
+
 /// What a focusable element is (spoken after its label and value).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Role {
@@ -371,7 +373,28 @@ pub enum Utterance {
     /// The text is in the caller's buffer.
     Text,
     Earcon(Earcon),
+    /// Read aloud (BOOK-3): a long text begins, handed over in pieces as
+    /// the voice takes them ([`UtteranceQueue::read`]); its first byte's
+    /// place in the book.
+    Read(u32),
 }
+
+/// What the queue holds of the text being read ([`UtteranceQueue::read`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Piece {
+    /// This many bytes are in the caller's buffer; still queued until
+    /// [`UtteranceQueue::read_taken`].
+    Bytes(usize),
+    /// Nothing yet: more is to come.
+    Later,
+    /// That was all of it (taken from the queue).
+    End,
+}
+
+/// Tags of what is read aloud (the texts' is 0, the earcons' their number).
+const READ: u8 = 0xFD;
+const READ_TEXT: u8 = 0xFE;
+const READ_END: u8 = 0xFF;
 
 /// A fixed byte ring of utterances (text up to 255 bytes, earcons): the
 /// queue a [`SpeechService`] keeps between the reader and the synthesiser.
@@ -459,6 +482,10 @@ impl<const N: usize> UtteranceQueue<N> {
             return None;
         }
         let tag = self.take();
+        if tag == READ {
+            let at = u32::from_le_bytes([self.take(), self.take(), self.take(), self.take()]);
+            return Some(Utterance::Read(at));
+        }
         if tag != 0 {
             return Some(Earcon::from_u8(tag).map_or(Utterance::Earcon(Earcon::Toast), Utterance::Earcon));
         }
@@ -470,6 +497,89 @@ impl<const N: usize> UtteranceQueue<N> {
         out.clear();
         out.push_str(core::str::from_utf8(&bytes[..n]).unwrap_or(""));
         Some(Utterance::Text)
+    }
+
+    /// Bytes free.
+    #[must_use]
+    pub const fn free(&self) -> usize {
+        N - self.len
+    }
+
+    fn peek(&self, i: usize) -> u8 {
+        self.buf[(self.head + i) % N]
+    }
+
+    /// A text to be read aloud begins; `at` is its first byte's place.
+    pub fn push_read(&mut self, at: u32) -> bool {
+        if self.free() < 5 {
+            return false;
+        }
+        self.put(READ);
+        for b in at.to_le_bytes() {
+            self.put(b);
+        }
+        true
+    }
+
+    /// More of it: all (at most 255 bytes) or nothing.
+    pub fn push_read_text(&mut self, t: &[u8]) -> bool {
+        let Ok(n) = u8::try_from(t.len()) else { return false };
+        if n == 0 || self.free() < t.len() + 2 {
+            return false;
+        }
+        self.put(READ_TEXT);
+        self.put(n);
+        for &b in t {
+            self.put(b);
+        }
+        true
+    }
+
+    /// That was all of it.
+    pub fn push_read_end(&mut self) -> bool {
+        if self.free() == 0 {
+            return false;
+        }
+        self.put(READ_END);
+        true
+    }
+
+    /// The oldest bytes of the text being read, copied into `out`.
+    pub fn read(&mut self, out: &mut [u8]) -> Piece {
+        if self.len == 0 {
+            return Piece::Later;
+        }
+        if self.peek(0) != READ_TEXT {
+            // Its end (or, never queued so, another utterance: the end too).
+            if self.peek(0) == READ_END {
+                self.take();
+            }
+            return Piece::End;
+        }
+        let n = usize::from(self.peek(1)).min(out.len());
+        for (i, b) in out.iter_mut().take(n).enumerate() {
+            *b = self.peek(2 + i);
+        }
+        Piece::Bytes(n)
+    }
+
+    /// The voice took `n` of the bytes [`read`](Self::read) gave.
+    pub fn read_taken(&mut self, n: usize) {
+        if self.len < 2 || self.peek(0) != READ_TEXT {
+            return;
+        }
+        let have = usize::from(self.peek(1));
+        let n = n.min(have);
+        self.head = (self.head + n) % N;
+        self.len -= n;
+        if n == have {
+            self.head = (self.head + 2) % N;
+            self.len -= 2;
+        } else {
+            let (h, rest) = (self.head, u8::try_from(have - n).unwrap_or(0));
+            self.buf[h] = READ_TEXT;
+            self.buf[(h + 1) % N] = rest;
+        }
     }
 }
 
@@ -1021,9 +1131,9 @@ impl Reader {
             self.flush(cfg, sp);
             return;
         }
-        if key.is_none() {
+        if matches!(key, None | Some((Key::VolUp | Key::VolDown, _))) {
             // Values that move by themselves (clocks, levels) are said on
-            // request only.
+            // request only; the volume was said (`observe`).
             return;
         }
         if p.state != s.state || p.value != s.value || p.dim != s.dim {
@@ -1057,18 +1167,21 @@ impl Reader {
     }
 
     /// "Where am I": the screen's title (and what it is over), its
-    /// summary, the focus with its position, at Detailed verbosity.
-    pub fn where_am_i(&mut self, d: &Desc, cfg: &Config, sp: &mut dyn SpeechService) {
+    /// summary, the focus with its position, at Detailed verbosity. `mic`:
+    /// a computer records the microphone (`System::mic_wanted`), which is
+    /// said on every screen.
+    pub fn where_am_i(&mut self, d: &Desc, mic: bool, cfg: &Config, sp: &mut dyn SpeechService) {
         sp.stop();
+        if mic {
+            sp.configure(cfg);
+            sp.say(mic::BEGAN);
+        }
         self.context_line(d, Verbosity::Detailed);
         if d.layer != Layer::Screen && !d.under.is_empty() {
             let mut b = StrBuf::<64>::new();
             b.push_str("over ");
             b.push_str(d.under.as_str());
             sentence(&mut self.line, b.as_str());
-        }
-        if d.focus.is_some() && d.layer == Layer::Screen {
-            sentence(&mut self.line, d.summary.as_str());
         }
         self.flush(cfg, sp);
         self.prev = Some(Snap::of(d));
@@ -1299,6 +1412,45 @@ mod tests {
         assert_eq!(say(&f, Verbosity::Detailed), "Shuffle, switch, on, 2 of 9, OK to change");
     }
 
+    /// Regression (2026-12-25, found on the sound card's screen): "where am
+    /// I" said a screen's summary before the focus and again after it.
+    #[test]
+    fn regress_where_am_i_said_the_summary_twice() {
+        let cfg = Config { on: true, ..Config::DEFAULT };
+        let mut d = Desc::new();
+        d.title("Sound card");
+        d.say("24 bit");
+        d.focus(Role::Text, "In use");
+        let mut sp = Log::default();
+        Reader::new().where_am_i(&d, false, &cfg, &mut sp);
+        assert_eq!(said(&sp), ["Sound card. 24 bit. In use"]);
+        sp.0.clear();
+        Reader::new().where_am_i(&d, true, &cfg, &mut sp);
+        assert_eq!(said(&sp), [mic::BEGAN, "Sound card. 24 bit. In use"]);
+    }
+
+    /// A volume key says the volume, not also the value on the screen that
+    /// moved with it.
+    #[test]
+    fn a_volume_key_says_one_volume() {
+        let cfg = Config { on: true, ..Config::DEFAULT };
+        let (mut r, mut sp) = (Reader::new(), Log::default());
+        let desc = |v: u8, value: &str| {
+            let mut d = Desc::new();
+            d.title("Sound card");
+            d.focus(Role::Text, "In use").value(value);
+            d.volume = Some((v, 30));
+            d
+        };
+        r.observe(&desc(30, "0 dB"), Cause::Other, &cfg, &mut sp);
+        sp.0.clear();
+        r.observe(&desc(29, "minus 2 dB"), Cause::Key(Key::VolDown, KeyPhase::Down), &cfg, &mut sp);
+        assert_eq!(said(&sp), ["Volume 29"]);
+        sp.0.clear();
+        r.observe(&desc(28, "minus 4 dB"), Cause::Key(Key::Down, KeyPhase::Down), &cfg, &mut sp);
+        assert_eq!(said(&sp), ["minus 4 dB"]);
+    }
+
     #[test]
     fn a_new_screen_then_moves_and_values() {
         let cfg = Config { on: true, ..Config::DEFAULT };
@@ -1422,6 +1574,51 @@ mod tests {
         assert_eq!(s("−05:00"), "minus 05:00");
         assert_eq!(s("Next ›"), "Next");
         assert_eq!(speakable_len("◀▶ ·"), 0);
+    }
+
+    /// A text read aloud passes the queue in pieces, whatever the voice
+    /// takes at a time, around the ring's end, and nothing is lost.
+    #[test]
+    fn read_pieces_through_the_queue() {
+        let mut q = UtteranceQueue::<41>::new();
+        let mut out = StrBuf::new();
+        let text: std::vec::Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+        assert!(q.push_read(0x0102_0304));
+        let (mut fed, mut got, mut ended) = (0, std::vec::Vec::new(), false);
+        assert_eq!(q.pop(&mut out), Some(Utterance::Read(0x0102_0304)));
+        let mut k = 0usize;
+        while !ended {
+            k += 1;
+            let n = (k * 7 % 19 + 1).min(text.len() - fed);
+            if n > 0 && q.push_read_text(&text[fed..fed + n]) {
+                fed += n;
+            } else if n == 0 {
+                assert!(q.push_read_end());
+                assert!(q.push_earcon(Earcon::Toast));
+            }
+            let mut buf = [0u8; 16];
+            loop {
+                match q.read(&mut buf[..k * 5 % 16 + 1]) {
+                    Piece::Bytes(n) => {
+                        let take = (k * 3 % 11).min(n);
+                        got.extend_from_slice(&buf[..take]);
+                        q.read_taken(take);
+                        if take < n || k % 3 == 0 {
+                            break;
+                        }
+                    }
+                    Piece::Later => break,
+                    Piece::End => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(got, text);
+        assert_eq!(q.pop(&mut out), Some(Utterance::Earcon(Earcon::Toast)));
+        assert!(q.is_empty() && q.free() == 41);
+        assert!(!q.push_read_text(&[0; 40]) && !q.push_read_text(&[]) && q.is_empty(), "all or nothing");
     }
 
     #[test]

@@ -16,7 +16,7 @@ mod kit;
 use orpheus_books::files::{self, CACHE_DIR, LibRecord, NORM_HEADER, PROGRESS_NEW};
 use orpheus_books::layout::{self, Line, Mark, Metrics, Params, Skip};
 use orpheus_books::norm::{BOLD, Item, item_at};
-use orpheus_books::shelf::{Books, LibPhase, Phase, Req, Scope, Shelf};
+use orpheus_books::shelf::{Books, LibPhase, Phase, Req, Scope, Shelf, StepMem};
 use orpheus_fs::host::{RamDisk, block_on};
 use orpheus_fs::{BlockDevice, CacheSlot, MountOptions, OpenMode, Sector, Volume};
 
@@ -572,7 +572,10 @@ fn epub_books(exfat: bool) {
         // the steps' buffers, the open's directory entry and the
         // library's record and reader in the desk; the rest is mostly the
         // file system's own futures (a path walk's open: 1,608 B here).
-        assert!(b <= 2_816, "step_with future {b} B");
+        // 2026-12-30: 2,184 -> 2,848 B, all of it `Volume::save_step` for
+        // the place in a book (whole or not at all; written over in place
+        // until then).
+        assert!(b <= 2_848, "step_with future {b} B");
     }
     shelf.request(Req::Library(Scope::BooksFolder));
     run_lent(&mut shelf, &mut vol, None, |s| s.lib.phase == LibPhase::Ready);
@@ -765,7 +768,7 @@ fn regress_abandoned_job_loses_no_clusters() {
 fn split_step(sh: &mut Shelf, desk: &mut orpheus_books::shelf::Desk, vol: &mut Vol<'_>) -> (bool, u64) {
     let kind = desk.next_kind(sh);
     let w0 = vol.device().writes;
-    let changed = block_on(desk.step_with(sh, vol, &Mono, None));
+    let changed = block_on(desk.step_with(sh, vol, &mut StepMem::new(), &Mono, None));
     if kind.is_none() {
         assert!(!changed, "a step did work no kind predicted");
     }
@@ -853,7 +856,7 @@ fn split(exfat: bool) {
     }
     // The card goes to USB and comes back: the position written, the
     // volume clean, the book open again where it was.
-    block_on(desk.suspend(&mut sh, &mut vol, 64));
+    block_on(desk.suspend(&mut sh, &mut vol, &mut StepMem::new(), 64));
     assert_eq!(vol.dirty_sectors(), 0);
     assert_eq!(sh.book.phase, Phase::Opening);
     go(&mut sh, &mut desk, &mut vol, &|s| s.book.phase == Phase::Ready && s.book.window().is_some());
@@ -1015,15 +1018,15 @@ fn regress_book_open_was_one_long_step() {
     let (mut sh, mut desk) = (Shelf::new(), Desk::new());
     sh.request(Req::Library(Scope::Test));
     sh.request(Req::Params(P));
-    while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+    while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     // Both opened once (cached, laid out), and many other files beside
     // their caches.
     for row in 0..2 {
         sh.request(Req::Open(row));
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
         assert_eq!(sh.book.phase, Phase::Ready);
         sh.request(Req::Close);
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     }
     for i in 0..60 {
         put(&mut vol, &format!("/.orpheus/cache/books/other cached file {i:03}.txt"), b"x");
@@ -1041,12 +1044,12 @@ fn regress_book_open_was_one_long_step() {
                 break;
             }
             let r0 = vol.device().reads;
-            block_on(desk.step_with(&mut sh, &mut vol, &Mono, None));
+            block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None));
             most = most.max(vol.device().reads - r0);
         }
         assert_eq!(sh.book.phase, Phase::Ready);
         sh.request(Req::Close);
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     }
     assert!(most <= 8, "a step of an open read {most} sectors");
     // A book never opened: its conversion starts, the text's and the
@@ -1056,7 +1059,7 @@ fn regress_book_open_was_one_long_step() {
     sh.request(Req::Open(2));
     for _ in 0..12 {
         let (r0, w0) = (vol.device().reads, vol.device().writes);
-        block_on(desk.step_with(&mut sh, &mut vol, &Mono, None));
+        block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None));
         most_io = most_io.max(vol.device().reads - r0 + vol.device().writes - w0);
     }
     assert_eq!(sh.book.phase, Phase::Converting);
@@ -1090,7 +1093,7 @@ fn regress_open_after_loaded_rows_never_ran() {
     // As the firmware's card task: steps until one does nothing.
     let work = |sh: &mut Shelf, desk: &mut Desk, vol: &mut Vol<'_>| {
         let mut n = 0;
-        while block_on(desk.step_with(sh, vol, &Mono, None)) {
+        while block_on(desk.step_with(sh, vol, &mut StepMem::new(), &Mono, None)) {
             n += 1;
             assert!(n < 100_000);
         }
@@ -1110,4 +1113,76 @@ fn regress_open_after_loaded_rows_never_ran() {
         sh.request(Req::Close);
         work(&mut sh, &mut desk, &mut vol);
     }
+}
+
+/// Regression (2026-12-25): music dropped out for a quarter of a second
+/// every few seconds while an open book was being laid out (30-38
+/// underruns in 70 s; `chore: starved job:bread 294/32 ms`). A layout step
+/// that only reads, as far as its kind said, also wrote an index sector the
+/// read pushed out of the sector cache, and the card took 200 ms for it.
+/// Now only a step of kind `Index` writes, one sector at a time.
+#[test]
+fn regress_layout_reads_wrote_the_index_behind_their_back() {
+    // FAT32 with 512-byte clusters: each index sector is a cluster, whose
+    // FAT sector and copy are written as well (on a card, one in 64).
+    layout_writes(false, 3);
+    // exFAT, 4 KiB clusters.
+    layout_writes(true, 2);
+}
+
+/// `per`: sectors written for each sector of index, at most.
+fn layout_writes(exfat: bool, per: u64) {
+    use orpheus_books::shelf::{Desk, Kind};
+    let Some(disk) = image(exfat) else { return };
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let dev = Counting { disk, reads: 0, writes: 0 };
+    let mut vol: Vol<'_> = block_on(Volume::mount(dev, &mut cache, MountOptions::default())).unwrap();
+    block_on(vol.create_dir("/Books")).unwrap();
+    let text: Vec<u8> = tale().iter().copied().cycle().take(900_000).collect();
+    put(&mut vol, "/Books/tale.txt", &text);
+    block_on(vol.flush()).unwrap();
+    vol.set_write_prefix(Some("/.orpheus"));
+    let (mut sh, mut desk) = (Shelf::new(), Desk::new());
+    sh.request(Req::Library(Scope::BooksFolder));
+    sh.request(Req::Params(P));
+    let mut go = |sh: &mut Shelf, vol: &mut Vol<'_>, done: &dyn Fn(&Shelf) -> bool| {
+        // (kind, sectors) of every step until `done`.
+        let mut seen = Vec::new();
+        while !done(sh) {
+            assert!(seen.len() < 200_000, "never done");
+            let kind = desk.next_kind(sh);
+            seen.push((kind, split_step(sh, &mut desk, vol).1));
+        }
+        seen
+    };
+    go(&mut sh, &mut vol, &|s| s.lib.phase == LibPhase::Ready && s.lib.count == 1);
+    sh.request(Req::Open(0));
+    go(&mut sh, &mut vol, &|s| s.book.phase == Phase::Ready);
+    // What the conversion left is written; then the layout alone.
+    go(&mut sh, &mut vol, &|s| s.book.pages > 1);
+    let steps = go(&mut sh, &mut vol, &|s| s.book.complete);
+    let (last, steps) = steps.split_last().unwrap();
+    assert!(sh.book.pages > 8_000, "{} pages", sh.book.pages);
+    for &(kind, sectors) in steps {
+        // A sector, or a FAT sector with its copy.
+        let most = if kind == Some(Kind::Index) { 2 } else { 0 };
+        assert!(sectors <= most, "a step of kind {kind:?} wrote {sectors} sectors");
+    }
+    // The last entries, the header, the file's entry.
+    assert_eq!(last.0, Some(Kind::Index));
+    assert!(last.1 <= 12, "{last:?}");
+    let all: u64 = steps.iter().map(|s| s.1).sum();
+    assert!(all <= per * u64::from(sh.book.pages) / 64 + 16, "{all} sectors for {} pages", sh.book.pages);
+    // The index is right: as many entries as pages, in the text's order.
+    let path = format!("{CACHE_DIR}/{:08x}.idx", sh.book.id);
+    let mut f = block_on(vol.open(&path, OpenMode::Read)).unwrap();
+    let mut raw = vec![0u8; files::INDEX_HEADER + (sh.book.pages as usize + 8) * files::INDEX_ENTRY];
+    let n = block_on(vol.read_exact_or_eof(&mut f, &mut raw)).unwrap();
+    assert_eq!(n, files::INDEX_HEADER + sh.book.pages as usize * files::INDEX_ENTRY);
+    let at: Vec<u32> = raw[files::INDEX_HEADER..n]
+        .chunks(files::INDEX_ENTRY)
+        .map(|c| files::decode_mark(c).offset)
+        .collect();
+    assert_eq!(at[0], 0);
+    assert!(at.is_sorted(), "entries in order");
 }

@@ -188,7 +188,6 @@ fn floor1_apply(f: &Floor1, y: &mut [i32], v: &mut [f32]) {
     if hx < len {
         line(hx, hy, len, hy, v);
     }
-    let _ = len;
 }
 
 /// Bresenham-style line of floor values from (x0, y0) to (x1, y1)
@@ -257,12 +256,14 @@ fn residue(
     let cb = &s.books[usize::from(r.classbook)];
     let cwpc = usize::from(cb.dims);
     let cstride = parts + cwpc;
+    // (Never: the set-up refuses such a book. For the compiler, which leaves
+    // out the bounds checks below.)
     if cwpc == 0 || cstride * count > classes.len() {
         return;
     }
     let classes_n = u32::from(r.classes).max(1);
     // Element `k` of vector `j`.
-    let mut add = |j: usize, k: usize, x: f32| {
+    let add = |buf: &mut [f32], j: usize, k: usize, x: f32| {
         let (c, pos) = if r.kind == 2 { (vecs[k % nv], k / nv) } else { (vecs[j], k) };
         if pos < half
             && let Some(e) = buf.get_mut(c * stride + pos)
@@ -309,7 +310,15 @@ fn residue(
                         let step = psize / dims;
                         for i in 0..step {
                             let Some(e) = bk.decode(s.nodes, b) else { return };
-                            bk.vq(s.vals, e, |d, x| add(j, off + i + d * step, x));
+                            bk.vq(s.vals, e, |d, x| add(buf, j, off + i + d * step, x));
+                        }
+                    } else if r.kind == 2 && nv == 2 && off.is_multiple_of(2) && bk.pairs(psize) {
+                        // Nearly every residue of a stereo file.
+                        let (l, r) = two(buf, stride, half, vecs[0], vecs[1]);
+                        let part = off / 2..(off + psize) / 2;
+                        let (Some(l), Some(r)) = (l.get_mut(part.clone()), r.get_mut(part)) else { return };
+                        if bk.add_pairs(s.nodes, s.vals, b, l, r).is_none() {
+                            return;
                         }
                     } else {
                         let mut i = 0;
@@ -317,7 +326,7 @@ fn residue(
                             let Some(e) = bk.decode(s.nodes, b) else { return };
                             bk.vq(s.vals, e, |d, x| {
                                 if i + d < psize {
-                                    add(j, off + i + d, x);
+                                    add(buf, j, off + i + d, x);
                                 }
                             });
                             i += dims;
@@ -328,6 +337,17 @@ fn residue(
             }
         }
     }
+}
+
+/// The spectra of the channels `a` and `b`; empty when they are one.
+fn two(buf: &mut [f32], stride: usize, half: usize, a: usize, b: usize) -> (&mut [f32], &mut [f32]) {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if lo == hi {
+        return (&mut [], &mut []);
+    }
+    let (x, y) = buf.split_at_mut(hi * stride);
+    let (x, y) = (&mut x[lo * stride..lo * stride + half], &mut y[..half]);
+    if a < b { (x, y) } else { (y, x) }
 }
 
 /// Decode one audio packet into the channels' u vectors (`buf`). Returns
@@ -390,9 +410,9 @@ pub(crate) fn decode_packet(
     // Inverse coupling, last step first.
     for k in (0..usize::from(map.steps)).rev() {
         let (m, a) = (usize::from(map.mag[k]), usize::from(map.ang[k]));
-        for i in 0..half {
-            let mv = bufs.buf[m * stride + i];
-            let av = bufs.buf[a * stride + i];
+        let (vm, va) = two(bufs.buf, stride, half, m, a);
+        for (vm, va) in vm.iter_mut().zip(va) {
+            let (mv, av) = (*vm, *va);
             let (nm, na) = if mv > 0.0 {
                 if av > 0.0 { (mv, mv - av) } else { (mv + av, mv) }
             } else if av > 0.0 {
@@ -400,8 +420,7 @@ pub(crate) fn decode_packet(
             } else {
                 (mv - av, mv)
             };
-            bufs.buf[m * stride + i] = nm;
-            bufs.buf[a * stride + i] = na;
+            (*vm, *va) = (nm, na);
         }
     }
     // Floor curve × residue, then the DCT-IV.
@@ -430,4 +449,103 @@ pub(crate) fn y(u: &[f32], n: usize, t: usize) -> f32 {
     } else {
         -u[t - 3 * q]
     }
+}
+
+/// A run of IMDCT output samples: a piece of the u vector read forwards, or
+/// backwards and negated ([`y`]).
+pub(crate) enum Run<'a> {
+    Up(&'a [f32]),
+    Down(&'a [f32]),
+    /// Read forwards and negated.
+    Low(&'a [f32]),
+}
+
+/// [`y`] from `t` on, as far as it goes one way (what `u` does not hold is
+/// left out).
+pub(crate) fn run(u: &[f32], n: usize, t: usize) -> Run<'_> {
+    let q = n / 4;
+    if t < q {
+        Run::Up(u.get(t + q..2 * q).unwrap_or(&[]))
+    } else if t < 3 * q {
+        Run::Down(u.get(..3 * q - t).unwrap_or(&[]))
+    } else {
+        Run::Low(u.get(t - 3 * q..q).unwrap_or(&[]))
+    }
+}
+
+impl Run<'_> {
+    /// At most `n` samples.
+    pub(crate) fn cut(&mut self, n: usize) {
+        match self {
+            Run::Up(s) | Run::Low(s) => *s = &s[..s.len().min(n)],
+            Run::Down(s) => *s = &s[s.len().saturating_sub(n)..],
+        }
+    }
+}
+
+/// An output sample, rounded and limited.
+#[inline(always)]
+pub(crate) fn sample(v: f32) -> i16 {
+    let x = v * 32768.0;
+    let r = if x >= 0.0 { (x + 0.5) as i32 } else { (x - 0.5) as i32 };
+    r.clamp(-32768, 32767) as i16
+}
+
+/// `a` in full to `out`; the samples written.
+#[inline(always)]
+pub(crate) fn flat<'o>(out: impl Iterator<Item = &'o mut i16>, a: Run<'_>) -> usize {
+    let mut n = 0;
+    let mut put = |(o, v): (&mut i16, f32)| {
+        *o = sample(v);
+        n += 1;
+    };
+    match a {
+        Run::Up(a) => out.zip(a).for_each(|(o, &v)| put((o, v))),
+        Run::Low(a) => out.zip(a).for_each(|(o, &v)| put((o, -v))),
+        Run::Down(a) => out.zip(a.iter().rev()).for_each(|(o, &v)| put((o, -v))),
+    }
+    n
+}
+
+/// `a` fading in by `rise` over `b` fading out by `fall` read backwards;
+/// the samples written: the shortest of the four.
+#[inline(always)]
+pub(crate) fn overlap<'o>(
+    out: impl Iterator<Item = &'o mut i16>,
+    a: Run<'_>,
+    b: Run<'_>,
+    rise: &[f32],
+    fall: &[f32],
+) -> usize {
+    let mut n = 0;
+    let w = rise.iter().zip(fall.iter().rev());
+    let mut put = |o: &mut i16, w: (&f32, &f32), a: f32, b: f32| {
+        *o = sample(w.0 * a + w.1 * b);
+        n += 1;
+    };
+    // The second half of a block is `Down` or `Low`.
+    match (a, b) {
+        (Run::Up(a), Run::Down(b)) => {
+            for (((o, w), a), b) in out.zip(w).zip(a).zip(b.iter().rev()) {
+                put(o, w, *a, -b);
+            }
+        }
+        (Run::Down(a), Run::Low(b)) => {
+            for (((o, w), a), b) in out.zip(w).zip(a.iter().rev()).zip(b) {
+                put(o, w, -a, -b);
+            }
+        }
+        (Run::Up(a), Run::Low(b)) => {
+            for (((o, w), a), b) in out.zip(w).zip(a).zip(b) {
+                put(o, w, *a, -b);
+            }
+        }
+        (Run::Down(a), Run::Down(b)) => {
+            for (((o, w), a), b) in out.zip(w).zip(a.iter().rev()).zip(b.iter().rev()) {
+                put(o, w, -a, -b);
+            }
+        }
+        _ => {}
+    }
+    n
 }

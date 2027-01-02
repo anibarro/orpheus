@@ -36,6 +36,7 @@ use super::rows::Rows;
 use super::{DRIVE_FILES, DRIVE_OPTIONS, DRIVE_STATUS, USB_DRIVE};
 use crate::browse::{DirId, EntryKind, FileRef};
 use crate::icons;
+use crate::kept::IMAGES;
 use crate::services::{
     DriveInfo, DriveMedium, DrivePhase, DriveRefusal, DriveRequest, Services, drive_event, other,
 };
@@ -58,6 +59,8 @@ const T_CURRENT: u16 = 1;
 const T_IMAGES: u16 = 2;
 const T_TEST: u16 = 3;
 const T_CHOOSE: u16 = 4;
+/// The last images ([`crate::kept::Kept::image`]).
+const T_RECENT: u16 = 6;
 const T_INFO: u16 = 5;
 const T_NAME: u16 = 10;
 const T_SIZE: u16 = 11;
@@ -66,6 +69,10 @@ const T_RO: u16 = 13;
 const T_CONNECT: u16 = 14;
 
 const DLG_STOP: u16 = 0x600;
+
+/// [`DriveView::Options`] of an image used before instead of a row of the
+/// listing.
+const RECENT: u32 = 1 << 31;
 
 /// How often the rate is measured (ms).
 const RATE_MS: u64 = 1000;
@@ -219,6 +226,14 @@ impl UsbDriveScreen {
                     r.icon = Some(&ui_icons::FILE);
                     r.acc = Accessory::Chevron;
                 }
+                for (tag, i) in (T_RECENT..).zip(0..IMAGES) {
+                    if let Some(m) = svc.kept().image(i)
+                        && let Some(r) = rows.push("", tag)
+                    {
+                        r.value.push_str_or_ellipsis(m.name.as_str());
+                        r.icon = Some(&ui_icons::DISC);
+                    }
+                }
                 if images.is_none()
                     && let Some(r) = rows.push(l.get(Str::DriveNoFolder), T_INFO)
                 {
@@ -237,7 +252,6 @@ impl UsbDriveScreen {
                     }
                     if let Some(r) = rows.push(l.get(Str::DriveMode), T_MODE) {
                         r.value.push_str_or_ellipsis(l.get(medium_label(self.medium)));
-                        r.wide_value = true;
                     }
                     let may = self.may_write(svc);
                     if let Some(r) = rows.push(l.get(Str::DriveReadOnly), T_RO) {
@@ -285,6 +299,7 @@ impl UsbDriveScreen {
                 }
             }
             T_CHOOSE => Nav::Push(DRIVE_FILES, Arg(DirId::ROOT.0)),
+            T_RECENT..T_NAME => Nav::Push(DRIVE_OPTIONS, Arg(RECENT | u32::from(tag - T_RECENT))),
             T_MODE => {
                 self.medium = next_medium(self.medium);
                 if self.medium.is_cd() {
@@ -304,7 +319,11 @@ impl UsbDriveScreen {
             }
             T_CONNECT => {
                 let Some(file) = self.file else { return Nav::Stay };
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 let write = self.write && self.may_write(cx.svc);
+                cx.svc.kept_mut().used_image(file, self.size, self.medium, self.name.as_str());
                 cx.svc.drive_start(DriveRequest { file, medium: self.medium, write }, self.name.as_str());
                 Nav::Replace(DRIVE_STATUS, Arg(0))
             }
@@ -316,17 +335,22 @@ impl UsbDriveScreen {
     fn choose<S: Services + ?Sized>(&mut self, svc: &mut S, row: u32) {
         self.file = None;
         let test = svc.drive_dirs().1;
-        let Some(e) = svc.entry(row) else { return };
-        if e.kind != EntryKind::DiskImage {
-            return;
-        }
         self.name.clear();
-        self.name.push_str_or_ellipsis(e.name);
-        self.file = Some(e.file);
-        self.size = e.size;
-        self.medium = DriveMedium::for_name(e.name);
+        let file = if row & RECENT != 0 {
+            let Some(m) = svc.kept().image((row & !RECENT) as usize) else { return };
+            self.name.push_str_or_ellipsis(m.name.as_str());
+            (self.size, self.medium) = (m.size, m.medium);
+            m.file
+        } else {
+            let Some(e) = svc.entry(row).filter(|e| e.kind == EntryKind::DiskImage) else { return };
+            self.name.push_str_or_ellipsis(e.name);
+            self.size = e.size;
+            self.medium = DriveMedium::for_name(e.name);
+            e.file
+        };
+        self.file = Some(file);
         self.write = false;
-        self.test_image = test.is_some_and(|d| d.0 == e.file.dir);
+        self.test_image = test.is_some_and(|d| d.0 == file.dir);
     }
 
     fn update_rate(&mut self, now: Instant, read: u64) {
@@ -365,16 +389,19 @@ impl UsbDriveScreen {
         let (w, h) = g.size();
         g.clear(Role::Bg);
         let failed = info.phase == DrivePhase::Failed;
-        let ic = g.c(if failed { Role::Warning } else { Role::Accent });
-        g.icon2((w - 24) / 2, 0, &icons::USB_DRIVE, ic);
+        // Failed: no picture, the reason needs the lines.
+        let y = if failed { 16 } else { 34 };
+        if !failed {
+            g.icon2((w - 24) / 2, 0, &icons::USB_DRIVE, g.c(Role::Accent));
+        }
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        g.text_in(4, 30, w - 8, cx.svc.drive_name(), FontId::UiBold, text, Align::Center);
+        g.text_in(4, y, w - 8, cx.svc.drive_name(), FontId::UiBold, text, Align::Center);
         let mut b = StrBuf::<64>::new();
         if failed {
             let warn = g.c(Role::Warning);
-            g.text_in(4, 46, w - 8, l.get(Str::DriveFailed), FontId::UiBold, warn, Align::Center);
-            let mut y = 62;
+            g.text_in(4, 34, w - 8, l.get(Str::DriveFailed), FontId::UiBold, warn, Align::Center);
+            let mut y = 51;
             let why = l.get(info.refusal.map_or(Str::DriveCardError, refusal_text));
             let pitch = g.line_pitch(why, FontId::Ui);
             g.wrap(why, FontId::Ui, w - 8, |g, line| {
@@ -388,18 +415,18 @@ impl UsbDriveScreen {
         b.push_str(l.get(medium_label(info.medium)));
         b.push_str(" · ");
         b.push_str(l.get(if info.read_only { Str::DriveReadOnly } else { Str::DriveReadWrite }));
-        g.text_in(4, 45, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 48, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
         let state = match info.phase {
             DrivePhase::Attached if info.host => Str::DriveInUse,
             DrivePhase::Attached => Str::DriveWaiting,
             _ => Str::DrivePreparing,
         };
-        g.text_in(4, 62, w - 8, l.get(state), FontId::Ui, text, Align::Center);
+        g.text_in(4, 64, w - 8, l.get(state), FontId::Ui, text, Align::Center);
         b.clear();
         b.push_str(l.get(Str::DriveRead));
         b.push(' ');
         push_size(&mut b, info.bytes_read);
-        g.text_in(4, 78, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 79, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
         // The last line: what was written (a writable image), else the
         // rate while the computer reads.
         b.clear();
@@ -411,7 +438,7 @@ impl UsbDriveScreen {
             push_size(&mut b, self.rate);
             b.push_str("/s");
         }
-        g.text_in(4, 93, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 94, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
     }
 }
 

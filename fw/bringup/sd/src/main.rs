@@ -1,4 +1,7 @@
-//! `sd` — WP-SD-1 bring-up image (read-only: no card writes).
+//! `sd` — WP-SD-1 bring-up image. Read-only, unless the write test is
+//! armed (`dev ram sd --test sd --arg 0xE4A5E001 --arg LBA`): that one
+//! OVERWRITES 6,400 blocks from LBA with zeros, so only on a card whose
+//! owner has given it up (CLAUDE.md rule 5).
 //!
 //! Counters:
 //!  0 init result (0 ok, else error code)   7 MBR partition 1 size (blocks)
@@ -9,6 +12,10 @@
 //!  5 MBR signature (0xAA55 expected)       12 timeouts
 //!  6 MBR partition 1 type << 24 | start    13 CRC errors
 //!                                          14 busy polls
+//! Write test, for pieces of 64, 8 and 1 blocks at 20, 30 and 40:
+//!  +0 pieces written   +1 failures   +2 first failure's error   +3 its raw word
+//!  +4 its µs   +5 piece it was   +6 longest good piece, µs   +7 mean good piece, µs
+//!  +8 CMD13 status right after it   +9 ms until CMD13 said ready (or 5000)
 
 #![no_std]
 #![no_main]
@@ -39,8 +46,72 @@ fn err_code(e: Error) -> u32 {
     }
 }
 
+/// First argument that arms the write test.
+const ARM_WRITES: u32 = 0xE4A5_E001;
+
+const fn raw(e: Error) -> u32 {
+    match e {
+        Error::Controller(s) | Error::Card(s) => s,
+        _ => 0,
+    }
+}
+
+/// 100 pieces of `n` blocks of zeros from `lba`; counters at `at`.
+async fn write_test(
+    card: &mut Sd,
+    r: &mut persist::Results,
+    at: usize,
+    lba: u32,
+    n: usize,
+    buf: &mut [u8],
+) -> bool {
+    buf.fill(0);
+    let (mut done, mut fails, mut sum, mut max) = (0u32, 0u32, 0u64, 0u64);
+    for k in 0..100u32 {
+        let t0 = time::now_us();
+        let w = card.write(lba + k * n as u32, &buf[..n * 512]).await;
+        let us = time::now_us() - t0;
+        match w {
+            Ok(()) => {
+                done += 1;
+                sum += us;
+                max = max.max(us);
+            }
+            Err(e) => {
+                fails += 1;
+                let t1 = time::now_us();
+                let st = card.card_status().await;
+                let mut ms = 5_000;
+                while time::now_us() - t1 < 5_000_000 {
+                    if card.card_status().await.is_ok_and(|s| s.ready_for_data()) {
+                        ms = (time::now_us() - t1) / 1000;
+                        break;
+                    }
+                    embassy_time::Timer::after_millis(1).await;
+                }
+                if fails == 1 {
+                    r.set(at + 2, err_code(e));
+                    r.set(at + 3, raw(e));
+                    r.set(at + 4, us as u32);
+                    r.set(at + 5, k);
+                    r.set(at + 8, st.map_or_else(err_code, |s| s.0));
+                    r.set(at + 9, ms as u32);
+                }
+                if fails == 4 || ms >= 5_000 {
+                    break;
+                }
+            }
+        }
+    }
+    r.set(at, done);
+    r.set(at + 1, fails);
+    r.set(at + 6, max as u32);
+    r.set(at + 7, (sum / u64::from(done.max(1))) as u32);
+    fails == 0
+}
+
 #[embassy_executor::task]
-async fn run(test_id: u32) {
+async fn run(test_id: u32, args: [u32; 2]) {
     let mut r = persist::Results::begin(test_id);
     let buf = &mut BUF.take().0;
     let buf2 = &mut BUF2.take().0;
@@ -111,6 +182,11 @@ async fn run(test_id: u32) {
         let us = (time::now_us() - t0).max(1);
         r.set(10, (1024 * 1_000_000 / us) as u32);
         ok &= fails == 0;
+        if args[0] == ARM_WRITES {
+            for (at, n) in [(20, 64), (30, 8), (40, 1)] {
+                ok &= write_test(&mut card, &mut r, at, args[1], n, buf).await;
+            }
+        }
     }
     r.set(11, card.stats.commands);
     r.set(12, card.stats.timeouts);
@@ -142,9 +218,9 @@ extern "C" fn main() -> ! {
     hal::init();
     wdt::start(pac::rtc::wd::PERIOD_5S6);
     wdt::feed_from_idle(true);
-    let test_id = persist::test_request().map_or(0, |(id, _)| id);
+    let (test_id, args) = persist::test_request().map_or((0, [0; 2]), |(id, m)| (id, [m.args[0], m.args[1]]));
     MAIN.init(executor::MainExecutor::new()).run(|s: Spawner| {
-        s.spawn(run(test_id).unwrap());
+        s.spawn(run(test_id, args).unwrap());
     })
 }
 

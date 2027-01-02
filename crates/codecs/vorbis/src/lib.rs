@@ -47,7 +47,7 @@ use orpheus_audio::{
 };
 use orpheus_ogg::ranges::{Next, Packet, PageErr, Reader, peek_packets};
 use orpheus_ogg::{Bisect, NO_GRANULE};
-use setup::{Book, Floor1, Ident, MAX_X, Mapping, Mode, Residue, Setup, SetupError, Sizes};
+use setup::{Book, Floor1, Ident, MAX_X, Mapping, Mode, Pass, Residue, Setup, SetupError, Sizes};
 
 /// PCM handed out per call, in frames.
 const OUT_FRAMES: usize = 512;
@@ -126,6 +126,7 @@ struct Emit {
     /// part handed out.
     k: usize,
     hi: usize,
+    /// There is such a part (`k < hi`).
     active: bool,
 }
 
@@ -152,18 +153,27 @@ pub struct VorbisDecoder<'a> {
 }
 
 impl VorbisDecoder<'_> {
-    fn header_packets(src: &dyn ByteSource) -> Result<(Ident, Option<Sizes>), OpenError> {
+    /// The identification header.
+    fn ident(src: &dyn ByteSource) -> Result<Ident, OpenError> {
         let v = View::of(src);
-        let mut pk = [Packet::default(); 3];
-        match peek_packets(&v, src.at_end(), &mut pk[..1]) {
+        let mut pk = [Packet::default(); 1];
+        match peek_packets(&v, src.at_end(), &mut pk) {
             Ok(()) => {}
             Err(PageErr::Need(n)) if n <= MAX_PEEK && !src.at_end() => return Err(OpenError::NeedData(n)),
             Err(_) => return Err(Unsupported::NotThisFormat.into()),
         }
-        let id = setup::ident(&mut Bits::new(v, &pk[0])).map_err(bad)?;
+        Ok(setup::ident(&mut Bits::new(v, &pk[0])).map_err(bad)?)
+    }
+
+    /// The identification header, and what the set-up header needs.
+    fn header_packets(src: &dyn ByteSource) -> Result<(Ident, Option<Sizes>), OpenError> {
+        let id = Self::ident(src)?;
+        let v = View::of(src);
+        let mut pk = [Packet::default(); 3];
         match peek_packets(&v, src.at_end(), &mut pk) {
             Ok(()) => {
-                let sz = setup::setup(&mut Bits::new(v, &pk[2]), &id, None).map_err(bad)?;
+                let mut sz = Sizes::default();
+                setup::setup(&mut Bits::new(v, &pk[2]), &id, &mut sz, Pass::Judge).map_err(bad)?;
                 Ok((id, Some(sz)))
             }
             Err(PageErr::Need(n)) if n <= MAX_PEEK && !src.at_end() => Err(OpenError::NeedData(n)),
@@ -179,7 +189,8 @@ impl VorbisDecoder<'_> {
     #[inline(never)]
     fn load_setup(&mut self, v: View<'_>, p: &Packet) -> Result<(), DecodeError> {
         let fail = |e: SetupError| DecodeError::Unsupported(bad(e));
-        let sz = setup::setup(&mut Bits::new(v, p), &self.id, None).map_err(fail)?;
+        let mut sz = Sizes::default();
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Pass::Count).map_err(fail)?;
         let full = |e: orpheus_audio::ArenaFull| {
             DecodeError::Unsupported(Unsupported::ArenaTooSmall { needed: e.needed, capacity: e.capacity })
         };
@@ -194,7 +205,7 @@ impl VorbisDecoder<'_> {
             modes: ar.slice::<Mode>(sz.modes).map_err(full)?,
         };
         self.bufs.classes = ar.slice::<u8>(sz.classes.max(1)).map_err(full)?;
-        setup::setup(&mut Bits::new(v, p), &self.id, Some((&mut s, &sz))).map_err(fail)?;
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Pass::Build(&mut s)).map_err(fail)?;
         self.setup = Some(s);
         Ok(())
     }
@@ -212,11 +223,45 @@ impl VorbisDecoder<'_> {
         let start = (blk.n / 4) as isize - e.prev.map_or(0, |p| p.n / 4) as isize;
         let lslope = blk.left_end - blk.left_start;
         let lwin = &self.bufs.win[usize::from(lslope != n0 / 2)];
-        for f in 0..n {
-            let k = e.k + f;
-            let t = start + k as isize;
-            for c in 0..ch {
-                let u = &self.bufs.buf[c * stride..c * stride + blk.n / 2];
+        let (buf, prev, wins) = (&*self.bufs.buf, &*self.bufs.prev, &self.bufs.win);
+        for c in 0..ch {
+            let u = &buf[c * stride..c * stride + blk.n / 2];
+            let mut f = 0;
+            while f < n {
+                let k = e.k + f;
+                let t = start + k as isize;
+                let out = self.out[f * ch + c..n * ch].iter_mut().step_by(ch);
+                // The overlap of two blocks (their windows are of one
+                // length in a sound stream) and the flat parts, in runs;
+                // the rest sample by sample.
+                let run = if t < 0 {
+                    0
+                } else if let Some(p) = e.prev {
+                    let up = &prev[c * qstride..c * qstride + p.n / 4];
+                    let (t, tp) = (t as usize, p.n / 2 + k);
+                    if (blk.left_start..blk.left_end).contains(&t) && (p.rs..p.re).contains(&tp) {
+                        let l = p.re - p.rs;
+                        let falling = &wins[usize::from(l != n0 / 2)];
+                        let (a, b) = (audio::run(u, blk.n, t), audio::run(up, p.n, tp));
+                        let rise = lwin.get(t - blk.left_start..lslope).unwrap_or(&[]);
+                        let fall = falling.get(..l - (tp - p.rs)).unwrap_or(&[]);
+                        audio::overlap(out, a, b, rise, fall)
+                    } else if t >= blk.left_end && tp >= p.re {
+                        audio::flat(out, audio::run(u, blk.n, t))
+                    } else if t < blk.left_start && tp < p.rs {
+                        let mut r = audio::run(up, p.n, tp);
+                        r.cut((p.rs - tp).min(blk.left_start - t));
+                        audio::flat(out, r)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if run > 0 {
+                    f += run;
+                    continue;
+                }
                 let mut v = 0.0f32;
                 if t >= blk.left_start as isize {
                     let t = t as usize;
@@ -230,20 +275,19 @@ impl VorbisDecoder<'_> {
                 if let Some(p) = e.prev {
                     let tp = p.n / 2 + k;
                     if tp < p.re {
-                        let up = &self.bufs.prev[c * qstride..c * qstride + p.n / 4];
+                        let up = &prev[c * qstride..c * qstride + p.n / 4];
                         let w = if tp < p.rs {
                             1.0
                         } else {
                             let l = p.re - p.rs;
-                            let win = &self.bufs.win[usize::from(l != n0 / 2)];
+                            let win = &wins[usize::from(l != n0 / 2)];
                             win.get(l - 1 - (tp - p.rs)).copied().unwrap_or(0.0)
                         };
                         v += w * audio::y(up, p.n, tp);
                     }
                 }
-                let x = v * 32768.0;
-                let r = if x >= 0.0 { (x + 0.5) as i32 } else { (x - 0.5) as i32 };
-                self.out[f * ch + c] = r.clamp(-32768, 32767) as i16;
+                self.out[f * ch + c] = audio::sample(v);
+                f += 1;
             }
         }
         self.emit.k += n;
@@ -255,9 +299,6 @@ impl VorbisDecoder<'_> {
 
     /// Keep what the next overlap needs of the current block.
     fn finish_packet(&mut self) {
-        if !self.emit.active {
-            return;
-        }
         let ch = usize::from(self.id.channels);
         let blk = self.emit.blk;
         let stride = self.bufs.buf.len() / ch;
@@ -307,7 +348,7 @@ impl VorbisDecoder<'_> {
     /// The decode loop without the PCM borrow; `Some(n)`: n samples ready.
     fn step(&mut self, src: &mut dyn ByteSource) -> Result<Result<usize, Step<'static>>, DecodeError> {
         loop {
-            if self.emit.active && self.emit.k < self.emit.hi {
+            if self.emit.active {
                 return Ok(Ok(self.emit_chunk()));
             }
             if self.phase == Phase::End {
@@ -345,7 +386,7 @@ impl VorbisDecoder<'_> {
                     self.audio_at = Some((src.position(), self.ogg));
                     self.phase = Phase::Audio;
                 }
-                Phase::Audio => {
+                _ => {
                     let ok = self.audio_packet(View::of(src), &p);
                     self.ogg.commit(src, &p);
                     if !ok {
@@ -353,7 +394,6 @@ impl VorbisDecoder<'_> {
                         self.prev = None;
                     }
                 }
-                Phase::End => {}
             }
         }
     }
@@ -362,6 +402,7 @@ impl VorbisDecoder<'_> {
         &mut self,
         src: &mut dyn SeekSource,
         at: Option<u64>,
+        start: (u64, Reader),
         target: u64,
     ) -> Result<SeekStep, DecodeError> {
         self.reset_audio();
@@ -375,9 +416,8 @@ impl VorbisDecoder<'_> {
                 self.pos = None;
             }
             None => {
-                let (off, r) = self.audio_at.unwrap_or((0, Reader::new()));
-                src.seek(off)?;
-                self.ogg = r;
+                src.seek(start.0)?;
+                self.ogg = start.1;
                 self.pos = Some(0);
             }
         }
@@ -402,7 +442,10 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
         arena: &'a mut [u8],
         _hint: &ContainerInfo,
     ) -> Result<(Self, StreamInfo), OpenError> {
-        let (id, _) = Self::header_packets(src)?;
+        // Not the set-up header: the inspection judged it, and `load_setup`
+        // does again. A gapless join waits for this (its third parse took
+        // 16 % of the time to the first block, 2026-12-30).
+        let id = Self::ident(src)?;
         let info = info_of(&id);
         let mut ar = Arena::new(arena);
         let ch = usize::from(id.channels);
@@ -420,17 +463,11 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
         math::window(w0);
         math::window(w1);
         let mut ogg = Reader::new();
-        // The identification packet.
-        loop {
-            match ogg.next(src) {
-                Next::Packet(p) => {
-                    ogg.commit(src, &p);
-                    break;
-                }
-                Next::Corrupt => {}
-                Next::NeedData(n) => return Err(OpenError::NeedData(n)),
-                Next::End => return Err(Unsupported::BadHeader.into()),
-            }
+        // The identification packet (which was looked at above).
+        match ogg.next(src) {
+            Next::Packet(p) => ogg.commit(src, &p),
+            Next::NeedData(n) => return Err(OpenError::NeedData(n)),
+            _ => return Err(Unsupported::BadHeader.into()),
         }
         let d = VorbisDecoder {
             arena: ar,
@@ -464,18 +501,18 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
 
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         // The headers must be read first.
-        while self.phase != Phase::Audio && self.phase != Phase::End {
-            match self.step(src)? {
-                Ok(_) => {}
-                Err(Step::NeedData(n)) => return Ok(SeekStep::NeedData(n)),
-                Err(_) => return Ok(SeekStep::Done(frame)),
+        let start = loop {
+            if let Some(a) = self.audio_at {
+                break a;
             }
-        }
-        let Some((audio_off, _)) = self.audio_at else { return Ok(SeekStep::Done(frame)) };
-        let Some(serial) = self.ogg.serial() else { return Ok(SeekStep::Done(frame)) };
+            if let Err(Step::NeedData(n)) = self.step(src)? {
+                return Ok(SeekStep::NeedData(n));
+            }
+        };
+        let serial = self.ogg.serial().unwrap_or(0);
         let mut b = match self.seek {
             Some(b) if b.target() == frame => b,
-            _ => Bisect::new(audio_off, src.len().unwrap_or(u64::MAX), frame, serial),
+            _ => Bisect::new(start.0, src.len().unwrap_or(u64::MAX), frame, serial),
         };
         match b.step(src)? {
             orpheus_ogg::SeekStep::NeedData(n) => {
@@ -486,7 +523,7 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
             // position nothing: start from the first audio packet instead.
             orpheus_ogg::SeekStep::Done(found) => {
                 let at = found.filter(|&(_, g)| g > 0).map(|(off, _)| off);
-                self.land(src, at, frame)
+                self.land(src, at, start, frame)
             }
         }
     }

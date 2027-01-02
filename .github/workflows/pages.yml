@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Toolchain from rust-toolchain.toml (with the wasm32 target)
         run: rustup toolchain install
       - name: Build and check
@@ -37,6 +39,25 @@ jobs:
           key: webtools-${{ runner.os }}-${{ hashFiles('xtask/src/wasm.rs', 'Cargo.lock') }}
       - name: Orpheus in the browser, size budget, self-test (WEB-2)
         run: cargo xtask wasm --test
+      # The Install page's firmware: the files of the release that
+      # site/release.toml names, never what this push builds. No entry: the
+      # site has no release files and says so. Another file than named, or
+      # none: the job fails and the published site stays as it is, rather
+      # than losing the files that players are repaired with. Pull requests
+      # get no token and no release files.
+      - name: Which release
+        id: release
+        if: github.event_name != 'pull_request'
+        run: cargo xtask install-release --tag | grep '^tag=' >> "$GITHUB_OUTPUT"
+      - name: Download the release
+        if: github.event_name != 'pull_request' && steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir target/release-files
+      - name: Check it and put it on the site
+        if: github.event_name != 'pull_request' && steps.release.outputs.tag != ''
+        run: cargo xtask install-release --from target/release-files
       - name: Preview artefact (pull requests)
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

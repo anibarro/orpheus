@@ -1,0 +1,21 @@
+# The first run on a player: two minutes, quiet. It shows that arming, the
+# markers, the recording and the log work together.
+title = "First run"
+delay_s = 60
+
+[[step]]
+name = "tone"
+signal = "tone"
+signal_s = 20
+volume = 12
+
+[[step]]
+name = "noise"
+signal = "noise"
+signal_s = 20
+volume = 12
+
+[[step]]
+name = "idle"
+idle = true
+seconds = 30

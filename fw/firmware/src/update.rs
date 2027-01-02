@@ -350,25 +350,29 @@ async fn scan(vol: &mut Vol, buf: &mut [u8]) {
     let running = running_build();
     let mut n = 0usize;
     for (dir, top) in [("/", true), ("/.orpheus/update", false)] {
-        let Ok(mut cur) = vol.open_dir(dir).await else { continue };
-        let mut e = DirEntry::new();
         // Names first (the directory cursor is in use while reading).
         let mut names = [[0u8; PATH_MAX]; UPDATE_FILES];
         let mut lens = [0usize; UPDATE_FILES];
         let mut k = 0;
-        while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
-            if k + n >= UPDATE_FILES {
-                break;
+        {
+            // Gone before the files are opened: the entry (888 B) and an
+            // open are not in the future at once (RAM-1).
+            let Ok(mut cur) = vol.open_dir(dir).await else { continue };
+            let mut e = DirEntry::new();
+            while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
+                if k + n >= UPDATE_FILES {
+                    break;
+                }
+                let name = e.name();
+                let prefix = if top { "/" } else { "/.orpheus/update/" };
+                if e.is_dir() || !is_update_name(name, top) || prefix.len() + name.len() > PATH_MAX {
+                    continue;
+                }
+                names[k][..prefix.len()].copy_from_slice(prefix.as_bytes());
+                names[k][prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
+                lens[k] = prefix.len() + name.len();
+                k += 1;
             }
-            let name = e.name();
-            let prefix = if top { "/" } else { "/.orpheus/update/" };
-            if e.is_dir() || !is_update_name(name, top) || prefix.len() + name.len() > PATH_MAX {
-                continue;
-            }
-            names[k][..prefix.len()].copy_from_slice(prefix.as_bytes());
-            names[k][prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
-            lens[k] = prefix.len() + name.len();
-            k += 1;
         }
         for j in 0..k {
             let Ok(path) = core::str::from_utf8(&names[j][..lens[j]]) else { continue };
@@ -420,13 +424,6 @@ async fn details(vol: &mut Vol, i: u8, buf: &mut [u8]) {
     }
     CH_READY.store(i, Ordering::Release);
     SEQ.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Hand the CPU to thread mode for a moment: the card task runs on the
-/// interrupt executor, and the long hash and NOR loops must not starve the
-/// UI and the watchdog's task.
-async fn breathe() {
-    embassy_time::Timer::after_millis(1).await;
 }
 
 /// Bytes read from the card per step.
@@ -508,7 +505,7 @@ async fn install_file(
         sha.update(&buf[..n]);
         off += n;
         progress(((off as u64 * 1000) / len as u64) as u16);
-        breathe().await;
+        crate::audio::rest().await;
     }
     let digest: [u8; 32] = sha.finalize().into();
     if digest != h.sha256 {
@@ -532,7 +529,7 @@ async fn install_file(
         inst.write(&mut Nor, off as u32, &buf[..n]).map_err(UpdError::from)?;
         off += n;
         progress(inst.permille());
-        breathe().await;
+        crate::audio::rest().await;
     }
     if inst.phase() != Phase::Verifying {
         return Err(UpdError::Damaged);
@@ -542,7 +539,7 @@ async fn install_file(
     set_phase(UpdPhase::Verifying);
     while !inst.verify_step(&mut Nor, &mut buf[..STEP]).map_err(UpdError::from)? {
         progress(inst.permille());
-        breathe().await;
+        crate::audio::rest().await;
     }
     inst.commit(&mut Nor).map_err(UpdError::from)?;
     progress(1000);
@@ -673,6 +670,7 @@ pub fn poll() {
         let mut buf = [0u8; 256];
         let mut done = 0;
         let t0 = atj2157_hal::time::now_us();
+        // RESTS: the USB task (thread mode), at most `POLL_US`.
         while done < POLL_BYTES && atj2157_hal::time::now_us() - t0 < POLL_US {
             match inst.verify_step(&mut Nor, &mut buf) {
                 Ok(true) => break,

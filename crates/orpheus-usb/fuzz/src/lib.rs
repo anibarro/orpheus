@@ -17,6 +17,10 @@
 //!   claimed; replies never exceed `wLength` or the buffer; PEEK reaches
 //!   memory only in development builds; reboots happen only for REBOOT;
 //!   key events are the data's pairs (at most 16); INFO round-trips.
+//! * [`usb_uac`] — control requests to the sound card (every variant). Oracles: no panic; a request
+//!   that is refused or only reads changes nothing; one that is accepted
+//!   changes one control, to a value the card offers; every readable
+//!   control reads back what is set; replies respect `wLength`.
 
 #![forbid(unsafe_code)]
 
@@ -34,6 +38,7 @@ use orpheus_usb::devchan::{DevChannel, Target};
 use orpheus_usb::msc::BlockDevice;
 use orpheus_usb::msc::bot::{Bot, CBW_SIG, CSW_SIG, Cbw};
 use orpheus_usb::msc::scsi::{DeviceKind, Plan, Scsi, Sense, Unit};
+use orpheus_usb::uac;
 
 /// Byte reader over the fuzz input.
 pub struct Ops<'a>(pub &'a [u8]);
@@ -492,5 +497,115 @@ pub fn usb_devchan(data: &[u8]) {
             assert_eq!(ch.target.reboots.len(), before.0);
         }
         assert_eq!(ch.requests - before.3, u32::from(mine));
+    }
+}
+
+/// The sound card of a fuzz input's first byte.
+pub fn card_of(sel: u8) -> uac::Card {
+    let version = if sel & 1 == 0 { uac::Version::Uac2 } else { uac::Version::Uac1 };
+    uac::Card {
+        playback: sel & 8 == 0,
+        capture: ((sel >> 4) & 3).min(2),
+        feedback: sel & 2 == 0,
+        keys: true,
+        version,
+    }
+}
+
+struct CardHost {
+    c: uac::Controls,
+    changes: Vec<uac::Change>,
+}
+impl uac::class::Host for CardHost {
+    fn controls<R>(&mut self, f: impl FnOnce(&mut uac::Controls) -> R) -> R {
+        f(&mut self.c)
+    }
+    fn changed(&mut self, what: uac::Change) {
+        self.changes.push(what);
+    }
+    fn stream(&mut self, _d: uac::Dir, _w: Option<uac::Width>) {}
+    fn configured(&mut self, _on: bool) {}
+}
+
+/// Every control holds a value the card offers.
+fn check_controls(c: &uac::Controls) {
+    assert!(uac::PLAY_RATES.contains(&c.play_rate), "{c:?}");
+    assert!(uac::CAPTURE_RATES.contains(&c.capture_rate), "{c:?}");
+    assert!((1..=2).contains(&c.capture_clock), "{c:?}");
+    for (l, r) in [(c.play, uac::PLAY_RANGE), (c.capture, uac::CAPTURE_RANGE)] {
+        assert_eq!(r.snap(l.volume), l.volume, "{c:?}");
+    }
+}
+
+/// `new` differs from `old` in the control `what` at most.
+fn only(old: &uac::Controls, new: &uac::Controls, what: uac::Change) {
+    let mut o = *old;
+    match what {
+        uac::Change::PlayVolume => o.play.volume = new.play.volume,
+        uac::Change::PlayMute => o.play.mute = new.play.mute,
+        uac::Change::CaptureVolume => o.capture.volume = new.capture.volume,
+        uac::Change::CaptureMute => o.capture.mute = new.capture.mute,
+        uac::Change::PlayRate => o.play_rate = new.play_rate,
+        uac::Change::CaptureRate => o.capture_rate = new.capture_rate,
+        uac::Change::CaptureClock => o.capture_clock = new.capture_clock,
+    }
+    assert_eq!(&o, new, "{what:?}");
+}
+
+/// Control requests to the sound card (see the crate docs). Input: byte 0
+/// = variant, then per request an 8-byte setup packet, a length byte and
+/// the data (OUT) or the IN buffer size (byte × 4).
+pub fn usb_uac(data: &[u8]) {
+    let mut ops = Ops(data);
+    let card = card_of(ops.b());
+    let map = uac::desc::Map {
+        play_if: card.playback.then_some(1),
+        capture_if: (card.capture > 0).then_some(1 + u8::from(card.playback)),
+        keys_if: Some(3),
+        ..uac::desc::Map::default()
+    };
+    let host = CardHost { c: uac::Controls::DEFAULT, changes: Vec::new() };
+    let mut card = uac::class::SoundCard::new(card, map, host);
+    let mut n = 0;
+    while ops.0.len() >= 9 && n < 400 {
+        n += 1;
+        let setup: [u8; 8] = ops.take(8).try_into().expect("8 bytes");
+        let len = ops.b();
+        let req = Request::parse(&setup);
+        let before = (card.host.c, card.host.changes.len());
+        if setup[0] & 0x80 == 0 {
+            let d = ops.take(usize::from(len)).to_vec();
+            let r = card.control_out(req, &d);
+            let changed = card.host.changes[before.1..].to_vec();
+            check_controls(&card.host.c);
+            if changed.is_empty() {
+                assert_eq!(card.host.c, before.0, "{req:?} {r:?}");
+            } else {
+                assert_eq!((r, changed.len()), (Some(OutResponse::Accepted), 1), "{req:?}");
+                only(&before.0, &card.host.c, changed[0]);
+                // What was set reads back; volumes to the nearest step.
+                let two = card.card.version == uac::Version::Uac2;
+                let mut back = req;
+                back.request = if two { 1 } else { 0x81 };
+                back.length = 8;
+                let mut b = [0u8; 8];
+                let Some(InResponse::Accepted(v)) = card.control_in(back, &mut b) else {
+                    panic!("{req:?} cannot be read back")
+                };
+                assert_eq!(v.len(), d.len(), "{req:?}");
+                if !matches!(changed[0], uac::Change::PlayVolume | uac::Change::CaptureVolume) {
+                    assert_eq!(v, d, "{req:?}");
+                }
+            }
+        } else {
+            let mut buf = vec![0u8; usize::from(len) * 4];
+            let cap = buf.len();
+            if let Some(InResponse::Accepted(d)) = card.control_in(req, &mut buf) {
+                // The HID descriptors come from flash, not from the buffer.
+                assert!(d.len() <= usize::from(req.length));
+                assert!(d.len() <= cap.max(uac::keys::REPORT_DESCRIPTOR.len()));
+            }
+            assert_eq!((card.host.c, card.host.changes.len()), before);
+        }
     }
 }

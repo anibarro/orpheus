@@ -22,7 +22,7 @@ use orpheus_audio::probe::Probe;
 use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, PcmBlock, SeekSource, SeekStep, SliceSource, Step,
 };
-use orpheus_dsp::{Chain, OutWidth};
+use orpheus_dsp::{Chain, OutWidth, Stretch, stretch};
 use orpheus_sim::media::NowAudio;
 
 /// The Sound settings the chain takes (the firmware's `media::Sound`).
@@ -101,8 +101,13 @@ struct Shared {
     want: usize,
     /// Output rate (after the chain's decimation).
     rate: u32,
-    /// Frames handed out since the start position.
-    frames: u64,
+    /// Frames handed out since the start position, times the speed
+    /// (hundredths of source frames).
+    played: u64,
+    /// Now Playing › Speed, percent; the one this track plays at.
+    speed: u16,
+    /// The player has no memory for the time stretch beside this decoder.
+    fixed: bool,
     /// Where decoding started (ms into the track).
     start_ms: u32,
     done: bool,
@@ -130,6 +135,10 @@ pub struct Engine {
     sound_gen: u32,
     /// Settings › Sound › Fade on pause.
     fade: bool,
+    /// Now Playing › Speed the track was started with, percent.
+    speed: u16,
+    /// The last frames handed out (stereo), for the Levels view.
+    tape: std::collections::VecDeque<i16>,
     /// Tracks started and errors seen (developer panel, tests).
     pub started: u32,
     pub last_error: Option<&'static str>,
@@ -143,9 +152,20 @@ impl Default for Engine {
 
 /// Lead the engine may have over the player's position before a
 /// position change counts as a jump (it decodes ahead to fill the page's
-/// buffer).
+/// buffer), ms of sound: at 2× twice as much of the track.
 const LEAD_MS: i64 = 4000;
 const SLACK_MS: i64 = 700;
+
+/// The player's decoder arena, and what file I/O keeps of it beside the
+/// decoder (fw `audio.rs`): the time stretch gets the rest
+/// (`stretch::room`), or the track plays at 1× there, so here too.
+const PLAYER_ARENA: usize = 64 * 1024 - 1120;
+const PLAYER_SPARE: usize = 2048;
+
+/// The bytes of a time stretch beside a decoder of `arena` bytes.
+fn stretch_room(arena: usize) -> Option<usize> {
+    stretch::room(PLAYER_ARENA.saturating_sub(arena), PLAYER_SPARE)
+}
 
 impl Engine {
     #[must_use]
@@ -158,6 +178,8 @@ impl Engine {
             sound: Sound::default(),
             sound_gen: 0,
             fade: true,
+            speed: 100,
+            tape: std::collections::VecDeque::new(),
             started: 0,
             last_error: None,
         }
@@ -183,7 +205,7 @@ impl Engine {
     fn decoded_ms(&self) -> i64 {
         let sh = self.sh.borrow();
         let rate = u64::from(sh.rate.max(1));
-        i64::from(sh.start_ms) + i64::try_from(sh.frames * 1000 / rate).unwrap_or(0)
+        i64::from(sh.start_ms) + i64::try_from(sh.played * 10 / rate).unwrap_or(0)
     }
 
     /// Follow the player. `read` gives a file's bytes.
@@ -205,12 +227,18 @@ impl Engine {
             return;
         };
         let key = (now.path.clone(), now.index);
-        let same = self.cur.as_ref() == Some(&key);
+        // Another speed: from the player's place on, without what the page
+        // still has at the old one.
+        let same = self.cur.as_ref() == Some(&key) && now.speed == self.speed;
+        if self.cur.as_ref() == Some(&key) && !same {
+            self.flush = true;
+        }
+        self.speed = now.speed;
         if same && self.job.is_some() {
             let d = i64::from(now.position_ms) - self.decoded_ms();
-            let done = self.sh.borrow().done;
+            let (done, speed) = (self.sh.borrow().done, i64::from(self.sh.borrow().speed.max(100)));
             // Within the lead, or past the end of a finished track.
-            if (-LEAD_MS - SLACK_MS..=SLACK_MS).contains(&d) || (done && d > SLACK_MS) {
+            if (-LEAD_MS * speed / 100 - SLACK_MS..=SLACK_MS).contains(&d) || (done && d > SLACK_MS) {
                 return;
             }
         }
@@ -230,10 +258,12 @@ impl Engine {
             start_ms,
             sound: self.sound,
             sound_gen: self.sound_gen,
+            speed: self.speed,
             ..Shared::default()
         }));
         self.sh = Rc::clone(&sh);
         self.started += 1;
+        self.tape.clear();
         self.job = Some(Box::pin(async move {
             let r = decode(&data, &path, start_ms, &sh).await;
             let mut s = sh.borrow_mut();
@@ -261,8 +291,30 @@ impl Engine {
         }
         let n = sh.pcm.len().min(max_frames * 2) & !1;
         let out: Vec<f32> = sh.pcm.drain(..n).collect();
-        sh.frames += (n / 2) as u64;
+        sh.played += (n / 2) as u64 * u64::from(sh.speed);
+        self.tape.extend(out.iter().map(|x| (x * 32768.0) as i16));
+        let keep = sh.rate as usize * 2 * 5;
+        let extra = self.tape.len().saturating_sub(keep) & !1;
+        self.tape.drain(..extra);
         out
+    }
+
+    /// The loaded track plays at 1× whatever the setting (`None`: nothing
+    /// loaded).
+    #[must_use]
+    pub fn fixed_speed(&self) -> Option<bool> {
+        self.job.as_ref().map(|_| self.sh.borrow().fixed)
+    }
+
+    /// The 64 ms heard at `position_ms` of the track (stereo), as far as
+    /// they have been handed out.
+    #[must_use]
+    pub fn heard(&self, position_ms: u32) -> Vec<i16> {
+        let sh = self.sh.borrow();
+        let ahead = (self.decoded_ms() - i64::from(position_ms)).max(0);
+        let back = ahead * i64::from(sh.rate) / 10 / i64::from(sh.speed.max(1));
+        let at = self.tape.len().saturating_sub(usize::try_from(back).unwrap_or(0) * 2);
+        self.tape.iter().skip(at).take(sh.rate as usize * 64 / 1000 * 2).copied().collect()
     }
 
     /// The output rate of what [`Engine::pull`] returns (0: nothing loaded).
@@ -336,7 +388,13 @@ async fn decode(
         }
     }
     let format = format.ok_or("not a sound file")?;
-    let hint = ContainerInfo { format, ..ContainerInfo::default() };
+    let mp4 = match format {
+        orpheus_audio::Format::Mp4 => {
+            Some(orpheus_codecs::mp4::read_all(&mut src).map_err(|_| "format not supported")?)
+        }
+        _ => None,
+    };
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let plan = loop {
         match orpheus_codecs::inspect(format, &src, &hint) {
             Ok(p) => break p,
@@ -382,6 +440,25 @@ async fn decode(
         }
     }
     let ch = usize::from(info.channels);
+    // Now Playing › Speed before the chain's stages (the decimator apart), as
+    // on the player: not beside a decoder that leaves it no room there.
+    let mut tempo = {
+        let mut s = sh.borrow_mut();
+        let room = stretch_room(plan.arena);
+        s.fixed = room.is_none();
+        if s.fixed {
+            s.speed = stretch::SPEED_ONE;
+        }
+        room.filter(|_| s.speed != stretch::SPEED_ONE).map(|n| {
+            // As many bytes as on the player; a `u64` more for alignment.
+            let mut mem = vec![0u8; n + 8];
+            if let Some(mut t) = Stretch::new_in(&mut mem) {
+                t.set_format(rate, ch);
+                t.set_speed(s.speed);
+            }
+            mem
+        })
+    };
     let mut corrupt = 0;
     let mut fading = false;
     loop {
@@ -402,17 +479,25 @@ async fn decode(
             }
         }
         if fading && chain.fade_done() {
+            stretched(sh, &mut chain, &mut tempo, None, ch);
             return Ok(());
         }
         match dec.decode(&mut src) {
             Ok(Step::Pcm(mut b)) => {
                 corrupt = 0;
-                let n = chain.process(&mut b);
-                let mut s = sh.borrow_mut();
-                push(&mut s.pcm, &b, n, ch);
+                if tempo.is_some() {
+                    stretched(sh, &mut chain, &mut tempo, Some(&b), ch);
+                } else {
+                    let n = chain.process(&mut b);
+                    push(&mut sh.borrow_mut().pcm, &b, n, ch);
+                }
             }
             Ok(Step::NeedData(_)) if !src.at_end() => src.refill(),
-            Ok(Step::NeedData(_) | Step::EndOfStream) => return Ok(()),
+            Ok(Step::Goto(p)) => src.seek(p).map_err(|_| "file cut off")?,
+            Ok(Step::NeedData(_) | Step::EndOfStream) => {
+                stretched(sh, &mut chain, &mut tempo, None, ch);
+                return Ok(());
+            }
             Err(DecodeError::Corrupt) => {
                 corrupt += 1;
                 if corrupt >= 10 {
@@ -421,6 +506,45 @@ async fn decode(
             }
             Err(_) => return Err("decode error"),
         }
+    }
+}
+
+/// A block through the time stretch, then the chain, into `sh.pcm`; no
+/// block: what the stretch still holds.
+fn stretched(
+    sh: &Rc<RefCell<Shared>>,
+    chain: &mut Chain,
+    tempo: &mut Option<Vec<u8>>,
+    b: Option<&PcmBlock<'_>>,
+    ch: usize,
+) {
+    let Some(mut t) = tempo.as_mut().and_then(|m| Stretch::find(m)) else { return };
+    let src: Vec<i16> = match b {
+        Some(b) => {
+            let len = match b {
+                PcmBlock::I16(s) => s.len(),
+                PcmBlock::I32(s) => s.len(),
+            };
+            let mut src = vec![0; len];
+            let (_, n) = chain.to16(b, 0, &mut src);
+            src.truncate(n);
+            src
+        }
+        None => {
+            t.end();
+            Vec::new()
+        }
+    };
+    let mut buf = [0i16; 1024];
+    let mut at = 0;
+    loop {
+        at += t.push(&src[at..]);
+        let n = t.pull(&mut buf);
+        if n == 0 && at == src.len() {
+            return;
+        }
+        chain.after_stretch(&mut buf[..n]);
+        push(&mut sh.borrow_mut().pcm, &PcmBlock::I16(&mut buf), n, ch);
     }
 }
 
@@ -453,6 +577,9 @@ async fn decode_midi(
         let mut s = sh.borrow_mut();
         s.rate = rate;
         s.desc = format!("MIDI {MIDI_RATE} Hz 2 ch");
+        // The synth has the player's whole pool: no room for the stretch.
+        s.fixed = true;
+        s.speed = stretch::SPEED_ONE;
         s.arena = core::mem::size_of::<MidiPlayer>();
         s.sound.apply(&mut chain);
         s.sound_gen
@@ -607,7 +734,14 @@ mod tests {
     }
 
     fn now(path: &str, pos: u32, playing: bool) -> Option<NowAudio> {
-        Some(NowAudio { path: path.into(), index: 0, position_ms: pos, duration_ms: 30_000, playing })
+        Some(NowAudio {
+            path: path.into(),
+            index: 0,
+            position_ms: pos,
+            duration_ms: 30_000,
+            playing,
+            speed: 100,
+        })
     }
 
     #[test]
@@ -849,6 +983,135 @@ mod tests {
         let peak = |s: &[f32]| s.iter().fold(0f32, |m, x| m.max(x.abs()));
         assert!(peak(&on[..441]) > 0.05, "starts at the music's level");
         assert!(peak(&on[2 * (fade - 50)..2 * fade]) < 0.01, "silent at 60 ms");
+    }
+
+    /// Now Playing › Speed (0x0206; AU-6): the track's sound lasts its length
+    /// over the speed, the position follows the track, 1× is untouched; a
+    /// change goes on from the player's place; MIDI stays at
+    /// 1× as on the player.
+    #[test]
+    fn speed_stretches_the_sound() {
+        let path = demo::VARIATION;
+        let data = file(path);
+        let at = |speed: u16, pos: u32| now(path, pos, true).map(|n| NowAudio { speed, ..n });
+        let whole = |speed: u16| {
+            let mut e = Engine::new();
+            e.sync(at(speed, 0), |_| data.clone());
+            let mut out = Vec::new();
+            while e.active() {
+                out.extend(e.pull(4096));
+            }
+            assert_eq!(e.fixed_speed(), Some(false));
+            (out, e.decoded_ms())
+        };
+        let (plain, ms) = whole(100);
+        for speed in orpheus_apps::settings::SPEEDS {
+            let (out, end) = whole(speed);
+            let want = plain.len() / 2 * 100 / usize::from(speed);
+            assert!((out.len() / 2).abs_diff(want) <= 44 * 50, "{speed}: {} of {want}", out.len() / 2);
+            assert!((end - ms).abs() <= 100, "{speed}: {end} ms of {ms}");
+            assert_eq!(out == plain, speed == 100);
+            let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            assert!((20.0 * (rms(&out) / rms(&plain)).log10()).abs() < 0.5, "{speed}");
+        }
+        // Changed while playing: from the player's place, the buffer dropped.
+        let mut e = Engine::new();
+        e.sync(at(100, 0), |_| data.clone());
+        let _ = e.pull(44_100);
+        e.sync(at(150, 500), |_| data.clone());
+        assert!(e.take_flush());
+        assert!((450..=550).contains(&e.decoded_ms()));
+        let _ = e.pull(44_100);
+        assert!((1950..=2050).contains(&e.decoded_ms()), "{}", e.decoded_ms());
+        // The lead grows with the speed: no restart.
+        e.sync(at(150, 600), |_| unreachable!());
+        let mut m = Engine::new();
+        let midi = file(demo::PRELUDE_MIDI);
+        m.sync(now(demo::PRELUDE_MIDI, 0, true).map(|n| NowAudio { speed: 200, ..n }), |_| midi.clone());
+        let _ = m.pull(48_000);
+        assert_eq!((m.fixed_speed(), m.decoded_ms()), (Some(true), 1000));
+    }
+
+    /// WavPack and Monkey's Audio at a speed (their decoders came after it,
+    /// AU-11): mono and stereo, 16 and 24 bits, blocks of either kind. The
+    /// sound lasts the track's length over the speed, as loud as at 1×; the
+    /// position ends where the track does.
+    #[test]
+    fn speed_with_wavpack_and_monkeys_audio() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/codecs/");
+        for f in [
+            "wavpack/tests/data/sine_44100_2.wv",
+            "wavpack/tests/data/hybrid_44100_2.wv",
+            "wavpack/tests/data/sine_48000_1_24.wv",
+            "ape/tests/data/normal_44100_2.ape",
+            "ape/tests/data/high_48000_1_24.ape",
+            "ape/tests/data/fast_8000_1.ape",
+        ] {
+            let data = std::fs::read(format!("{dir}{f}")).unwrap();
+            let whole = |speed: u16| {
+                let mut e = Engine::new();
+                e.sync(now(f, 0, true).map(|n| NowAudio { speed, ..n }), |_| data.clone());
+                let mut out = Vec::new();
+                while e.active() {
+                    out.extend(e.pull(4096));
+                }
+                assert_eq!((e.last_error, e.fixed_speed()), (None, Some(false)), "{f}");
+                (out, e.decoded_ms(), e.rate() as usize)
+            };
+            let (plain, ms, rate) = whole(100);
+            assert!(plain.len() / 2 >= rate / 10, "{f}: long enough to say something");
+            let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            for speed in [50, 125, 200] {
+                let (out, end, _) = whole(speed);
+                let want = plain.len() / 2 * 100 / usize::from(speed);
+                assert!(
+                    (out.len() / 2).abs_diff(want) <= rate / 20,
+                    "{f} at {speed}: {} of {want}",
+                    out.len() / 2
+                );
+                assert!((end - ms).abs() <= 100, "{f} at {speed}: {end} ms of {ms}");
+                let db = 20.0 * (rms(&out) / rms(&plain)).log10();
+                assert!(db.abs() < 1.0, "{f} at {speed}: {db} dB");
+            }
+        }
+    }
+
+    /// Which files the player stretches (AU-6): by what their decoder leaves
+    /// free. Opus in stereo gets the small state; a decoder that leaves less
+    /// is refused and plays at 1×, as MIDI does.
+    #[test]
+    fn speed_is_refused_without_room() {
+        // The decoders' needs on the player (32 bits), bytes.
+        assert_eq!(stretch_room(21_102), Some(stretch::STATE_BYTES), "MP3");
+        assert_eq!(stretch_room(38_413), Some(stretch::STATE_BYTES), "FLAC, blocks of 4,608, stereo");
+        assert_eq!(stretch_room(55_140), Some(stretch::STATE_BYTES), "Vorbis q10");
+        assert_eq!(stretch_room(60_032), Some(2336), "Opus, stereo");
+        assert_eq!(stretch_room(5_444), Some(stretch::STATE_BYTES), "WavPack, any file");
+        assert_eq!(stretch_room(33_476), Some(stretch::STATE_BYTES), "AAC in MP4");
+        assert_eq!(stretch_room(36_864), Some(stretch::STATE_BYTES), "ALAC");
+        assert_eq!(stretch_room(25 * 1024), Some(stretch::STATE_BYTES), "Monkey's Audio, the longest file");
+        // FLAC in stereo takes 8 bytes a frame of its largest block.
+        let flac = |block: usize| 38_413 + (block - 4608) * 8;
+        assert!(stretch_room(flac(7310)).is_some());
+        assert_eq!(stretch_room(flac(7311)), None);
+        assert_eq!(stretch_room(PLAYER_ARENA), None);
+        assert_eq!(stretch_room(usize::MAX), None);
+    }
+
+    /// The Levels view shows what is heard at the position, not what was
+    /// decoded ahead for the page.
+    #[test]
+    fn heard_is_at_the_position() {
+        let path = demo::VARIATION;
+        let data = file(path);
+        let mut e = Engine::new();
+        e.sync(now(path, 0, true), |_| data.clone());
+        let a = e.pull(44_100);
+        let h = e.heard(500);
+        assert_eq!(h.len(), 44_100 * 64 / 1000 * 2);
+        let want: Vec<i16> = a[44_100..44_100 + h.len()].iter().map(|x| (x * 32768.0) as i16).collect();
+        assert_eq!(h, want);
+        assert!(e.heard(60_000).is_empty());
     }
 
     #[test]

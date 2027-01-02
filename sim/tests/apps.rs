@@ -40,7 +40,9 @@ fn walk_every_settings_group() {
                         run(&mut s, "ok");
                     }
                 }
-                "Choice" | "Slider" | "Picker" | "Info" | "HomeApps" | "Notice" | "UpdateFirmware" => {
+                // The sound card opens on its jack caution.
+                "Choice" | "Slider" | "Picker" | "Info" | "HomeApps" | "Notice" | "UpdateFirmware"
+                | "SoundCard" => {
                     run(&mut s, "back");
                 }
                 other => panic!("group {g} row {r}: unexpected screen {other}"),
@@ -82,7 +84,7 @@ fn toggles_flip_in_place() {
 fn factory_reset_asks_with_safe_focus() {
     let mut s = sim("prev ok down*2 ok ok up*3 back back");
     assert_eq!(s.sys.settings.get(id::BRIGHTNESS), 9);
-    run(&mut s, "down*9 ok down*4 ok");
+    run(&mut s, "down*9 ok down*3 ok");
     assert!(s.shell.dialog_open());
     run(&mut s, "ok");
     assert_eq!(s.sys.settings.get(id::BRIGHTNESS), 9, "OK on the safe button resets nothing");
@@ -102,7 +104,7 @@ fn format_and_storage_actions() {
 #[test]
 fn usb_ask_then_always() {
     let mut s = sim("set:usb=host expect-screen:UsbConnect");
-    run(&mut s, "down*4 ok up*3 ok expect-screen:Home");
+    run(&mut s, "down*5 ok up*4 ok expect-screen:Home");
     assert!(s.sys.log.contains(&Logged::Usb(UsbMode::FileTransfer)));
     assert_eq!(s.sys.settings.get(id::USB_WHEN_CONNECTED), 2);
     s.sys.log.clear();
@@ -110,11 +112,11 @@ fn usb_ask_then_always() {
     assert!(s.sys.log.contains(&Logged::Usb(UsbMode::FileTransfer)), "no dialog the second time");
 }
 
-/// The question left open when the cable was pulled could still give the
-/// card away (found 2026-12-31 with the missing question).
+/// The question goes with the cable; what was below it stays.
 #[test]
-fn regress_the_usb_question_outlived_the_cable() {
-    let s = sim("set:usb=host expect-screen:UsbConnect set:usb=off expect-screen:Home");
+fn usb_question_closes_when_unplugged() {
+    let mut s = sim("ok expect-screen:Music set:usb=host expect-screen:UsbConnect");
+    run(&mut s, "set:usb=off expect-screen:Music set:usb=off expect-screen:Music");
     assert!(!s.sys.log.iter().any(|l| matches!(l, Logged::Usb(_))));
 }
 
@@ -142,11 +144,11 @@ fn power_menu_actions() {
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::PowerOff)));
     let s = sim("hold:power down*2 ok expect-screen:Home");
     assert!(s.shell.gate.locked, "Lock keys");
-    let mut s = sim("hold:power down*4 ok");
+    let mut s = sim("set:dual=1 hold:power down*4 ok");
     assert!(s.shell.dialog_open(), "start original firmware asks first");
     run(&mut s, "next ok");
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::StartOriginal)));
-    let s = sim("set:dual=0 hold:power down*4 ok next ok");
+    let s = sim("hold:power down*4 ok next ok");
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::Recovery)), "no dual boot: row 5 is recovery");
 }
 
@@ -181,7 +183,8 @@ fn regress_home_hid_apps_added_after_the_mask_was_saved() {
     // Hiding it still hides it, and only it (the Sequencer's bit: `set:seq=off`
     // above).
     let books = App::Books as usize;
-    run(&mut s, &format!("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*{books} ok"));
+    let row = App::GRID.iter().position(|a| *a == App::Books).unwrap();
+    run(&mut s, &format!("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*{row} ok"));
     let seq = 1 << App::Sequencer as usize;
     assert_eq!(s.sys.settings.get(id::HOME_HIDDEN), 1 << books | seq);
     run(&mut s, "hold:back expect-screen:Home prev*2 ok");
@@ -201,11 +204,28 @@ fn home_grid_and_hidden_apps() {
     // Hide Radio (bit 2) in Settings > Display > Home screen.
     run(&mut s, "prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2 ok");
     assert_ne!(s.sys.settings.get(id::HOME_HIDDEN) & (1 << 2), 0);
-    // Settings cannot be hidden.
-    run(&mut s, "down*8 ok");
     run(&mut s, "hold:back expect-screen:Home");
     // Ten apps now: Prev from the first is Settings (the tenth).
     run(&mut s, "prev ok expect-screen:Settings");
+}
+
+/// GAPS-1: Home screen › Move up, Move down; the order holds over a restart.
+#[test]
+fn home_order_is_the_users() {
+    let mut s =
+        sim("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2 menu ok wait:50 menu ok wait:50");
+    assert_eq!(s.sys.kept.home()[..3], [App::Radio, App::Music, App::Files]);
+    // At the top it stays; down again.
+    run(&mut s, "menu ok wait:50 menu down ok wait:50");
+    assert_eq!(s.sys.kept.home()[..3], [App::Music, App::Radio, App::Files]);
+    run(&mut s, "hold:back expect-screen:Home next ok expect-screen:Radio");
+    let mut t = AppSim::new();
+    while let Some(k) = s.sys.kept.take_dirty() {
+        t.sys.kept.raw(k).copy_from_slice(s.sys.kept.raw(k));
+    }
+    run(&mut t, "set:seq=on set:seq=off next ok expect-screen:Radio hold:back");
+    orpheus_apps::services::SettingsService::factory_reset(&mut t.sys);
+    assert_eq!(t.sys.kept.home(), App::GRID);
 }
 
 #[test]
@@ -292,4 +312,35 @@ fn developer_rows_unlock_and_logger() {
     assert!(!s.sys.drain.on && s.sys.drain.stay);
     run(&mut s, "ok");
     assert_eq!(s.sys.drain.file, 2, "a new log is a new file");
+}
+
+/// 2026-12-26, on the player: Now Playing asked for 30 wake-ups a second
+/// whatever it showed (`orpheus_ui::shell::rest_ms`). It asks while something
+/// moves by itself, and stops when that is over.
+#[test]
+fn regress_now_playing_moved_all_the_time() {
+    let mut s = sim("set:queue=takk goto:NowPlaying wait:3000 expect-screen:NowPlaying");
+    assert!(!s.moves(), "a title that fits");
+    // Levels and back; Big art, its overlay after the key gone; the lyrics.
+    for (keys, moves) in [("up", true), ("down", false), ("down wait:6000", false), ("down", true)] {
+        run(&mut s, &format!("{keys} wait:1000"));
+        assert_eq!(s.moves(), moves, "{keys}");
+    }
+    // A line that does not fit runs.
+    run(&mut s, "set:queue=podcast goto:NowPlaying wait:3000");
+    assert!(s.moves(), "a long title");
+}
+
+/// Regression (2026-12-26, `ui_keys` on the merged tree): since toasts take
+/// two lines, one that came while the volume overlay showed was drawn over
+/// the overlay's bottom edge, which stayed cut off until a full redraw.
+#[test]
+fn regress_toast_cut_the_volume_overlay() {
+    let mut sim = AppSim::new();
+    sim.run_script("goto:BtPaired vol+ ok").unwrap();
+    sim.draw();
+    let shown = sim.fb.clone();
+    sim.shell.invalidate();
+    sim.draw();
+    assert!(shown == sim.fb, "the overlays differ from a full redraw");
 }

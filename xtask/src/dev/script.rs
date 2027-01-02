@@ -13,6 +13,7 @@
 //! | `wait:300` | sleep |
 //! | `shot:name` | screenshot (once the frame is stable), compared with the simulator's frame |
 //! | `expect-screen:Name` | `ui top` until the top screen is `Name` (2 s) |
+//! | `expect-rows:10000` | the frame until a list's first row is drawn (at most the given ms) |
 //!
 //! `set:`, `goto:`, `theme:`, `accent:`, `lang:` and `expect-typed:` change
 //! the simulator's fake services: they belong in `sim:` lines of a journey.
@@ -32,6 +33,9 @@ pub enum Step {
     Wait(u64),
     Shot(String),
     Expect(String),
+    /// A list is up but may still be read from the card: until its first
+    /// row is drawn.
+    Rows(u64),
 }
 
 /// Default hold in the simulator (`hold:k` without a time; Power excepted).
@@ -49,7 +53,7 @@ fn key(name: &str) -> Result<Key> {
 }
 
 /// Commands that only the simulator understands.
-const SIM_ONLY: [&str; 6] = ["set", "goto", "theme", "accent", "lang", "expect-typed"];
+const SIM_ONLY: [&str; 7] = ["set", "goto", "theme", "accent", "lang", "expect-typed", "expect-keys"];
 
 /// Parse one script command (as `Sim::command` reads it).
 pub fn parse_step(tok: &str) -> Result<Step> {
@@ -64,6 +68,7 @@ pub fn parse_step(tok: &str) -> Result<Step> {
             "press" => Step::Press(key(arg)?),
             "release" => Step::Release(key(arg)?),
             "wait" => Step::Wait(arg.parse().with_context(|| format!("wait time in `{tok}`"))?),
+            "expect-rows" => Step::Rows(arg.parse().with_context(|| format!("time in `{tok}`"))?),
             "shot" if !arg.is_empty() => Step::Shot(arg.to_string()),
             "expect-screen" if !arg.is_empty() => Step::Expect(arg.to_string()),
             o if SIM_ONLY.contains(&o) => {
@@ -95,6 +100,7 @@ pub fn step_text(s: &Step) -> String {
         Step::Wait(ms) => format!("wait:{ms}"),
         Step::Shot(n) => format!("shot:{n}"),
         Step::Expect(n) => format!("expect-screen:{n}"),
+        Step::Rows(ms) => format!("expect-rows:{ms}"),
     }
 }
 
@@ -111,6 +117,10 @@ pub enum Item {
     /// Player only (`cmd:` lines): a firmware test command; its reply must
     /// match the regular expression, if one is given (`cmd: TEXT ~ REGEX`).
     Cmd { text: String, want: Option<String> },
+    /// Player only (`until:` lines): the command is sent again until its
+    /// reply matches (`until: TEXT ~ REGEX`): a state the player reaches in
+    /// its own time.
+    Until { text: String, want: String },
 }
 
 /// Parse a journey: one command group per line; `#` starts a comment line.
@@ -134,6 +144,15 @@ pub fn parse_journey(text: &str) -> Result<Vec<Item>> {
                 regex::Regex::new(w).map_err(|e| at(anyhow!("bad regex: {e}")))?;
             }
             out.push(Item::Cmd { text: text.to_string(), want });
+        } else if let Some(rest) = line.strip_prefix("until:") {
+            let (text, want) =
+                rest.split_once(" ~ ").ok_or_else(|| at(anyhow!("`until:` needs ` ~ REGEX`")))?;
+            let (text, want) = (text.trim().to_string(), want.trim().to_string());
+            if text.is_empty() {
+                return Err(at(anyhow!("empty command")));
+            }
+            regex::Regex::new(&want).map_err(|e| at(anyhow!("bad regex: {e}")))?;
+            out.push(Item::Until { text, want });
         } else if let Some(rest) = line.strip_prefix("sim:") {
             for t in tokens(rest) {
                 if t == "power" || t.contains(":power") || t.starts_with("power*") {
@@ -167,13 +186,14 @@ pub fn estimate_ms(items: &[Item]) -> u64 {
         Step::Press(_) | Step::Release(_) => 5,
         Step::Wait(ms) => *ms,
         Step::Shot(_) => 700,
-        Step::Expect(_) => 60,
+        Step::Expect(_) | Step::Rows(_) => 60,
     };
     items
         .iter()
         .map(|i| match i {
             Item::Step(_, s) | Item::Dev(s) => step(s),
             Item::Sim(_) => 0,
+            Item::Until { .. } => 300,
             Item::Cmd { want, .. } => {
                 if want.is_some() {
                     300
@@ -200,6 +220,7 @@ mod tests {
             "wait:300",
             "shot:a",
             "expect-screen:Home",
+            "expect-rows:10000",
         ] {
             assert_eq!(step_text(&parse_step(t).unwrap()), t);
         }
@@ -230,6 +251,10 @@ mod tests {
         assert!(matches!(&j[4], Item::Cmd { text, want: Some(w) } if text == "status" && w == "underruns=0"));
         assert!(matches!(&j[5], Item::Cmd { want: None, .. }));
         assert!(parse_journey("cmd: status ~ (").is_err());
+        assert!(parse_journey("until: status ~ (").is_err());
+        assert!(parse_journey("until: status").is_err());
+        let u = parse_journey("until: status ~ ^playing").unwrap();
+        assert!(matches!(&u[0], Item::Until { text, want } if text == "status" && want == "^playing"));
         assert_eq!(estimate_ms(&j), 3 * 110 + 500 + 300 + 60);
     }
 }

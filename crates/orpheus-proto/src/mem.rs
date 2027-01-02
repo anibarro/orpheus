@@ -74,10 +74,9 @@ pub const FB_SIZE: u32 = FB_W * FB_H * 2;
 /// [`crate::fault`].
 pub const PERSIST_BASE: u32 = 0x0013_7C00;
 pub const PERSIST_SIZE: u32 = 0x400;
-/// Diagnostic words at its start (the fault record begins at `+0x100`),
-/// random after power-on: the PC of thread mode at the last interrupt, and
-/// the USB driver's last failed bulk DMA (`atj2157_hal::usb::bulk_fault`).
-pub const DIAG_THREAD_PC: u32 = PERSIST_BASE;
+/// A diagnostic word at its start (the fault record begins at `+0x100`),
+/// random after power-on: the USB driver's last failed bulk DMA
+/// (`atj2157_hal::usb::bulk_fault`).
 pub const DIAG_BULK_FAULT: u32 = PERSIST_BASE + 4;
 
 #[cfg(test)]

@@ -14,7 +14,11 @@ use orpheus_ui::theme::Role;
 
 use super::{FILES, HOME_APPS, MUSIC, NOTICE, Notice, PICTURES, SETTINGS};
 use crate::App;
+#[cfg(feature = "photos")]
+use crate::photos;
 use crate::services::{CardState, Services, mini_player};
+#[cfg(feature = "photos")]
+use crate::services::{PicState, data};
 use crate::settings::id;
 use crate::strings::{Lang, Str};
 
@@ -32,6 +36,25 @@ pub struct HomeScreen {
     /// The first row drawn (more than twelve apps).
     drawn_row: u8,
     lang: Lang,
+    #[cfg(feature = "photos")]
+    wall: Wall,
+}
+
+/// The wallpaper behind the cells (AU-14b, 05 §7.6): cells are drawn on the
+/// plain background and the wallpaper goes over them (on the player after the
+/// frame, from the card), then their icons again.
+#[cfg(feature = "photos")]
+#[derive(Default)]
+struct Wall {
+    /// How much of it shows ([`photos::wallpaper`]) when all was drawn; 0
+    /// also when there turned out to be none.
+    seen: u8,
+    alpha: u8,
+    /// Cells (on the screen) still on the plain background, asked for, whose
+    /// wallpaper is there and icon is not.
+    plain: u16,
+    asked: u16,
+    arrived: u16,
 }
 
 impl HomeScreen {
@@ -39,7 +62,7 @@ impl HomeScreen {
         self.lang = svc.lang();
         let hidden = svc.setting(id::HOME_HIDDEN);
         self.n = 0;
-        for app in App::GRID {
+        for app in svc.kept().home() {
             let shown = app == App::Settings || hidden & (1 << app as u8) == 0;
             if shown && svc.app_available(app) {
                 self.apps[usize::from(self.n)] = app as u8;
@@ -113,8 +136,12 @@ impl HomeScreen {
     }
 
     fn draw_cell(&self, g: &mut Gfx<'_>, pos: u8) {
+        g.fill_role(self.cell(pos), Role::Bg);
+        self.draw_icon(g, pos);
+    }
+
+    fn draw_icon(&self, g: &mut Gfx<'_>, pos: u8) {
         let r = self.cell(pos);
-        g.fill_role(r, Role::Bg);
         let Some(app) = self.app(pos) else { return };
         let focused = pos == self.focus;
         let fg = if focused {
@@ -128,12 +155,88 @@ impl HomeScreen {
     }
 }
 
+#[cfg(feature = "photos")]
+impl HomeScreen {
+    /// The box around the cells (on the screen) of `mask`.
+    fn around(mask: u16) -> Rect {
+        let on = |i: usize| mask & 1 << i != 0;
+        let col = |c: usize| (0..CELLS / COLS).any(|r| on(r * COLS + c));
+        let row = |r: usize| (0..COLS).any(|c| on(r * COLS + c));
+        let span = |n: usize, f: &dyn Fn(usize) -> bool| {
+            let a = (0..n).find(|&i| f(i)).unwrap_or(0);
+            let b = (0..n).rfind(|&i| f(i)).map_or(a, |b| b + 1);
+            (a as i16 * CELL, (b - a) as i16 * CELL)
+        };
+        let ((x, w), (y, h)) = (span(COLS, &col), span(CELLS / COLS, &row));
+        Rect::new(x, y, w, h)
+    }
+
+    /// The cells in `r` (made of whole cells).
+    fn within(r: Rect) -> u16 {
+        (0..CELLS as i16)
+            .filter(|i| {
+                let (x, y) = (i % 4 * CELL, i / 4 * CELL);
+                x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+            })
+            .fold(0, |m, i| m | 1 << i)
+    }
+
+    /// The icons of `mask` over the wallpaper that is there now.
+    fn icons_over(&mut self, g: &mut Gfx<'_>, mask: u16) {
+        let first = self.top_row() * COLS as u8;
+        for i in (0..CELLS as u8).filter(|&i| mask & 1 << i != 0) {
+            g.mark(self.cell(first + i));
+            self.draw_icon(g, first + i);
+        }
+        self.wall.plain &= !mask;
+    }
+
+    /// After the cells: ask for the wallpaper where it is missing.
+    fn draw_wall<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>) {
+        if self.wall.alpha == 0 || self.wall.plain == 0 || self.wall.asked != 0 {
+            return;
+        }
+        let r = Self::around(self.wall.plain);
+        let mask = Self::within(r);
+        match photos::show_wallpaper(svc, g, r, self.wall.alpha) {
+            PicState::Pending => self.wall.asked = mask,
+            PicState::Shown(_) => self.icons_over(g, mask),
+            // No picture (or no card): plain.
+            _ => self.wall.alpha = 0,
+        }
+    }
+
+    fn wall_event<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, ev: &Event) {
+        match *ev {
+            Event::Data(d) if d.tag == data::PICTURE && self.wall.asked != 0 => {
+                let mask = core::mem::take(&mut self.wall.asked);
+                match cx.svc.picture_state() {
+                    PicState::Shown(_) => self.wall.arrived = mask,
+                    // Dropped, perhaps in the middle: these cells again.
+                    PicState::Pending => self.wall.plain |= mask,
+                    // None, or it could not be read to its end: the icons
+                    // over what is there, and no more questions.
+                    _ => (self.wall.alpha, self.wall.arrived) = (0, mask),
+                }
+            }
+            // The card or the setting changed.
+            Event::Service(_) if photos::wallpaper(cx.svc) != self.wall.seen => cx.ui.redraw(),
+            _ => {}
+        }
+    }
+}
+
 impl<S: Services + ?Sized> Screen<S> for HomeScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
+        // A held Back leaves the Jack tools from anywhere: all off.
+        #[cfg(feature = "jack")]
+        super::jack::close(cx.svc);
         self.load(cx.svc);
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        #[cfg(feature = "photos")]
+        self.wall_event(cx, ev);
         match *ev {
             Event::Key(
                 k @ (Key::Up | Key::Down | Key::Prev | Key::Next),
@@ -190,6 +293,10 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
                         _ => Nav::Push(NOTICE, Arg(Notice::NoCard.arg())),
                     };
                 }
+                #[cfg(feature = "jack")]
+                if app == App::JackTools {
+                    return Nav::Push(super::JACK, Arg(0));
+                }
                 if app == App::Recorder && cx.svc.card() == CardState::Ready {
                     return Nav::Push(super::RECORDER, Arg(0));
                 }
@@ -215,9 +322,9 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
             }
             Event::Ui(UiEvent::Menu { id: 1, .. }) => Nav::Push(HOME_APPS, Arg(0)),
             Event::Service(_) => {
-                let before = (self.n, self.lang.code());
+                let before = (self.apps, self.n, self.lang.code());
                 self.load(cx.svc);
-                if before != (self.n, self.lang.code()) {
+                if before != (self.apps, self.n, self.lang.code()) {
                     self.drawn_focus = None;
                     cx.ui.redraw();
                 }
@@ -227,13 +334,24 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
         }
     }
 
-    fn draw(&mut self, _cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
+    #[cfg_attr(not(feature = "photos"), allow(unused_variables))]
+    fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let row = self.top_row();
+        #[cfg(feature = "photos")]
+        if dirty == Dirty::Changed && row == self.drawn_row && self.wall.arrived != 0 {
+            let mask = core::mem::take(&mut self.wall.arrived);
+            self.icons_over(g, mask);
+        }
         match (dirty, self.drawn_focus) {
             (Dirty::Changed, Some(old)) if old == self.focus => {}
             (Dirty::Changed, Some(old)) if row == self.drawn_row => {
                 self.draw_cell(g, old);
                 self.draw_cell(g, self.focus);
+                #[cfg(feature = "photos")]
+                {
+                    let first = row * COLS as u8;
+                    self.wall.plain |= 1 << (old - first) | 1 << (self.focus - first);
+                }
             }
             _ => {
                 g.clear(Role::Bg);
@@ -241,8 +359,17 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
                 for pos in first..first + u8::try_from(CELLS).unwrap_or(12) {
                     self.draw_cell(g, pos);
                 }
+                #[cfg(feature = "photos")]
+                {
+                    let seen = photos::wallpaper(cx.svc);
+                    // (No request is out while a frame is drawn: one asked for
+                    // under an overlay never went.)
+                    self.wall = Wall { seen, alpha: seen, plain: 0xFFF, asked: 0, arrived: 0 };
+                }
             }
         }
+        #[cfg(feature = "photos")]
+        self.draw_wall(cx.svc, g);
         self.drawn_focus = Some(self.focus);
         self.drawn_row = row;
     }

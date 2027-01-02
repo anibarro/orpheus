@@ -1,0 +1,24 @@
+[package]
+name = "orpheus-ir"
+description = "Infrared remote codes: protocol encoders, carrier synthesis for an LED pair on the headphone jack, remote files (05 §7.18)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The receiving half (host only, uses `std`): a demodulator over rendered
+# stereo samples and a decoder written from other sources than the encoders.
+# On in the simulator (its fake receiver) and in this crate's tests.
+receiver = []
+
+[dependencies]
+orpheus-jack = { path = "../orpheus-jack" }
+
+[dev-dependencies]
+orpheus-ir = { path = ".", features = ["receiver"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

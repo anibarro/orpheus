@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use object::{Object, ObjectSection, SectionKind};
 use orpheus_pager::{
-    ALIAS_BLOCK, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, code_page_va,
-    ro_page_va,
+    ALIAS_BLOCK, Banks, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, bank_va,
+    code_page_va, ro_page_va,
 };
 use orpheus_proto::hash::{crc32, sum32};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
@@ -49,8 +49,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::args::Args;
+use crate::banks::{self, Bank, BankInfo};
 use crate::linkgraph::{Graph, Kind, crate_of};
 use crate::linkmap;
+use crate::overlay::{self, Overlay};
 use crate::rules::{self, Cluster, Rules};
 use crate::savedlink::SavedLink;
 use crate::util::{log, out_dir, root};
@@ -100,6 +102,9 @@ pub struct Layout {
     pub elf: String,
     pub map: String,
     pub build_id: String,
+    /// Cargo features of the binary, the defaults included.
+    #[serde(default)]
+    pub features: Vec<String>,
     pub slot: SlotInfo,
     pub resident: ResidentInfo,
     pub pages: PagesInfo,
@@ -144,7 +149,7 @@ pub struct PagesInfo {
     /// Bytes of paged sections (without padding).
     pub code_bytes: u32,
     pub rodata_bytes: u32,
-    /// Code window left empty before `starts_over` clusters.
+    /// Code window left empty before clusters with a place of their own.
     #[serde(default)]
     pub code_padding: u32,
     /// Bytes of code in no cluster placed in the line before a cluster's
@@ -182,6 +187,17 @@ pub struct PagesInfo {
     pub rodata_free: u32,
     #[serde(default)]
     pub code_room: u32,
+    /// Code banks (PG-4): pages of the code window they share (not in
+    /// `code_max`), the banks, the branches out of them that were encoded
+    /// for the window, and the long branches decoded there again.
+    #[serde(default)]
+    pub bank_window: u32,
+    #[serde(default)]
+    pub banks: Vec<BankInfo>,
+    #[serde(default)]
+    pub bank_branches: u32,
+    #[serde(default)]
+    pub bank_checked: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,6 +268,10 @@ pub enum Place {
     Ram,
     Resident(String),
     Paged(String),
+    /// Paged code of a code bank (PG-4), by its name.
+    Bank(String),
+    /// Code in lent RAM (02 §3.8).
+    Overlay,
 }
 
 /// `hot.toml` `resident_constants` (PG-2b): the small plain constants a
@@ -286,12 +306,17 @@ pub fn cluster_constants(g: &Graph, places: &mut [Place], hot: &[Cluster]) -> (u
     (n_secs, bytes)
 }
 
-/// Resolve the hard roots to nodes: `(pattern, nodes)`.
+/// Resolve the hard roots to nodes: `(pattern, nodes)`. A root of a
+/// firmware feature is written with a leading `?`
+/// ([`rules::optional_pattern`]) and left out when the build has no such
+/// function; its address must be taken (a handler), so that it cannot
+/// have been inlined away.
 pub fn resolve_roots(g: &Graph, rules: &Rules) -> Vec<(String, Vec<usize>)> {
     rules
         .roots
         .iter()
-        .map(|r| {
+        .filter_map(|r| {
+            let (may_be_absent, r) = rules::optional_pattern(r);
             let nodes: Vec<usize> = if r == "@vectors" {
                 let mut v: Vec<usize> =
                     g.vector_targets(&rules.vector_skip).into_iter().map(|(_, n)| n).collect();
@@ -302,12 +327,12 @@ pub fn resolve_roots(g: &Graph, rules: &Rules) -> Vec<(String, Vec<usize>)> {
                 (0..g.nodes.len())
                     .filter(|&n| {
                         g.nodes[n].symbols.iter().any(|s| {
-                            s.name == *r || rules::symbol_matches(r, &crate::linkgraph::demangle(&s.name))
+                            s.name == r || rules::symbol_matches(r, &crate::linkgraph::demangle(&s.name))
                         })
                     })
                     .collect()
             };
-            (r.clone(), nodes)
+            (!may_be_absent || !nodes.is_empty()).then(|| (r.to_string(), nodes))
         })
         .collect()
 }
@@ -337,7 +362,7 @@ fn unmovable(g: &Graph, n: usize, unique: &BTreeMap<&str, usize>) -> Option<&'st
 /// literals, `.rodata.str*`; constant pools, `.rodata.cst*`): one
 /// linker-generated section per name, which a pass-2 script rule places
 /// whole like any other input section.
-fn merged(s: &crate::linkmap::InputSection) -> bool {
+pub fn merged(s: &crate::linkmap::InputSection) -> bool {
     s.file == "<internal>" && (s.name.starts_with(".rodata.str") || s.name.starts_with(".rodata.cst"))
 }
 
@@ -493,7 +518,8 @@ pub struct Plan {
     pub nro: u32,
     /// Where the `hot.toml` clusters of code went.
     pub clusters: Vec<ClusterInfo>,
-    /// Bytes left empty before `starts_over` clusters.
+    /// Whole lines left empty before clusters with a place (`at_lines`,
+    /// `starts_over`): nothing was left to fill them.
     pub padding: u32,
     /// Bytes of unclustered code placed in the line before a cluster's
     /// start.
@@ -501,6 +527,9 @@ pub struct Plan {
     /// Bytes of constants at the start of each of the first cold groups
     /// (shared constants' groups, [`pack_cold_sharing`]); empty for none.
     pub shared: Vec<u32>,
+    /// The code banks (02 §3.7) and their map for the pager.
+    pub bank_code: Vec<Bank>,
+    pub banks: Banks,
 }
 
 impl Plan {
@@ -513,6 +542,11 @@ impl Plan {
         for (g, (secs, _)) in self.all_groups().enumerate() {
             for &(n, off) in secs {
                 m.insert(n, ro_page_va(2 * g as u32) + off);
+            }
+        }
+        for (b, bank) in self.bank_code.iter().enumerate() {
+            for &(n, off) in &bank.code {
+                m.insert(n, bank_va(b as u32) + off);
             }
         }
         m
@@ -602,6 +636,71 @@ fn phys_lines(c: &ClusterInfo) -> Vec<u32> {
     (first..=last).map(|l| l % PHYS_LINES).collect()
 }
 
+/// Decoders whose per-block code cannot lie clear of the playback's
+/// clusters, and why. Every other one must ([`decoder_problems`],
+/// [`decoder_overlaps`]).
+pub const DECODERS_ALONE: [(&str, &str); 2] = [
+    ("aac", "20.5 KB per block: with play-pcm and play-block (16 lines) more than the 32 lines"),
+    ("opus", "25.8 KB (SILK) to 50.6 KB (hybrid) per block: the cache or more by itself"),
+];
+/// What runs with every decoder in every block.
+const EVERY_BLOCK: [&str; 2] = ["play-pcm", "play-block"];
+
+/// The codec of a decoder's per-block function (`<orpheus_codec_wav::
+/// WavDecoder as orpheus_audio::decoder::Decoder>::decode`).
+fn decoder_of(symbol: &str) -> Option<&str> {
+    let s = symbol.strip_prefix("<orpheus_codec_")?;
+    s.ends_with(" as orpheus_audio::decoder::Decoder>::decode").then(|| s.split("::").next())?
+}
+
+/// `hot.toml`: each of `codecs` has its decoder's per-block function in a
+/// cluster that `fits_with` the playback's, or stands in
+/// [`DECODERS_ALONE`].
+#[cfg(test)]
+fn decoder_problems(hot: &[Cluster], codecs: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in codecs.iter().filter(|c| !DECODERS_ALONE.iter().any(|(n, _)| n == c)) {
+        match hot.iter().find(|h| h.symbols.iter().any(|s| decoder_of(s) == Some(c.as_str()))) {
+            None => out.push(format!("{c}: its Decoder::decode is in no cluster, its place is chance")),
+            Some(h) => out.extend(
+                EVERY_BLOCK
+                    .iter()
+                    .filter(|&&e| !h.fits_with.iter().any(|f| f == e))
+                    .map(|e| format!("{c}: cluster {} does not name {e} in fits_with", h.name)),
+            ),
+        }
+    }
+    out
+}
+
+/// The built layout: a decoder's per-block function that shares physical
+/// lines with what runs with it in every block (each pass then loads both
+/// from the NOR), but for [`DECODERS_ALONE`].
+pub fn decoder_overlaps(layout: &Layout) -> Vec<String> {
+    let lines =
+        |va: u32, bytes: u32| phys_lines(&ClusterInfo { name: String::new(), sections: 0, va, bytes });
+    let mut out = Vec::new();
+    for s in &layout.sections {
+        let Some(c) = decoder_of(&s.symbol).filter(|c| !DECODERS_ALONE.iter().any(|(n, _)| n == c)) else {
+            continue;
+        };
+        if !(CODE_WIN..CODE_WIN + 0x10_0000).contains(&s.addr) {
+            continue;
+        }
+        let mine = lines(s.addr, s.size);
+        for p in layout.clusters.iter().filter(|p| EVERY_BLOCK.contains(&p.name.as_str())) {
+            let n = lines(p.va, p.bytes).iter().filter(|l| mine.contains(l)).count();
+            if n > 0 {
+                out.push(format!(
+                    "decoder {c}: its decode shares {n} physical line(s) of the code cache with {}",
+                    p.name
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// `fits_with` (hot.toml): a cluster and the clusters it runs with must
 /// not share a physical line (AU-PERF: lines that share one evict each
 /// other on every pass). One warning per offending pair or cluster.
@@ -642,6 +741,11 @@ pub fn fit_warnings(hot: &[Cluster], placed: &[ClusterInfo]) -> Vec<String> {
     }
     out
 }
+
+/// The most a cluster's place may leave empty: with `usb-audio` on, a
+/// cluster 16 B longer than its ten lines moved the next one and left 31 KB
+/// empty, which only a line of the log said (2026-12-25).
+const MAX_HOLE: u32 = 16 * LINE_SIZE;
 
 fn align_up(v: u32, a: u32) -> u32 {
     let a = a.max(1);
@@ -703,6 +807,13 @@ pub fn place_cold(
     Ok(p)
 }
 
+/// Pages of the code window for common code: all but the bank window, when
+/// a bank has code.
+fn code_pages_max(places: &[Place], rules: &Rules) -> u32 {
+    let banked = places.iter().any(|p| matches!(p, Place::Bank(_)));
+    MAX_CODE_PAGES - if banked { rules.banks.window_pages } else { 0 }
+}
+
 /// [`place_cold`] with `reserve` code pages kept free (and a constants'
 /// group shared with cold code when `share`).
 #[allow(clippy::too_many_arguments)]
@@ -716,12 +827,13 @@ fn place_cold_reserving(
     reserve: u32,
     share: bool,
 ) -> Result<(Plan, BTreeSet<usize>)> {
+    let max = code_pages_max(places, rules);
     let pack_cold =
         |g: &Graph, places: &[Place], hot: &[Cluster], crates: &[String], cold: &BTreeSet<usize>| {
-            pack_cold_sharing(g, places, hot, crates, cold, share)
+            pack_cold_sharing(g, places, hot, crates, cold, share, max)
         };
     let mut plan = pack_cold(g, places, hot, crates, cold)?;
-    let cap = (MAX_CODE_PAGES - reserve) * PAGE_SIZE;
+    let cap = (max - reserve) * PAGE_SIZE;
     let rank = |n: usize| rules.cold.symbol_rank(&g.nodes[n]).unwrap_or(0);
     let mut warm: Vec<usize> = cold.iter().copied().collect();
     warm.sort_by(|&a, &b| rank(b).cmp(&rank(a)).then(g.nodes[a].addr.cmp(&g.nodes[b].addr)));
@@ -815,7 +927,7 @@ pub fn pack_cold(
     crates: &[String],
     cold: &BTreeSet<usize>,
 ) -> Result<Plan> {
-    pack_cold_sharing(g, places, hot, crates, cold, false)
+    pack_cold_sharing(g, places, hot, crates, cold, false, MAX_CODE_PAGES)
 }
 
 /// [`pack_cold`]; with `share`, the constants' group with the most room
@@ -832,6 +944,7 @@ pub fn pack_cold_sharing(
     crates: &[String],
     cold: &BTreeSet<usize>,
     share: bool,
+    max_code_pages: u32,
 ) -> Result<Plan> {
     let paged = |k: Kind| -> Vec<usize> {
         (0..g.nodes.len())
@@ -882,7 +995,30 @@ pub fn pack_cold_sharing(
             // that fits it (2026-11-26: 7,458 B of what 18 clusters left
             // empty). It shares a line only with the end of the
             // cluster before, so it evicts nothing that cluster does not.
-            let line_end = align_up(cur, LINE_SIZE);
+            // With `at_lines` or `starts_over` also the whole lines up to
+            // the cluster's place (PG-4: 8 KB empty, 34 KB of code named
+            // in clusters only to fill such holes, 7.8 KB of it `[cold]`
+            // code that then could not leave the window).
+            let mut line_end = align_up(cur, LINE_SIZE);
+            let want = match cluster.map(|ci| &hot[ci]) {
+                Some(Cluster { at_lines: Some([a, b]), starts_over: None, .. }) if *a.max(b) < PHYS_LINES => {
+                    Some(*a)
+                }
+                Some(Cluster { at_lines: Some(_), name, .. }) => {
+                    bail!("cluster {name}: at_lines are lines 0-{}, without starts_over", PHYS_LINES - 1)
+                }
+                Some(Cluster { starts_over: Some(over), name, .. }) => {
+                    let Some(o) = plan.clusters.iter().find(|c| c.name == *over) else {
+                        bail!("cluster {name}: starts_over `{over}` is not a cluster placed before it");
+                    };
+                    Some((o.va - CODE_WIN) / LINE_SIZE % PHYS_LINES)
+                }
+                _ => None,
+            };
+            if let Some(want) = want {
+                let have = line_end / LINE_SIZE % PHYS_LINES;
+                line_end += (want + PHYS_LINES - have) % PHYS_LINES * LINE_SIZE;
+            }
             let mut i = 0;
             while cur < line_end && i < fillers.len() {
                 let f = fillers[i];
@@ -896,19 +1032,15 @@ pub fn pack_cold_sharing(
                 }
                 i += 1;
             }
-            cur = align_up(cur, LINE_SIZE);
-            if let Some(ci) = cluster
-                && let Some(over) = &hot[ci].starts_over
-            {
-                let Some(o) = plan.clusters.iter().find(|c| c.name == *over) else {
-                    bail!("cluster {}: starts_over `{over}` is not a cluster placed before it", hot[ci].name);
-                };
-                let want = (o.va - CODE_WIN) / LINE_SIZE % PHYS_LINES;
-                let have = cur / LINE_SIZE % PHYS_LINES;
-                let pad = (want + PHYS_LINES - have) % PHYS_LINES;
-                plan.padding += pad * LINE_SIZE;
-                cur += pad * LINE_SIZE;
+            let hole = line_end - align_up(cur, LINE_SIZE);
+            if hole > MAX_HOLE {
+                bail!(
+                    "{hole} B of the code window stay empty before cluster {}: no code of no cluster is left to fill them (at most {MAX_HOLE}); place the cluster elsewhere in hot.toml",
+                    cluster.map_or("", |ci| hot[ci].name.as_str())
+                );
             }
+            plan.padding += hole;
+            cur = line_end;
         }
         let s = &g.nodes[n];
         cur = align_up(cur, s.align);
@@ -930,14 +1062,27 @@ pub fn pack_cold_sharing(
         prev = cluster;
         cur += s.size;
     }
+    for c in &plan.clusters {
+        let Some([a, b]) = hot.iter().find(|h| h.name == c.name).and_then(|h| h.at_lines) else { continue };
+        let (has, may) = (c.bytes.div_ceil(LINE_SIZE), (b + PHYS_LINES - a) % PHYS_LINES + 1);
+        if has > may {
+            bail!(
+                "cluster {} is {} B, {} B more than the {may} lines {a} to {b} it may take (hot.toml, at_lines): take a rare function out, or find it another place",
+                c.name,
+                c.bytes,
+                c.bytes - may * LINE_SIZE
+            );
+        }
+    }
     plan.code_size = cur;
     plan.ncode = cur.div_ceil(PAGE_SIZE);
-    if plan.ncode > MAX_CODE_PAGES {
+    if plan.ncode > max_code_pages {
         bail!(
-            "paged code needs {} pages ({} B), the code window holds {MAX_CODE_PAGES} ({} B)",
+            "paged code needs {} pages ({} B, {} of it left empty before clusters with a place of their own), the code window holds {max_code_pages} ({} B) beside the banks",
             plan.ncode,
             cur,
-            MAX_CODE_PAGES * PAGE_SIZE
+            plan.padding,
+            max_code_pages * PAGE_SIZE
         );
     }
     // Small constants that refer to each other (a table of pointers and
@@ -1123,14 +1268,30 @@ pub fn pack_cold_sharing(
 }
 
 /// The pass-2 linker script.
-pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
+pub fn script(g: &Graph, plan: &Plan, over: Option<(&Overlay, u32)>, script_dir: &Path, bin: &str) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "/* Generated by `cargo xtask pagelink` for {bin}; do not edit. */");
     let _ = writeln!(s, "INCLUDE \"{}\"", script_dir.join("memory.ld").display());
     let _ = writeln!(s, "__orpheus_code_pages = {};", plan.ncode);
     let _ = writeln!(s, "__orpheus_rodata_pages = {};", plan.nro);
     let _ = writeln!(s, "__orpheus_rodata_code_pages = {};", plan.nro_code);
+    if over.is_none() {
+        s.push_str("__ovl_uac_start = 0;\n__ovl_uac_end = 0;\n");
+    }
     s.push_str("SECTIONS\n{\n");
+    if let Some((o, at)) = over {
+        let _ = writeln!(
+            s,
+            "    /* in lent RAM, over the mode pool */\n    {} {at:#010x} :\n    {{",
+            overlay::OUT
+        );
+        s.push_str("        __ovl_uac_start = .;\n");
+        for &(n, off) in &o.code {
+            let _ = writeln!(s, "        . = {:#010x};\n        *(\"{}\")", at + off, g.nodes[n].name);
+        }
+        let _ =
+            writeln!(s, "        . = {:#010x};\n        __ovl_uac_end = .;\n    }} > OVERLAY", at + o.size);
+    }
     if !plan.code.is_empty() {
         let _ = writeln!(s, "    {CODE_OUT} {:#010x} :\n    {{", code_page_va(0));
         let mut end = 0;
@@ -1176,6 +1337,15 @@ pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
         }
         s.push_str("    } > PAGED_RO\n");
     }
+    for (b, bank) in plan.bank_code.iter().enumerate() {
+        let name = banks::section_name(b);
+        let base = bank_va(b as u32);
+        let _ = writeln!(s, "    /* bank {} */\n    {name} {base:#010x} :\n    {{", bank.name);
+        for &(n, off) in &bank.code {
+            let _ = writeln!(s, "        . = {:#010x};\n        *(\"{}\")", base + off, g.nodes[n].name);
+        }
+        s.push_str("    } > PAGED_BANK\n");
+    }
     s.push_str("}\n");
     let _ = writeln!(s, "INCLUDE \"{}\"", script_dir.join("layout.ld").display());
     if !plan.code.is_empty() {
@@ -1183,6 +1353,14 @@ pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
             s,
             "ASSERT(SIZEOF({CODE_OUT}) == {:#x}, \"pagelink: {CODE_OUT} differs from the plan\");",
             plan.code_size
+        );
+    }
+    for (b, bank) in plan.bank_code.iter().enumerate() {
+        let name = banks::section_name(b);
+        let _ = writeln!(
+            s,
+            "ASSERT(SIZEOF({name}) == {:#x}, \"pagelink: {name} differs from the plan\");",
+            bank.size
         );
     }
     for (gi, (secs, used)) in plan.all_groups().enumerate() {
@@ -1209,6 +1387,10 @@ pub struct Extracted {
     pub entry: u32,
     pub code: Vec<u8>,
     pub groups: BTreeMap<u32, Vec<u8>>,
+    /// The code banks' bytes, by number.
+    pub banks: BTreeMap<usize, Vec<u8>>,
+    /// The overlay: where it runs, its bytes (none: empty).
+    pub overlay: (u32, Vec<u8>),
     pub text: u32,
     pub rodata: u32,
     pub data: u32,
@@ -1228,7 +1410,10 @@ pub fn extract(elf: &Path) -> Result<Extracted> {
             continue;
         }
         let nobits = matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls);
-        if SRAM0.contains(&addr) {
+        if name == overlay::OUT {
+            // Linked over the mode pool: no part of the resident image.
+            x.overlay = (addr, sec.data()?.to_vec());
+        } else if SRAM0.contains(&addr) {
             if nobits {
                 if name != ".stack" {
                     x.bss += size;
@@ -1243,6 +1428,8 @@ pub fn extract(elf: &Path) -> Result<Extracted> {
             chunks.push((addr, sec.data()?.to_vec()));
         } else if name == CODE_OUT {
             x.code = sec.data()?.to_vec();
+        } else if let Some(b) = name.strip_prefix(".pb_b") {
+            x.banks.insert(b.parse().context("bank number")?, sec.data()?.to_vec());
         } else if let Some(gi) = name.strip_prefix(".pr_g").or_else(|| name.strip_prefix(".px_g")) {
             // A shared group (`pack_cold_sharing`) comes as two sections,
             // its constants and its code: each at its offset in the group.
@@ -1270,9 +1457,10 @@ pub fn extract(elf: &Path) -> Result<Extracted> {
     Ok(x)
 }
 
-/// Page store: code pages, then rodata pages; unused bytes 0xFF.
-pub fn page_store(x: &Extracted, ncode: u32, nro: u32) -> Result<Vec<u8>> {
-    let mut store = vec![0xFFu8; ((ncode + nro) * PAGE_SIZE) as usize];
+/// Page store: code pages, rodata pages, then each bank's; unused bytes
+/// 0xFF.
+pub fn page_store(x: &Extracted, ncode: u32, nro: u32, banks: &Banks) -> Result<Vec<u8>> {
+    let mut store = vec![0xFFu8; ((ncode + nro + banks.total()) * PAGE_SIZE) as usize];
     if x.code.len() > (ncode * PAGE_SIZE) as usize {
         bail!("{CODE_OUT} is {} bytes, more than {ncode} pages", x.code.len());
     }
@@ -1285,23 +1473,35 @@ pub fn page_store(x: &Extracted, ncode: u32, nro: u32) -> Result<Vec<u8>> {
         }
         store[off..end].copy_from_slice(data);
     }
+    for (&b, data) in &x.banks {
+        let pages = banks.size.get(b).map_or(0, |&p| u32::from(p));
+        if data.len() > (pages * PAGE_SIZE) as usize {
+            bail!("bank {b} is {} bytes, more than {pages} pages", data.len());
+        }
+        let off = (orpheus_pager::Page::Bank(b as u8, 0).store_index(ncode, nro, banks) * PAGE_SIZE) as usize;
+        store[off..off + data.len()].copy_from_slice(data);
+    }
     Ok(store)
 }
 
 /// The `"YFW1"` slot image: header sector, resident image, page store
-/// (sector aligned).
+/// (sector aligned), the overlay's page if there is one.
 pub fn slot_image(
     resident: &[u8],
     entry: u32,
     store: &[u8],
     (ncode, nro, nro_code): (u32, u32, u32),
+    banks: &Banks,
+    (overlay_addr, overlay): (u32, &[u8]),
     layout: u32,
 ) -> (Vec<u8>, SlotHeader) {
+    assert!(overlay.len() <= PAGE_SIZE as usize);
     let resident_off = SECTOR;
     let pages_off = align_up(resident_off + resident.len() as u32, SECTOR);
     let mut id = Sha256::new();
     id.update(resident);
     id.update(store);
+    id.update(overlay);
     let digest = id.finalize();
     let mut build_id = [0u8; 16];
     build_id.copy_from_slice(&digest[..16]);
@@ -1321,11 +1521,21 @@ pub fn slot_image(
         verified: 0xFFFF_FFFF,
         build_id,
         rodata_code_pages: nro_code,
+        bank_first: banks.first,
+        bank_window: banks.pages,
+        bank_pages: banks.size,
+        overlay_addr: if overlay.is_empty() { 0 } else { overlay_addr },
+        overlay_len: overlay.len() as u32,
+        overlay_crc: if overlay.is_empty() { 0 } else { crc32(overlay) },
     };
     let mut img = vec![0xFFu8; pages_off as usize + store.len()];
+    if let Some(at) = h.overlay_off() {
+        img.resize((at + PAGE_SIZE) as usize, 0xFF);
+        img[at as usize..at as usize + overlay.len()].copy_from_slice(overlay);
+    }
     img[..orpheus_proto::slot::HEADER_SIZE].copy_from_slice(&h.to_bytes());
     img[resident_off as usize..resident_off as usize + resident.len()].copy_from_slice(resident);
-    img[pages_off as usize..].copy_from_slice(store);
+    img[pages_off as usize..pages_off as usize + store.len()].copy_from_slice(store);
     (img, h)
 }
 
@@ -1344,12 +1554,17 @@ pub fn run(o: &Options) -> Result<Layout> {
     let script_dir = saved.script_dir()?;
 
     // Pass 1.
-    saved.link(None, &a.flat_elf, &a.flat_map)?;
+    saved.link(None, &a.flat_elf, &a.flat_map, false)?;
     let map1 = linkmap::parse(&std::fs::read_to_string(&a.flat_map)?)?;
     let g1 = Graph::load(&a.flat_elf, map1)?;
     let mut rules = Rules::load(&root().join("resident.toml"), &o.bin)?;
     rules.paged.symbols.extend(o.force_paged.iter().cloned());
-    let hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    let mut hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    for (c, n, bytes) in rules::resolve_constants(&g1, &mut hot) {
+        log(&format!(
+            "  cluster {c}: {n} constants of its code and tables ({bytes} B, hot.toml constants_of)"
+        ));
+    }
     let roots = resolve_roots(&g1, &rules);
     let (mut places, mut warnings) = classify(&g1, &rules, &roots);
     let (nc, nc_bytes) = cluster_constants(&g1, &mut places, &hot);
@@ -1377,17 +1592,39 @@ pub fn run(o: &Options) -> Result<Layout> {
             g1.unresolved[0]
         ));
     }
+    let over = overlay::plan(&g1, &mut places, &rules, &roots)?;
+    let (bank_code, bank_warnings) = banks::assign(&g1, &mut places, &rules, &hot)?;
+    warnings.extend(bank_warnings);
     let crates1 = crates(&g1);
     let (cold_all, cold_warnings) = cold_set(&g1, &places, &rules, &hot);
     warnings.extend(cold_warnings);
-    let (plan, cold) = place_cold(&g1, &places, &hot, &crates1, &rules, &cold_all)?;
+    let (mut plan, cold) = place_cold(&g1, &places, &hot, &crates1, &rules, &cold_all)?;
+    plan.banks = banks::map(&bank_code, &rules.banks);
+    plan.bank_code = bank_code;
     warnings.extend(fit_warnings(&hot, &plan.clusters));
 
     // Pass 2.
-    std::fs::write(&a.script, script(&g1, &plan, &script_dir, &o.bin))?;
-    saved.link(Some(&a.script), &a.elf, &a.map)?;
+    // The overlay lies in the pool, and where that is only the link shows:
+    // again until both agree (the overlay's place moves nothing else).
+    let mut at = over.as_ref().map(|_| SRAM0.start + 0x1_0000);
+    for turn in 0.. {
+        let ovl = over.as_ref().zip(at);
+        std::fs::write(&a.script, script(&g1, &plan, ovl, &script_dir, &o.bin))?;
+        saved.link(Some(&a.script), &a.elf, &a.map, over.is_some())?;
+        let Some((v, at)) = over.as_ref().zip(at.as_mut()) else { break };
+        let want = overlay::place(overlay::symbol(&a.elf, "__pool_start")?, v.size)?;
+        if *at == want {
+            break;
+        }
+        if turn == 3 {
+            bail!("the overlay finds no place: linked at {at:#x}, wanted at {want:#x}");
+        }
+        *at = want;
+    }
     let map2 = linkmap::parse(&std::fs::read_to_string(&a.map)?)?;
     let g2 = Graph::load(&a.elf, map2)?;
+
+    overlay::check(&a.elf, &g2, over.as_ref())?;
 
     // The final placement must be the plan.
     let planned = plan.addresses();
@@ -1431,10 +1668,20 @@ pub fn run(o: &Options) -> Result<Layout> {
     }
 
     // Images.
-    let x = extract(&a.elf)?;
-    let store = page_store(&x, plan.ncode, plan.nro)?;
-    let (slot, header) =
-        slot_image(&x.resident, x.entry, &store, (plan.ncode, plan.nro, plan.nro_code), o.layout);
+    let mut x = extract(&a.elf)?;
+    let bank_branches = banks::patch(&a.elf, &plan.banks, &mut x.banks)?;
+    let bank_checked = banks::verify(&g2, &plan.banks, &x.banks)?;
+    warnings.extend(banks::cross_calls(&g2));
+    let store = page_store(&x, plan.ncode, plan.nro, &plan.banks)?;
+    let (slot, header) = slot_image(
+        &x.resident,
+        x.entry,
+        &store,
+        (plan.ncode, plan.nro, plan.nro_code),
+        &plan.banks,
+        (x.overlay.0, &x.overlay.1),
+        o.layout,
+    );
     std::fs::write(&a.resident, &x.resident)?;
     std::fs::write(&a.pages, &store)?;
     std::fs::write(&a.yfw, &slot)?;
@@ -1462,19 +1709,21 @@ pub fn run(o: &Options) -> Result<Layout> {
                     ("paged", format!("{tag}:{r}"))
                 }
                 Some(Place::Paged(r)) => ("paged", r.clone()),
+                Some(Place::Bank(b)) => ("paged", format!("bank:{b}")),
+                Some(Place::Overlay) => ("overlay", "in lent RAM (02 §3.8)".into()),
                 Some(Place::Resident(r)) => ("resident", r.clone()),
                 Some(Place::Ram) | None if kind == Kind::Ram => ("ram", String::new()),
                 _ => ("resident", "fixed:not in pass 1".into()),
             };
-            let (page, store_offset) = match orpheus_pager::Page::of(s.addr) {
-                Some(p @ orpheus_pager::Page::Code(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                Some(p @ orpheus_pager::Page::Rodata(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                None => (None, None),
+            let at = orpheus_pager::Page::of(s.addr);
+            // A bank's page: counted over all banks, as in the store.
+            let number = |p: orpheus_pager::Page| match p {
+                orpheus_pager::Page::Code(n) | orpheus_pager::Page::Rodata(n) => u32::from(n),
+                b @ orpheus_pager::Page::Bank(..) => b.store_index(0, 0, &plan.banks),
             };
+            let page = at.map(number);
+            let store_offset =
+                at.map(|p| p.store_index(plan.ncode, plan.nro, &plan.banks) * PAGE_SIZE + (s.addr - p.va()));
             SectionInfo {
                 section: s.name.clone(),
                 symbol: g2.label(m),
@@ -1489,6 +1738,7 @@ pub fn run(o: &Options) -> Result<Layout> {
             }
         })
         .collect();
+    let code_max = MAX_CODE_PAGES - u32::from(plan.banks.pages);
     let mut groups = Vec::new();
     if !plan.code.is_empty() {
         groups.push(GroupInfo {
@@ -1496,7 +1746,7 @@ pub fn run(o: &Options) -> Result<Layout> {
             kind: "code".into(),
             va: code_page_va(0),
             size: plan.code_size,
-            capacity: MAX_CODE_PAGES * PAGE_SIZE,
+            capacity: code_max * PAGE_SIZE,
             first_page: 0,
             pages: plan.ncode,
         });
@@ -1526,7 +1776,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         .filter(|&&(n, _)| g1.kinds[n] == Kind::Code)
         .map(|&(n, _)| g1.nodes[n].size)
         .sum();
-    let code_free = (MAX_CODE_PAGES * PAGE_SIZE).saturating_sub(plan.code_size);
+    let code_free = (code_max * PAGE_SIZE).saturating_sub(plan.code_size);
     let cold_back: u32 = cold_all.difference(&cold).map(|&n| g1.nodes[n].size).sum();
     let rodata_used: u32 = plan.all_groups().map(|(_, u)| *u).sum();
     let rodata_free = (MAX_RO_GROUPS * RO_GROUP_SIZE).saturating_sub(rodata_used);
@@ -1537,6 +1787,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         elf: a.elf.display().to_string(),
         map: a.map.display().to_string(),
         build_id: hex_id(&header.build_id),
+        features: saved.features.clone(),
         slot: SlotInfo {
             layout: if o.layout == LAYOUT_FULL { "full".into() } else { "dual".into() },
             bytes: slot.len() as u32,
@@ -1559,7 +1810,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         pages: PagesInfo {
             code: plan.ncode,
             rodata: plan.nro,
-            code_max: MAX_CODE_PAGES,
+            code_max,
             rodata_max: MAX_RO_PAGES,
             code_bytes,
             rodata_bytes,
@@ -1574,6 +1825,10 @@ pub fn run(o: &Options) -> Result<Layout> {
             cold_back,
             rodata_free,
             code_room,
+            bank_window: u32::from(plan.banks.pages),
+            banks: banks::report(&g2, &plan.bank_code, &rules.banks),
+            bank_branches,
+            bank_checked,
         },
         groups,
         clusters: plan.clusters.clone(),
@@ -1608,7 +1863,7 @@ pub fn print_summary(l: &Layout) {
         l.slot.layout
     ));
     if l.pages.code_padding > 0 {
-        log(&format!("  code window left empty before starts_over clusters: {} B", l.pages.code_padding));
+        log(&format!("  code window left empty before clusters with a place: {} B", l.pages.code_padding));
     }
     let window = l.pages.code_max * PAGE_SIZE;
     let used = l.groups.iter().find(|g| g.kind == "code").map_or(0, |g| g.size);
@@ -1625,6 +1880,31 @@ pub fn print_summary(l: &Layout) {
         log(&format!(
             "  warning: room for code {} B is below {ROOM_WARN_BYTES} B (`size --check` fails below budgets.toml code_room_min_bytes)",
             l.pages.code_room
+        ));
+    }
+    if l.bin == "firmware" {
+        log(&crate::size::slot_line(l));
+        log(&crate::size::common_line(l));
+    }
+    for b in &l.pages.banks {
+        let from: Vec<String> = b.calls_from.iter().map(|(w, n)| format!("{n} from {w}")).collect();
+        log(&format!(
+            "  bank {}: {} B of {} ({} named, {} only they reach), {} B free; {} entries ({} through tables), direct calls {}",
+            b.name,
+            b.bytes,
+            l.pages.bank_window * PAGE_SIZE,
+            b.named,
+            b.absorbed,
+            b.free,
+            b.entries.len(),
+            b.pointers.len(),
+            if from.is_empty() { "none".into() } else { from.join(", ") }
+        ));
+    }
+    if l.pages.bank_window > 0 {
+        log(&format!(
+            "  banks: {} branches encoded for the bank window, {} checked there",
+            l.pages.bank_branches, l.pages.bank_checked
         ));
     }
     if l.pages.cold > 0 {
@@ -1667,15 +1947,29 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let force_paged: Vec<String> =
         args.value("paged").map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default();
     let features = args.value("features");
+    // (Without a build the image is as old as the binary.)
+    let compiled = crate::savedlink::profile_dir(release).join(&bin).metadata().and_then(|m| m.modified());
+    if no_build && features.is_some() {
+        bail!("--no-build links what was compiled last; --features needs a build");
+    }
+    // A failed build leaves no older image to stage.
+    let _ = std::fs::remove_file(artefacts(&bin).yfw);
+    let building = crate::buildstate::begin(&bin, compiled.ok().filter(|_| no_build))?;
     if !no_build {
         let pkg = if bin == "firmware" { "firmware".to_string() } else { bin.clone() };
-        crate::build::cargo_build(&pkg, &bin, release, features.as_deref())?;
+        crate::buildstate::build(&pkg, &bin, release, features.as_deref())?;
     }
+    let inputs = crate::buildstate::inputs(&bin, release)?;
     let l = run(&Options { bin, release, layout, force_paged, name: None })?;
     print_summary(&l);
+    building.done(inputs)?;
     Ok(format!(
-        "ok, resident {} B, {} code + {} rodata pages, slot {} B",
-        l.resident.image_bytes, l.pages.code, l.pages.rodata, l.slot.bytes
+        "ok, resident {} B, {} code + {} rodata pages, slot {} B; features {}",
+        l.resident.image_bytes,
+        l.pages.code,
+        l.pages.rodata,
+        l.slot.bytes,
+        if l.features.is_empty() { "none".into() } else { l.features.join(",") }
     ))
 }
 
@@ -1826,7 +2120,7 @@ sections = [".rodata.cst4"]
         // Mergeable input the linker did not merge cannot move.
         assert_eq!(p[9], Place::Resident("fixed:mergeable".into()));
         let plan = pack(&g, &p, &[], &crates(&g)).unwrap();
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         assert!(s.contains(".pr_g0 0x00300000 :\n    {\n"), "{s}");
         assert!(s.contains("*(\".rodata.str1.1\")"), "{s}");
         assert!(!s.contains("*(\".rodata.cst4\")"), "{s}");
@@ -1876,7 +2170,7 @@ sections = [".rodata.cst4"]
             (plan.clusters[0].bytes, plan.clusters[1].va, plan.clusters[1].bytes),
             (700, CODE_WIN + 1024, 900)
         );
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         assert!(s.contains("*(\".text.a1\")\n        *(\".text.c300\")\n        . = ALIGN(0x400);\n        *(\".text.b1\")"), "{s}");
     }
 
@@ -1886,10 +2180,18 @@ sections = [".rodata.cst4"]
         let r = rules();
         let roots = resolve_roots(&g, &r);
         assert_eq!(roots, vec![("root_fn".to_string(), vec![0])]);
+        // An optional root counts when it is there and is left out when not.
+        let some = Rules::parse("roots = [\"?root_fn\", \"?gone\", \"lost\"]\n", "t").unwrap();
+        assert_eq!(
+            resolve_roots(&g, &some),
+            vec![("root_fn".to_string(), vec![0]), ("lost".to_string(), vec![])]
+        );
         let (p, w) = classify(&g, &r, &roots);
         let reason = |i: usize| match &p[i] {
             Place::Resident(s) | Place::Paged(s) => s.clone(),
             Place::Ram => "ram".into(),
+            Place::Bank(b) => format!("bank {b}"),
+            Place::Overlay => "overlay".into(),
         };
         assert_eq!(reason(0), "closure:root_fn");
         assert_eq!(reason(1), "closure:root_fn -> app::helper");
@@ -1904,6 +2206,88 @@ sections = [".rodata.cst4"]
         assert_eq!(p[8], Place::Ram);
         assert_eq!(p[9], Place::Paged("default".into()));
         assert_eq!(w.len(), 2, "{w:?}");
+    }
+
+    /// 2026-12-25: the WAV decoder was in no cluster; in one image its
+    /// `decode` met the playback's per-block code on up to 7 physical
+    /// lines, in the next on 3. Every decoder in crates/codecs has a
+    /// cluster clear of `play-pcm` and `play-block`, or a reason
+    /// (`DECODERS_ALONE`); `xtask stack --check` looks at the built layout.
+    #[test]
+    fn regress_wav_decoder_in_no_cluster() {
+        let root = crate::util::root();
+        let mut codecs = Vec::new();
+        for d in std::fs::read_dir(root.join("crates/codecs")).unwrap() {
+            let d = d.unwrap();
+            let Ok(files) = std::fs::read_dir(d.path().join("src")) else { continue };
+            let imp = files.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok());
+            if imp.into_iter().any(|t| t.contains("impl<'a> Decoder<'a> for ")) {
+                codecs.push(d.file_name().into_string().unwrap());
+            }
+        }
+        assert!(codecs.len() >= 10, "{codecs:?}");
+        for (n, _) in DECODERS_ALONE {
+            assert!(codecs.iter().any(|c| c == n), "no codec {n} any more");
+        }
+        let mut hot = rules::load_hot(&root.join("hot.toml"), "firmware").unwrap();
+        assert_eq!(decoder_problems(&hot, &codecs), Vec::<String>::new());
+        hot.retain(|c| c.name != "wav-frame");
+        assert_eq!(decoder_problems(&hot, &codecs).len(), 1);
+    }
+
+    /// What makes a page fault impossible while the NOR erases or programs,
+    /// wherever the caller's code lies (cold, in a bank): the whole time the
+    /// chip is busy is inside `atj2157_hal::nor`, with interrupts masked, and
+    /// that module is a residency root (`check-resident` follows it). The
+    /// functions that send commands are private to it.
+    #[test]
+    fn the_nor_driver_is_a_residency_root() {
+        let r = crate::util::root();
+        let rules = Rules::load(&r.join("resident.toml"), "firmware").unwrap();
+        assert!(rules.roots.iter().any(|p| p == "atj2157_hal::nor::*"), "{:?}", rules.roots);
+        assert!(rules.paged.symbols.iter().all(|p| !p.contains("nor::")), "{:?}", rules.paged);
+        let src = std::fs::read_to_string(r.join("fw/atj2157-hal/src/nor.rs")).unwrap();
+        for f in ["send(bytes", "command(c", "cs_low()", "cs_low_continue()", "wait_ready(max"] {
+            assert!(src.contains(&format!("\nfn {f}")), "{f} is not private to the driver");
+        }
+        // (The one place each that lets the chip write: every caller, the first
+        // installation's too, goes through them.)
+        assert_eq!(src.matches("command(0x06)").count(), 2);
+        for f in ["erase_raw", "program_raw"] {
+            let at = src.find(&format!("\nfn {f}(")).unwrap();
+            let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+            let masked = body.find("critical_section::with(").unwrap();
+            assert!(
+                masked < body.find("command(0x06)").unwrap() && masked < body.find("wait_ready(").unwrap()
+            );
+        }
+    }
+
+    /// What `hot.toml` promises (`at_lines`): a cluster that says it runs
+    /// with `play-pcm` or `play-block` has no line of theirs. The build
+    /// keeps the promise ([`pack_cold_sharing`]).
+    #[test]
+    fn hot_toml_lines_beside_the_playback_are_clear() {
+        let hot = rules::load_hot(&crate::util::root().join("hot.toml"), "firmware").unwrap();
+        let lines = |c: &Cluster| -> Vec<u32> {
+            let [a, b] = c.at_lines.unwrap_or_else(|| panic!("{}: no at_lines", c.name));
+            (a..=a + (b + PHYS_LINES - a) % PHYS_LINES).map(|l| l % PHYS_LINES).collect()
+        };
+        let of = |n: &str| lines(hot.iter().find(|c| c.name == n).unwrap());
+        assert_eq!((of("play-pcm").len(), of("play-block").len()), (5, 11));
+        for n in EVERY_BLOCK {
+            let there = of(n);
+            for c in hot.iter().filter(|c| c.name != n && c.fits_with.iter().any(|f| f == n)) {
+                assert!(lines(c).iter().all(|l| !there.contains(l)), "{} has a line of {n}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn decoder_names() {
+        let d = "<orpheus_codec_wav::WavDecoder as orpheus_audio::decoder::Decoder>::decode";
+        assert_eq!(decoder_of(d), Some("wav"));
+        assert_eq!(decoder_of("<orpheus_codec_wav::WavDecoder>::walk"), None);
     }
 
     /// `fits_with`: clusters that run together must not share a physical
@@ -1976,7 +2360,7 @@ sections = [".rodata.cst4"]
         assert_eq!(groups, vec![vec![(11, 0), (13, 9000)], vec![(12, 0)]]);
         // Both groups use both of their pages (9000 B > 8 KiB): pages 0..=3.
         assert_eq!(plan.nro, 4);
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         assert!(s.contains("INCLUDE \"/l/memory.ld\""));
         assert!(s.contains("__orpheus_code_pages = 1;"));
         assert!(s.contains("__orpheus_rodata_pages = 4;"));
@@ -1990,43 +2374,64 @@ sections = [".rodata.cst4"]
         assert_eq!(addrs[&12], 0x30_8000);
     }
 
-    /// `starts_over`: the cluster starts on the physical line of the one it
-    /// names (one alias block later here), the window between left empty;
-    /// the script places it there.
+    /// 2026-12-25: 10 KB of the code window stood empty before clusters
+    /// with a place of their own, and 57 KB of code had been named in
+    /// filling clusters to keep it at that (7.8 KB of it `[cold]`, which
+    /// then could not leave the window). `at_lines` and `starts_over` fill
+    /// the lines up to the cluster's place with code of no cluster; a hole
+    /// above `MAX_HOLE` fails the build (31 KB with `usb-audio`: a line of
+    /// the log).
     #[test]
-    fn starts_over_pads_to_the_named_clusters_line() {
-        let g = sample();
+    fn regress_lines_before_a_placed_cluster_stood_empty() {
+        let mut g = sample();
+        g.nodes[7].size = 3000;
         let r = rules();
         let roots = resolve_roots(&g, &r);
         let (p, _) = classify(&g, &r, &roots);
-        let cl = |name: &str, sym: &str, over: Option<&str>| Cluster {
+        let cl = |name: &str, sym: &str, line: Option<[u32; 2]>, over: Option<&str>| Cluster {
             name: name.into(),
             symbols: vec![sym.into()],
             starts_over: over.map(str::to_string),
+            at_lines: line,
             ..Cluster::default()
         };
-        let hot = vec![cl("a", "app::hot_a", None), cl("b", "app::hot_b", Some("a"))];
+        let hot = vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", Some([5, 5]), None)];
         let plan = pack(&g, &p, &hot, &crates(&g)).unwrap();
-        // a: line 0 (700 B, then the cold `planted` in the rest of the
-        // line); b would start on line 1: 31 lines of padding (not filled).
-        assert_eq!(plan.code, vec![(10, 0, true), (7, 700, false), (9, 0x8000, true)]);
-        assert_eq!(plan.padding, 31 * LINE_SIZE);
-        assert_eq!(phys_lines(&plan.clusters[1]), vec![0]);
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        // a: 700 B of line 0; `planted` (3,000 B, in no cluster) fills up to
+        // 3,700 B, nothing is left for line 4.
+        assert_eq!(plan.code, vec![(10, 0, true), (7, 700, false), (9, 5 * LINE_SIZE, true)]);
+        assert_eq!(plan.padding, LINE_SIZE);
+        assert_eq!(phys_lines(&plan.clusters[1]), vec![5]);
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         assert!(
-            s.contains("        . = ALIGN(0x400);\n        . += 0x7c00;\n        *(\".text.hot_b\")"),
+            s.contains("        . = ALIGN(0x400);\n        . += 0x400;\n        *(\".text.hot_b\")"),
             "{s}"
         );
-        // Not placed before it: an error.
-        let hot = vec![cl("b", "app::hot_b", Some("a")), cl("a", "app::hot_a", None)];
-        assert!(pack(&g, &p, &hot, &crates(&g)).is_err());
+        // 500 B more than its line: the build fails, and says by how much.
+        let mut big = sample();
+        big.nodes[9].size = LINE_SIZE + 500;
+        let e = pack(&big, &p, &hot, &crates(&big)).unwrap_err().to_string();
+        assert!(e.contains("cluster b is 1524 B, 500 B more than the 1 lines 5 to 5"), "{e}");
+        // On a's line again: 31 lines, and too little code to fill them.
+        let hot = vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", None, Some("a"))];
+        let e = pack(&g, &p, &hot, &crates(&g)).unwrap_err().to_string();
+        assert!(e.contains("stay empty before cluster b"), "{e}");
+        // Not placed before it, no such line, or both ways: an error.
+        for hot in [
+            vec![cl("b", "app::hot_b", None, Some("a")), cl("a", "app::hot_a", None, None)],
+            vec![cl("a", "app::hot_a", Some([32, 32]), None)],
+            vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", Some([0, 1]), Some("a"))],
+        ] {
+            assert!(pack(&g, &p, &hot, &crates(&g)).is_err());
+        }
     }
 
     #[test]
     fn slot_image_layout() {
         let resident = vec![7u8; 5000];
         let store = vec![1u8; 3 * PAGE_SIZE as usize];
-        let (img, h) = slot_image(&resident, 0x10_0001, &store, (2, 1, 0), LAYOUT_DUAL);
+        let (img, h) =
+            slot_image(&resident, 0x10_0001, &store, (2, 1, 0), &Banks::default(), (0, &[]), LAYOUT_DUAL);
         assert_eq!(h.resident_off, 0x1000);
         assert_eq!(h.pages_off, 0x3000);
         assert_eq!(img.len(), 0x3000 + 3 * 0x2000);
@@ -2037,17 +2442,22 @@ sections = [".rodata.cst4"]
         assert!(img[HEADER_SIZE..0x1000].iter().all(|&b| b == 0xFF));
         assert!(img[0x1000 + 5000..0x3000].iter().all(|&b| b == 0xFF));
         // Deterministic build id.
-        assert_eq!(slot_image(&resident, 0x10_0001, &store, (2, 1, 0), LAYOUT_DUAL).1.build_id, h.build_id);
+        assert_eq!(
+            slot_image(&resident, 0x10_0001, &store, (2, 1, 0), &Banks::default(), (0, &[]), LAYOUT_DUAL)
+                .1
+                .build_id,
+            h.build_id
+        );
     }
 
     #[test]
     fn page_store_places_groups() {
-        let x = Extracted {
+        let mut x = Extracted {
             code: vec![0xAA; 0x2100],
             groups: [(0, vec![0xBB; 0x2004]), (1, vec![0xCC; 4])].into_iter().collect(),
             ..Default::default()
         };
-        let s = page_store(&x, 2, 3).unwrap();
+        let s = page_store(&x, 2, 3, &Banks::default()).unwrap();
         assert_eq!(s.len(), 5 * 0x2000);
         assert_eq!(s[0x20FF], 0xAA);
         assert_eq!(s[0x2100], 0xFF);
@@ -2055,7 +2465,20 @@ sections = [".rodata.cst4"]
         assert_eq!(s[0x6003], 0xBB); // rodata page 1
         assert_eq!(s[0x6004], 0xFF);
         assert_eq!(s[0x8000], 0xCC); // rodata page 2 (group 1)
-        assert!(page_store(&x, 1, 3).is_err());
+        assert!(page_store(&x, 1, 3, &Banks::default()).is_err());
+        // PG-4: the banks' pages follow, packed, each bank from a page of
+        // its own; one larger than its pages is refused.
+        let mut m = Banks { first: 112, pages: 16, ..Banks::default() };
+        m.size[..2].copy_from_slice(&[2, 1]);
+        x.banks = [(0, vec![0xB0; 9000]), (1, vec![0xB1; 10])].into();
+        let with = page_store(&x, 2, 3, &m).unwrap();
+        assert_eq!(with[..s.len()], s[..]);
+        assert_eq!(with.len(), 8 * PAGE_SIZE as usize);
+        let at = |p: u32| with[(p * PAGE_SIZE) as usize];
+        assert_eq!((at(5), at(6), at(7)), (0xB0, 0xB0, 0xB1));
+        assert_eq!(with[(5 * PAGE_SIZE) as usize + 9000], 0xFF);
+        m.size[1] = 0;
+        assert!(page_store(&x, 2, 3, &m).is_err());
     }
 
     /// Cold code (PG-2): its own groups after the constants', executable
@@ -2097,7 +2520,7 @@ sections = [".rodata.cst4"]
         assert_eq!((plan.nro, plan.nro_code), (6, 4));
         let a = plan.addresses();
         assert_eq!((a[&1], a[&3], a[&6]), (ro_page_va(2), ro_page_va(4) + 15_000, ro_page_va(3) + 1024));
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         assert!(
             s.contains(".px_g1 0x00308000 :\n    {\n        . = 0x00308000;\n        *(\".text.cold_a\")"),
             "{s}"
@@ -2172,7 +2595,7 @@ sections = [".rodata.cst4"]
             assert_eq!(plan.cold[k].0.len(), 2, "{:?}", plan.cold[k]);
         }
         assert!(!plan.is_shared(plan.groups.len() - 1));
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         let gi = plan.groups.len() + 2;
         assert!(s.contains(&format!("ASSERT(SIZEOF(.pr_g{gi}) == 0x2710")), "{s}");
     }
@@ -2217,7 +2640,7 @@ sections = [".rodata.cst4"]
         // The emptiest group moved last: the full ones keep 0..30.
         let a = plan.addresses();
         assert_eq!(a[&3], ro_page_va(2 * gi as u32));
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         let base = ro_page_va(2 * gi as u32);
         assert!(
             s.contains(&format!(".pr_g{gi} {base:#010x} :\n    {{\n        *(\".rodata.small\")")),
@@ -2266,7 +2689,7 @@ sections = [".rodata.cst4"]
         assert_eq!(plan.cold.len(), 2);
         assert_eq!(plan.cold[1].0, vec![(5, 0)]);
         assert_eq!(plan.cold_conflicts, 0);
-        let s = script(&g, &plan, Path::new("/l"), "t");
+        let s = script(&g, &plan, None, Path::new("/l"), "t");
         let (d, c) = (s.find(".text.cold_d").unwrap(), s.find(".text.cold_c").unwrap());
         assert!(d < c, "{s}");
     }

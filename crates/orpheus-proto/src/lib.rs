@@ -32,6 +32,7 @@ pub mod norwrite;
 pub mod num;
 pub mod prof;
 pub mod ramtest;
+pub mod reply;
 pub mod result;
 pub mod slot;
 

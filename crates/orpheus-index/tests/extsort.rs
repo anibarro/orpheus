@@ -30,7 +30,7 @@ fn maybe_suspend(
     every: u64,
 ) {
     if every > 0 && r() % every == 0 {
-        s.suspend(st, scratch, &cmp).unwrap();
+        while !s.suspend(st, scratch, &cmp).unwrap() {}
         scratch.fill(0xA5);
     }
 }
@@ -49,15 +49,19 @@ fn run_with(seed: u64, count: usize, max_len: usize, scratch_len: usize, every: 
             (0..n).map(|_| (r() % 7) as u8 + b'a').collect()
         })
         .collect();
-    let mut st = MemStore::new();
+    // Every other time the store is tired after each write (REST-1).
+    let mut st = MemStore { tired: seed % 2 == 1, ..MemStore::new() };
     let mut scratch = vec![0u8; scratch_len];
     let mut s = ExtSort::new(FileName::new("x-a.tmp").unwrap(), FileName::new("x-b.tmp").unwrap());
     s.reset(&mut st).unwrap();
     for it in &items {
+        while !s.ready(&mut st, &mut scratch, &cmp, it.len() + 4).unwrap() {
+            maybe_suspend(&mut s, &mut st, &mut scratch, &mut r, every);
+        }
         s.push(&mut st, &mut scratch, it, &cmp).unwrap();
         maybe_suspend(&mut s, &mut st, &mut scratch, &mut r, every);
     }
-    s.seal(&mut st, &mut scratch, &cmp).unwrap();
+    while !s.seal(&mut st, &mut scratch, &cmp).unwrap() {}
     let every = drain_every;
     loop {
         maybe_suspend(&mut s, &mut st, &mut scratch, &mut r, every);
@@ -111,5 +115,44 @@ fn suspended_while_reading() {
         for every in [1, 2, 7] {
             run_with(100 + i as u64 * 10 + every, count, 30, scratch, 0, every);
         }
+    }
+}
+
+/// VER-2, 2026-12-26: wrong data read back from the sort's own files (a
+/// failing card) with a length larger than any item put in: the merge read
+/// 0 bytes again and again, and the library's scan held the card for good.
+#[test]
+fn regress_a_damaged_sort_file_never_ended() {
+    for (count, max_len, scratch_len) in [(900, 40, MIN_SORT_SCRATCH), (300, 700, 8192)] {
+        let sort = |st: &mut MemStore| -> Result<usize, orpheus_index::Error<common::IoErr>> {
+            let mut r = rng(5);
+            let mut scratch = vec![0u8; scratch_len];
+            let mut s = ExtSort::new(FileName::new("x-a.tmp").unwrap(), FileName::new("x-b.tmp").unwrap());
+            s.reset(st)?;
+            for _ in 0..count {
+                let n = (r() % (max_len as u64 + 1)) as usize;
+                let item: Vec<u8> = (0..n).map(|_| (r() % 7) as u8 + b'a').collect();
+                s.push(st, &mut scratch, &item, &cmp)?;
+            }
+            while !s.seal(st, &mut scratch, &cmp)? {}
+            while !s.merge(st, &mut scratch, &cmp, 37)? {}
+            let mut got = 0;
+            while let Some(x) = s.next(st, &mut scratch, &cmp)? {
+                assert!(x.len() <= max_len);
+                got += 1;
+            }
+            Ok(got)
+        };
+        let mut st = MemStore::new();
+        assert_eq!(sort(&mut st), Ok(count));
+        let mut refused = 0;
+        for k in 1..=st.reads {
+            for how in 0..6 {
+                let mut s = MemStore::new();
+                s.garble = Some((k, how));
+                refused += usize::from(sort(&mut s) == Err(orpheus_index::Error::Corrupt));
+            }
+        }
+        assert!(refused > 10, "{refused}");
     }
 }

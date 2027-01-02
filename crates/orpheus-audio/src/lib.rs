@@ -11,6 +11,8 @@
 //!   state and scratch; it records the high-water mark and fails cleanly when
 //!   the slice is too small.
 //! * [`stream`]: [`StreamInfo`], [`PcmBlock`], [`Step`], errors.
+//! * [`mp4`]: [`Mp4Track`](mp4::Mp4Track), where an MP4 file's audio
+//!   samples are (found by `orpheus-mp4` before the decoder opens).
 //! * [`decoder`]: the [`Decoder`] trait (inspect → open → decode/seek).
 //! * [`probe`]: format detection by content (and extension as a tie-break).
 //! * [`rate`]: what the DAC path does with a stream's rate and word length.
@@ -20,8 +22,11 @@
 //!   writer and the DAC's DMA.
 //! * [`chore`]: when the playback loop may do other card work, and for how
 //!   long (the headroom's budget, the chores' measured needs).
+//! * [`refill`]: when the playback loop refills the stream ring.
 //! * [`synth`]: a synthesiser source beside the codecs: which files it
 //!   plays, how an item starts, where its memory goes in the pool (SYN-3).
+//! * [`pool`]: [`pool::Loan`], the mode pool lent to another task and back
+//!   (RAM-1).
 //! * [`ring`]: [`StreamRing`], the stream ring with gapless read-ahead into
 //!   the next file (04 §2.2).
 //! * [`bits`], [`crc`]: bit reader over a ring view, the CRCs the formats use.
@@ -40,9 +45,12 @@ pub mod chore;
 pub mod crc;
 pub mod decoder;
 pub mod ledger;
+pub mod mp4;
 pub mod pcm;
+pub mod pool;
 pub mod probe;
 pub mod rate;
+pub mod refill;
 pub mod ring;
 pub mod source;
 pub mod stream;
@@ -53,7 +61,7 @@ pub use decoder::{Decoder, Plan, SeekStep};
 pub use ledger::Ledger;
 pub use probe::{Format, OggCodec, Probe, probe};
 pub use ring::StreamRing;
-pub use source::{ByteSource, SeekSource, SliceSource, SourceError, View, WindowSource};
+pub use source::{ByteSource, SeekSource, SliceSource, SourceError, View, WindowSource, next_chunk};
 pub use stream::{
     CodecId, ContainerInfo, DecodeError, Gapless, OpenError, PcmBlock, SampleKind, Step, StreamInfo,
     Unsupported,

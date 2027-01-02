@@ -124,7 +124,7 @@ pub fn generate(rng: &mut Rng, corpus: &[Vec<[u8; 3]>], n: usize) -> Vec<Step> {
 }
 
 /// Screens where OK (tap, hold) becomes Back, and why.
-pub const GUARD: [(&str, &str); 10] = [
+pub const GUARD: [(&str, &str); 11] = [
     ("UsbConnect", "a personality change hands the card to the computer"),
     ("QuickPanel", "Lock (needs Power to undo), Bluetooth power"),
     ("Bluetooth", "module power and commands (CLAUDE.md rule 6)"),
@@ -134,13 +134,14 @@ pub const GUARD: [(&str, &str); 10] = [
     ("Recorder", "records to /Recordings, outside /.orpheus/ (rule 5)"),
     ("Authenticator", "vault set-up with an unknown PIN, PIN back-off"),
     ("HomeApps", "hides Home apps"),
+    ("Names", "renames files and makes folders outside /.orpheus/ (rule 5)"),
     ("Settings", "settings change (allowed with --settings)"),
 ];
 
 /// The step actually sent on `top`: harmful ones become a Back tap.
 pub fn guard(top: &Top, s: &Step, settings: bool) -> Step {
     let back = Step::Tap(Key::Back, 1);
-    let is_key = !matches!(s, Step::Wait(_) | Step::Shot(_) | Step::Expect(_));
+    let is_key = !matches!(s, Step::Wait(_) | Step::Shot(_) | Step::Expect(_) | Step::Rows(_));
     if top.dialog && is_key {
         return back;
     }
@@ -568,6 +569,9 @@ pub fn read_keys(path: &Path) -> Result<Vec<Step>> {
 }
 
 pub struct Config {
+    /// The firmware under test, read at the start (a crash may start the
+    /// other slot).
+    pub image: player::RunImage,
     pub seed: u64,
     pub minutes: f64,
     /// Stop after this many steps (tests; the player runs by time).
@@ -631,6 +635,7 @@ pub fn session(p: &mut dyn Player, c: &Config) -> Result<Outcome> {
             let mut header = vec![
                 format!("fuzz-ui seed={} oracle={}: {}", c.seed, f.kind.name(), f.detail),
                 format!("{} steps sent before the finding", history.len()),
+                format!("found on: {}", c.image),
                 "replay: cargo xtask dev fuzz-ui --replay <this file>".into(),
             ];
             let mut steps = history.clone();
@@ -704,7 +709,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             None => Ok(format!("{file}: {} steps, no finding", steps.len())),
         };
     }
+    let image = player::image(&mut p);
+    log(&format!("   {image}"));
     let c = Config {
+        image,
         seed: u64::from(num(&args.value("seed").context("--seed N")?)?),
         minutes: args.value("minutes").context("--minutes M")?.parse().context("--minutes")?,
         max_steps: None,
@@ -752,7 +760,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let o = r?;
     std::fs::write(
         dir.join(format!("session-seed{}.keys", c.seed)),
-        keys_text(&[format!("fuzz-ui session seed={} ({} steps)", c.seed, o.session.len())], &o.session),
+        keys_text(
+            &[
+                format!("fuzz-ui session seed={} ({} steps)", c.seed, o.session.len()),
+                format!("image: {}", c.image),
+            ],
+            &o.session,
+        ),
     )?;
     reboot?;
     let mut fails = Vec::new();
@@ -875,6 +889,9 @@ mod tests {
         assert_eq!(guard(&top("Files", true), &Step::Wait(5), true), Step::Wait(5));
         assert_eq!(guard(&top("Files", false), &ok, false), ok);
         assert_eq!(guard(&top("Recorder", false), &Step::Hold(Key::Ok, 900), false), back);
+        // TXT-1: the name typed would be given.
+        assert_eq!(guard(&top("Names", false), &Step::Hold(Key::Ok, 900), true), back);
+        assert_eq!(guard(&top("Names", false), &ok, true), back);
         assert_eq!(guard(&top("Recorder", false), &Step::Tap(Key::Menu, 1), false), Step::Tap(Key::Menu, 1));
         assert_eq!(guard(&top("QuickPanel", false), &Step::Tap(Key::Next, 1), false), back);
         assert_eq!(guard(&top("Settings", false), &ok, false), back);
@@ -987,6 +1004,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orpheus-fuzz-{}", std::process::id()));
         let mut p = Buggy { seq: Vec::new(), uptime: 1000, faults: 0, crashed: false, reply: String::new() };
         let c = Config {
+            image: player::RunImage::default(),
             seed: 3,
             minutes: 1.0,
             max_steps: Some(2000),
@@ -1022,6 +1040,7 @@ mod tests {
         for seed in 1..=3 {
             let mut p = SimPlayer::one_session();
             let c = Config {
+                image: player::RunImage::default(),
                 seed,
                 minutes: 10.0,
                 max_steps: Some(400),

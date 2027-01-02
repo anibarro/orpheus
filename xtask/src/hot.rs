@@ -49,7 +49,8 @@ pub struct Func {
     pub label: String,
     pub bytes: u32,
     pub paged: bool,
-    /// Paged into the rodata window (cold code, PG-2): a cluster's path must
+    /// Paged into the rodata window (cold code, PG-2) or in a code bank
+    /// (PG-4: a call there costs faults every time): a cluster's path must
     /// not reach it.
     pub cold: bool,
     /// The `hot.toml` cluster that owns it (first match in file order).
@@ -186,7 +187,8 @@ pub struct WorkingSet {
     /// The lines of the `fits_with` clusters, whole (each is placed as one
     /// block beside this one: in the cache with it by design).
     pub with_lines: u32,
-    /// Reachable cold code (in the rodata window): `(label, bytes)`.
+    /// Reachable cold code (in the rodata window or a code bank):
+    /// `(label, bytes)`.
     pub cold: Vec<(String, u32)>,
 }
 
@@ -237,7 +239,7 @@ pub fn check(w: &WorkingSet, name: &str, budget: u32) -> Result<(), String> {
     if !w.cold.is_empty() {
         let first: Vec<String> = w.cold.iter().take(4).map(|o| format!("{} ({} B)", o.0, o.1)).collect();
         return Err(format!(
-            "cluster {name}: its path reaches {} cold functions (the rodata window, resident.toml [cold]): {}{}; keep them out of the path, out of [cold], or in the cluster",
+            "cluster {name}: its path reaches {} cold functions (the rodata window or a code bank, resident.toml [cold], [banks]): {}{}; keep them out of the path, out of [cold] and the banks, or in the cluster",
             w.cold.len(),
             first.join(", "),
             if w.cold.len() > 4 { ", …" } else { "" }
@@ -296,7 +298,8 @@ fn funcs(an: &Analysis, hot: &[Cluster]) -> Vec<Func> {
                 label: an.cg.names[i].clone(),
                 bytes: s.size,
                 paged: code && page.is_some(),
-                cold: code && matches!(page, Some(orpheus_pager::Page::Rodata(_))),
+                cold: code
+                    && matches!(page, Some(orpheus_pager::Page::Rodata(_) | orpheus_pager::Page::Bank(..))),
                 owner: if code {
                     hot.iter().find(|c| c.rank(s).is_some()).map(|c| c.name.clone())
                 } else {
@@ -398,6 +401,7 @@ struct Head<'a> {
     stop: &'a [String],
     fits_with: &'a [String],
     starts_over: Option<&'a str>,
+    at_lines: Option<[u32; 2]>,
     budget: u32,
     /// The reach, for the comment.
     note: String,
@@ -423,6 +427,9 @@ fn block(h: &Head<'_>, sel: &Selection) -> String {
     };
     if !fits_with.is_empty() {
         list(&mut o, "fits_with", fits_with);
+    }
+    if let Some([a, b]) = h.at_lines {
+        let _ = writeln!(o, "at_lines = [{a}, {b}]");
     }
     if let Some(over) = h.starts_over {
         let _ = writeln!(o, "starts_over = {}", toml_str(over));
@@ -560,6 +567,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         stop: &stop,
         fits_with: &fits_with,
         starts_over: stored.and_then(|c| c.starts_over.as_deref()),
+        at_lines: stored.and_then(|c| c.at_lines),
         budget: lines,
         note: format!(
             "{} B ({} lines) of paged code are reachable from the roots",
@@ -753,7 +761,8 @@ mod tests {
         assert!(g.budget_lines.is_some_and(|b| b <= 15), "{:?}", g.budget_lines);
         assert!(at("play-fill") < at("games-io") && at("games-io") < at("dir-walk"));
         assert!(at("dir-walk") < at("flac-frame"));
-        assert_eq!(hot[at("flac-frame")].starts_over.as_deref(), Some("mp3-frame"));
+        assert!(hot[at("flac-frame")].at_lines.is_some());
+        assert_eq!(hot[at("flac-frame")].at_lines, hot[at("mp3-frame")].at_lines);
     }
 
     /// The working set and its `fits_with` clusters must fit the cache,
@@ -830,7 +839,7 @@ mod tests {
         assert!(!r.from.is_empty() && !r.stop.is_empty());
         assert_eq!(r.fits_with, ["synth-inner", "play-pcm"]);
         assert!(r.budget_lines.is_some_and(|b| b < CACHE_LINES), "{:?}", r.budget_lines);
-        assert_eq!(r.starts_over.as_deref(), Some("play-block"));
+        assert_eq!(r.at_lines.unwrap()[0], hot[at("play-block")].at_lines.unwrap()[0]);
         assert!(at("mp3-frame") < at("play-pcm") && at("play-pcm") < at("play-block"));
         assert!(at("flac-frame") < at("synth-render") && at("synth-render") < at("synth-inner"));
         for c in ["mp3-frame", "flac-frame"] {

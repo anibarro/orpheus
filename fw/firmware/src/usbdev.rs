@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use atj2157_hal::{executor, log, time, usb, wdt};
 use embassy_time::Timer;
 use embassy_usb::{Builder, Config, EndpointOptions};
+use orpheus_audio::pool::{USB_BUFFER, USB_EXTENTS, Use};
 use orpheus_proto::devchan::{self as dc, Info};
 use orpheus_proto::{logring, mem};
 use orpheus_usb::devchan::{DevChannel, Target};
@@ -84,7 +85,7 @@ impl Target for Fw {
         out[2] = usb::DMA_ERRORS.load(Ordering::Relaxed);
         out[3] = executor::idle_us();
         let p = atj2157_hal::pager::stats();
-        let n = out.len().min(dc::usb::WORDS);
+        let n = out.len().min(dc::banks::WORDS);
         let v = [
             p.loads,
             p.code_faults,
@@ -118,6 +119,9 @@ impl Target for Fw {
             usb::INITS.load(Ordering::Relaxed),
             usb::COMABTS.load(Ordering::Relaxed),
             LIVE_STATE.load(Ordering::Relaxed),
+            // PG-4 (`orpheus_proto::devchan::banks`).
+            p.bank_calls,
+            p.bank_switches,
         ];
         out[4..n].copy_from_slice(&v[..n - 4]);
         n
@@ -125,7 +129,7 @@ impl Target for Fw {
     fn keys(&mut self, events: &[(u8, bool)]) {
         for &(k, down) in events {
             if let Some(key) = orpheus_input::Key::from_index(k) {
-                let _ = crate::KEYS.try_send((key, down));
+                crate::send_key(key, down);
             }
         }
     }
@@ -208,6 +212,17 @@ impl Target for Fw {
             }
             return true;
         }
+        // M16: `usb audio …` (`crate::uac::test_command`).
+        #[cfg(feature = "usb-audio")]
+        if let Some(rest) = data.strip_prefix(b"usb audio") {
+            crate::uac::test_command(rest);
+            return true;
+        }
+        // UI-6b: `remote …` (`crate::remote::test_command`).
+        #[cfg(feature = "remote")]
+        if let Some(rest) = data.strip_prefix(b"remote ") {
+            return crate::remote::test_command(rest);
+        }
         if data == b"usb kbd" {
             MODE.signal(Personality::Keyboard);
             return true;
@@ -273,7 +288,8 @@ impl Target for Fw {
             return true;
         }
         if let Some(rest) = data.strip_prefix(b"sound ") {
-            // Test: "sound g0 g1 g2 g3 g4 bass crossfeed" (dB, preset level).
+            // Test: "sound g0 g1 g2 g3 g4 bass crossfeed" (dB, preset level);
+            // the playback options (speed, fade, resume) stay.
             let mut v = [0i8; 7];
             for (i, w) in rest.split(|&b| b == b' ').filter(|w| !w.is_empty()).take(7).enumerate() {
                 let (neg, digits) = match w.split_first() {
@@ -290,6 +306,7 @@ impl Target for Fw {
                 eq: [v[0], v[1], v[2], v[3], v[4]],
                 bass: v[5],
                 crossfeed: v[6] as u8,
+                opts: crate::media::opts(),
                 ..crate::media::Sound::default()
             });
             return true;
@@ -339,6 +356,11 @@ impl Target for Fw {
             crate::audio::DSP_ON.store(data == b"dsp on", Ordering::Relaxed);
             return true;
         }
+        // REST-1: how long the card task kept thread mode waiting.
+        if data == b"rest" || data == b"rest clear" {
+            crate::audio::rest_reply(data.len() > 4);
+            return true;
+        }
         if data == b"status" {
             crate::audio::status_reply();
             return true;
@@ -356,6 +378,13 @@ impl Target for Fw {
         }
         if let Some(rest) = data.strip_prefix(b"drain ") {
             return crate::drain::test_command(rest);
+        }
+        // MEAS-2: measurement runs (`arm` and `read`: the card task's).
+        #[cfg(feature = "meas")]
+        if let Some(rest) = data.strip_prefix(b"meas ")
+            && crate::meas::test_command(rest)
+        {
+            return true;
         }
         // WP-T-8: the PC sampler and the fault log.
         if let Some(rest) = data.strip_prefix(b"prof ") {
@@ -389,6 +418,16 @@ impl Target for Fw {
             crate::tape::test_command(rest);
             return true;
         }
+        #[cfg(feature = "seq")]
+        if data == b"seq status" {
+            crate::audio::seq::status_reply();
+            return true;
+        }
+        #[cfg(feature = "jack")]
+        if data == b"jack status" {
+            crate::jack::status_reply();
+            return true;
+        }
         if data == b"alarm status" {
             crate::services::alarm_status();
             return true;
@@ -414,6 +453,16 @@ impl Target for Fw {
         if data == b"ui screen-off" {
             crate::ui::request_screen_off();
             return true;
+        }
+        // Playlists (UI-4b): `lists test on|off` (CLAUDE.md rule 5).
+        #[cfg(feature = "playlists")]
+        if let Some(on) = data.strip_prefix(b"lists test ") {
+            crate::playlists::set_test(on == b"on");
+            return true;
+        }
+        #[cfg(feature = "photos")]
+        if data == b"pics status" {
+            return crate::photos::status_command();
         }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.
         if let Some(rest) = data.strip_prefix(b"books ") {
@@ -451,12 +500,7 @@ impl Target for Fw {
         crate::update::usb_status(buf)
     }
     fn test_reply(&mut self, buf: &mut [u8]) -> usize {
-        critical_section::with(|cs| {
-            let r = crate::audio::REPLY.borrow(cs).borrow();
-            let n = r.1.min(buf.len());
-            buf[..n].copy_from_slice(&r.0[..n]);
-            n
-        })
+        crate::audio::reply_read(buf)
     }
 }
 
@@ -609,30 +653,37 @@ pub async fn supervisor() {
         // A firmware update over the channel: read-back and slot switch.
         crate::update::poll();
         let r = REBOOT.swap(0xFFFF, Ordering::AcqRel);
-        match r {
-            0xFFFF => {}
-            REATTACH => {
-                // Let the status stage of the request finish first.
-                Timer::after_millis(50).await;
-                usb::set_attached(false);
-                Timer::after_millis(300).await;
-                usb::set_attached(true);
+        if r != 0xFFFF {
+            crate::audio::Apart(reattach_or_reboot(r)).await;
+        }
+    }
+}
+
+/// What a computer asked for (`REBOOT`). Not in the supervisor's own poll,
+/// which runs once a second on Home (cluster `idle-home`).
+async fn reattach_or_reboot(r: u16) {
+    match r {
+        REATTACH => {
+            // Let the status stage of the request finish first.
+            Timer::after_millis(50).await;
+            usb::set_attached(false);
+            Timer::after_millis(300).await;
+            usb::set_attached(true);
+        }
+        t => {
+            Timer::after_millis(50).await;
+            log::line(b"usb: reboot requested");
+            if t == dc::REBOOT_NORMAL {
+                // Through the UI's restart (saves the place, the game,
+                // the recording); rebooted below if it has not happened
+                // within 3 s.
+                crate::ui::request_restart();
+                Timer::after_millis(3000).await;
             }
-            t => {
-                Timer::after_millis(50).await;
-                log::line(b"usb: reboot requested");
-                if t == dc::REBOOT_NORMAL {
-                    // Through the UI's restart (saves the place, the game,
-                    // the recording); rebooted below if it has not happened
-                    // within 3 s.
-                    crate::ui::request_restart();
-                    Timer::after_millis(3000).await;
-                }
-                // RAM survives a reboot into the ROM's USB mode: no
-                // authenticator key may be left in it (06 §5.2).
-                crate::vault::wipe_secrets();
-                wdt::reboot(if t == dc::REBOOT_ADFU { wdt::Target::Adfu } else { wdt::Target::Normal });
-            }
+            // RAM survives a reboot into the ROM's USB mode: no
+            // authenticator key may be left in it (06 §5.2).
+            crate::vault::wipe_secrets();
+            wdt::reboot(if t == dc::REBOOT_ADFU { wdt::Target::Adfu } else { wdt::Target::Normal });
         }
     }
 }
@@ -651,10 +702,18 @@ static mut HID_STATE: embassy_usb::class::hid::device::State<'static> =
     embassy_usb::class::hid::device::State::new();
 static mut KBD_REQUESTS: crate::kbd::Requests = crate::kbd::Requests;
 static mut KBD_BUS: crate::kbd::Bus = crate::kbd::Bus;
+#[cfg(feature = "remote")]
+static mut REMOTE_REQUESTS: crate::remote::Requests = crate::remote::Requests;
+#[cfg(feature = "remote")]
+static mut REMOTE_BUS: crate::remote::Bus = crate::remote::Bus;
 /// The personality presented (INFO): 0 developer, 1 card reader, 2
-/// keyboard, 3 disk image.
+/// keyboard, 3 disk image, 4 sound card.
 pub static CURRENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 pub const CURRENT_CARD_READER: u8 = 1;
+#[cfg(feature = "remote")]
+pub const CURRENT_IMAGE: u8 = 3;
+#[cfg(feature = "remote")]
+pub const CURRENT_REMOTE: u8 = 5;
 
 /// Personality requests (from the UI's USB dialog or the TEST channel).
 /// Latest request wins; sending never fails.
@@ -672,7 +731,7 @@ static REINIT: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::C
 /// The liveness state word for `STATS` (`orpheus_proto::devchan::usb::W_STATE`).
 static LIVE_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-fn request_recovery(code: u8) {
+pub fn request_recovery(code: u8) {
     usb::note_recovery(code);
     let mut l = log::LineBuf::new();
     l.push_str("usb: recovery (").push_str(dc::usb::error_name(code)).push_str("), setups ");
@@ -688,7 +747,9 @@ fn request_recovery(code: u8) {
 /// runs whatever the USB task does): asks the USB task for a recovery when
 /// the host goes unanswered, and holds the watchdog (`wdt::USB_WEDGED`)
 /// when recoveries cannot help (`orpheus_usb::liveness`).
-pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness) {
+/// Also notices a computer at the cable, and the cable out
+/// (`orpheus_usb::host`).
+pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness, host: &mut orpheus_usb::host::HostWatch) {
     use orpheus_usb::liveness::{Sample, Verdict};
     let s = Sample {
         now_ms: (time::now_us() / 1000) as u32,
@@ -698,6 +759,16 @@ pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness) {
         setup_waiting: usb::setup_waiting(),
         inits: usb::INITS.load(Ordering::Relaxed),
     };
+    if let Some(link) = host.step(s.vbus, s.setups) {
+        // Unplugged without an eject: the card comes back to the player
+        // (USB Drive's image stays up until Back: the cable may follow).
+        if link == orpheus_usb::host::Link::Unplugged
+            && CURRENT.load(Ordering::Relaxed) == CURRENT_CARD_READER
+        {
+            MODE.signal(Personality::Dev);
+        }
+        crate::ui::HOST_LINK.store(link as u8 + 1, Ordering::Relaxed);
+    }
     let was = wdt::USB_WEDGED.load(Ordering::Relaxed);
     let v = l.step(s);
     match v {
@@ -746,6 +817,14 @@ pub enum Personality {
     /// An image file as a disk or CD-ROM (+ developer channel): USB-6,
     /// `crate::drive`.
     Image,
+    /// The USB sound card with media keys (+ developer channel): M16,
+    /// `crate::uac`.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
+    /// The presenter remote: keyboard and consumer control in one HID
+    /// interface (+ developer channel): UI-6b, `crate::remote`.
+    #[cfg(feature = "remote")]
+    Remote,
 }
 
 /// Class requests of the mass-storage interface: GET MAX LUN = 0, reset.
@@ -880,6 +959,12 @@ impl embassy_usb_driver::EndpointIn for BulkIn {
     }
 }
 impl orpheus_usb::msc::bot::BulkIn for BulkIn {
+    fn stall(&mut self) {
+        self.0.stall();
+    }
+    fn stalled(&self) -> bool {
+        self.0.stalled()
+    }
     async fn send(&mut self, buf: &[u8]) -> Result<(), embassy_usb_driver::EndpointError> {
         let t0 = time::now_us() as u32;
         let r = embassy_usb_driver::EndpointIn::write_transfer(&mut self.0, buf, false).await;
@@ -935,6 +1020,12 @@ impl embassy_usb_driver::EndpointOut for BulkOut {
     }
 }
 impl orpheus_usb::msc::bot::BulkOut for BulkOut {
+    fn stall(&mut self) {
+        self.0.stall();
+    }
+    fn stalled(&self) -> bool {
+        self.0.stalled()
+    }
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, embassy_usb_driver::EndpointError> {
         let t0 = time::now_us() as u32;
         let r = self.0.read_exact(buf).await;
@@ -1008,20 +1099,21 @@ fn log_fault(commands: u32) {
 async fn msc_recover<B: orpheus_usb::msc::BlockDevice>(
     bot: &mut orpheus_usb::msc::bot::Bot<'_, BulkIn, BulkOut, B>,
 ) {
-    use embassy_usb_driver::Endpoint as _;
+    // WAITS: rest
     Timer::after_millis(2).await;
-    if !bot.ep_in.is_enabled() {
+    if !usb::configured() {
         return;
     }
     let resets = usb::RESETS.load(Ordering::Relaxed);
     // (Clears `MSC_RESET` too, before the computer can see the stall.)
     log_fault(bot.stats.commands);
-    bot.fault().await;
+    bot.fault();
     loop {
+        // WAITS: same executor (the computer's reset, `MscClass`)
         Timer::after_millis(2).await;
         let reset = usb::bulk_fault().load(Ordering::Relaxed) & MSC_RESET != 0
             || usb::RESETS.load(Ordering::Relaxed) != resets;
-        if !bot.ep_in.is_enabled() || bot.recovered(reset).await {
+        if !usb::configured() || bot.recovered(reset) {
             return;
         }
     }
@@ -1093,6 +1185,14 @@ fn card_done(card: &yoton_bsp::card::Card, t0: u32) {
 }
 
 fn builder(product: &'static str) -> Builder<'static, usb::Driver> {
+    // SAFETY: one UsbDevice exists at a time; the previous one is dropped
+    // before the next builder borrows this buffer again.
+    builder_in(product, unsafe { &mut *(&raw mut CONFIG_DESC) })
+}
+
+/// A builder with `config_desc` for the configuration descriptor.
+#[inline(always)]
+fn builder_in(product: &'static str, config_desc: &'static mut [u8]) -> Builder<'static, usb::Driver> {
     // A recovery asked for before this fresh controller is already done.
     REINIT.reset();
     let driver = usb::Driver::new();
@@ -1108,7 +1208,7 @@ fn builder(product: &'static str) -> Builder<'static, usb::Driver> {
         Builder::new(
             driver,
             config,
-            &mut *(&raw mut CONFIG_DESC),
+            config_desc,
             &mut *(&raw mut BOS_DESC),
             &mut *(&raw mut MSOS_DESC),
             &mut *(&raw mut CONTROL_BUF),
@@ -1172,6 +1272,78 @@ async fn upload_pump(ep: Option<usb::EndpointOut>) {
     }
 }
 
+/// The mass-storage device and its endpoints. A function of its own: it
+/// runs once, and the loops around it lie in the `usb-msc` cluster
+/// (hot.toml), which is full.
+#[inline(never)]
+fn msc_device(product: &'static str) -> (embassy_usb::UsbDevice<'static, usb::Driver>, BulkIn, BulkOut) {
+    let mut b = builder(product);
+    // SAFETY: as in `builder`.
+    b.handler(unsafe { &mut *(&raw mut MSC_CLASS) });
+    let mut func = b.function(0x08, 0x06, 0x50);
+    let mut iface = func.interface();
+    let mut alt = iface.alt_setting(0x08, 0x06, 0x50, None);
+    let ep_in = BulkIn(alt.endpoint_bulk_in(None, EndpointOptions::new()));
+    let ep_out = BulkOut(alt.endpoint_bulk_out(None, EndpointOptions::new()));
+    drop(func);
+    (b.build(), ep_in, ep_out)
+}
+
+/// The card reader while the card is here: the device, the transport and
+/// the wait for its end. `data`: the lent pool's transfer buffer. This
+/// future (2 KiB) lives in the pool too ([`crate::pool::placed`]), not in
+/// the USB task's storage (RAM-1).
+async fn serve_reader(card: &mut yoton_bsp::card::Card, data: &mut [u8]) -> Personality {
+    let blocks = u64::from(yoton_bsp::card::BlockDevice::sector_count(card));
+    let (mut dev, ep_in, ep_out) = msc_device("YM03 card reader");
+    card_fast(card).await;
+    let unit = orpheus_usb::msc::scsi::Unit {
+        kind: orpheus_usb::msc::scsi::DeviceKind::Disk,
+        removable: true,
+        block_size: 512,
+        blocks,
+        read_only: MSC_READ_ONLY.load(core::sync::atomic::Ordering::Relaxed),
+        present: true,
+        vendor: *b"orpheus ",
+        product: *b"YM03 microSD    ",
+        revision: *b"0001",
+    };
+    let Some(buf) = data.get_mut(..USB_BUFFER) else { return Personality::Dev };
+    // The whole card as one run of an image (PERF-SD): the transport is
+    // compiled once, for the USB Drive's `ImageDevice`, not twice (the
+    // code window is full). Writes stay refused in the read-only test
+    // mode by the unit as well as by the device.
+    let mut whole = [orpheus_usb::msc::extent::Extent::default()];
+    let mut table = orpheus_usb::msc::extent::ExtentTable::new(&mut whole);
+    let _ = table.push(0, blocks as u32);
+    let Ok(mut image) = orpheus_usb::msc::extent::ImageDevice::new(CardDev(card), table, blocks * 512, 512)
+    else {
+        // (Never: one run covers the card.) The card still goes back.
+        return Personality::Dev;
+    };
+    image.set_writable(!unit.read_only);
+    let mut bot = orpheus_usb::msc::bot::Bot::new(ep_in, ep_out, image, unit, buf);
+    let pump = async {
+        loop {
+            embassy_usb_driver::Endpoint::wait_enabled(&mut bot.ep_in).await;
+            let mut last = time::now_us() as u32;
+            while bot.serve_one().await.is_ok() {
+                if bot.scsi.events.eject {
+                    return Personality::Dev;
+                }
+                last = msc_yield(last).await;
+            }
+            msc_recover(&mut bot).await;
+        }
+    };
+    let r = embassy_futures::select::select3(dev.run(), pump, next_mode(Personality::FileTransfer)).await;
+    usb::set_attached(false);
+    match r {
+        embassy_futures::select::Either3::Second(p) | embassy_futures::select::Either3::Third(p) => p,
+        embassy_futures::select::Either3::First(_) => Personality::Dev,
+    }
+}
+
 async fn run_msc() -> Personality {
     // Get the card from the audio task.
     crate::media::REQS.send(crate::media::Req::Release).await;
@@ -1180,66 +1352,15 @@ async fn run_msc() -> Personality {
     yoton_bsp::card::set_spin(true);
     usb::set_spin(MSC_SPIN_US);
     atj2157_hal::log::line(b"usb: card reader on");
-    let blocks = u64::from(yoton_bsp::card::BlockDevice::sector_count(&card));
-    let next = 'msc: {
-        let mut b = builder("YM03 card reader");
-        // SAFETY: as in `builder`.
-        b.handler(unsafe { &mut *(&raw mut MSC_CLASS) });
-        let mut func = b.function(0x08, 0x06, 0x50);
-        let mut iface = func.interface();
-        let mut alt = iface.alt_setting(0x08, 0x06, 0x50, None);
-        let ep_in = BulkIn(alt.endpoint_bulk_in(None, EndpointOptions::new()));
-        let ep_out = BulkOut(alt.endpoint_bulk_out(None, EndpointOptions::new()));
-        drop(func);
-        let mut dev = b.build();
-        card_fast(&mut card).await;
-        let unit = orpheus_usb::msc::scsi::Unit {
-            kind: orpheus_usb::msc::scsi::DeviceKind::Disk,
-            removable: true,
-            block_size: 512,
-            blocks,
-            read_only: MSC_READ_ONLY.load(core::sync::atomic::Ordering::Relaxed),
-            present: true,
-            vendor: *b"orpheus ",
-            product: *b"YM03 microSD    ",
-            revision: *b"0001",
-        };
-        // SAFETY: the card is with this task until `CARD_BACK.send` below,
-        // after this scope (and the borrow) ends.
-        let buf = unsafe { crate::audio::usb_buffer() };
-        // The whole card as one run of an image (PERF-SD): the transport is
-        // compiled once, for the USB Drive's `ImageDevice`, not twice (the
-        // code window is full). Writes stay refused in the read-only test
-        // mode by the unit as well as by the device.
-        let mut whole = [orpheus_usb::msc::extent::Extent::default()];
-        let mut table = orpheus_usb::msc::extent::ExtentTable::new(&mut whole);
-        let _ = table.push(0, blocks as u32);
-        let Ok(mut image) =
-            orpheus_usb::msc::extent::ImageDevice::new(CardDev(&mut card), table, blocks * 512, 512)
-        else {
-            // (Never: one run covers the card.) The card still goes back.
-            break 'msc Personality::Dev;
-        };
-        image.set_writable(!unit.read_only);
-        let mut bot = orpheus_usb::msc::bot::Bot::new(ep_in, ep_out, image, unit, buf);
-        let pump = async {
-            loop {
-                embassy_usb_driver::Endpoint::wait_enabled(&mut bot.ep_in).await;
-                let mut last = time::now_us() as u32;
-                while bot.serve_one().await.is_ok() {
-                    if bot.scsi.events.eject {
-                        return Personality::Dev;
-                    }
-                    last = msc_yield(last).await;
-                }
-                msc_recover(&mut bot).await;
+    let next = {
+        // The pool, lent with the card; back at the end of this scope.
+        match crate::pool::borrow(Use::CardReader) {
+            Some(mut lease) => {
+                let (data, room) = lease.parts();
+                let card = &mut card;
+                crate::pool::placed(room, move || serve_reader(card, data)).await.unwrap_or(Personality::Dev)
             }
-        };
-        let r = embassy_futures::select::select3(dev.run(), pump, next_mode(Personality::FileTransfer)).await;
-        usb::set_attached(false);
-        match r {
-            embassy_futures::select::Either3::Second(p) | embassy_futures::select::Either3::Third(p) => p,
-            embassy_futures::select::Either3::First(_) => Personality::Dev,
+            None => Personality::Dev,
         }
     };
     // A host that still had the card mounted may have stopped in the middle
@@ -1259,12 +1380,73 @@ async fn run_msc() -> Personality {
     next
 }
 
+/// USB Drive while the card is here (as [`serve_reader`]); the extents the
+/// card task filled follow the transfer buffer in `data`.
+async fn serve_image(
+    card: &mut yoton_bsp::card::Card,
+    data: &mut [u8],
+    mapped: crate::drive::Mapped,
+) -> Personality {
+    use orpheus_apps::services::DrivePhase;
+    use orpheus_usb::msc::extent::{ExtentTable, ImageDevice};
+    let e = mapped.export;
+    let (mut dev, ep_in, ep_out) = msc_device("YM03 USB Drive");
+    card_fast(card).await;
+    let (buf, area) = data.split_at_mut(USB_BUFFER.min(data.len()));
+    let area = area.get_mut(..USB_EXTENTS).unwrap_or_default();
+    let table = ExtentTable::from_raw(crate::drive::as_extents(area), mapped.runs);
+    let image = table.and_then(|t| ImageDevice::new(CardDev(card), t, e.bytes, e.medium.block_size()).ok());
+    match image {
+        None => {
+            crate::drive::update(|i| {
+                i.phase = DrivePhase::Failed;
+                i.refusal = Some(orpheus_apps::services::DriveRefusal::Io);
+            });
+            Personality::Dev
+        }
+        Some(mut image) => {
+            image.set_writable(!e.read_only);
+            let mut bot = orpheus_usb::msc::bot::Bot::new(ep_in, ep_out, image, e.unit(), buf);
+            bot.scsi.medium_changed();
+            let pump = async {
+                loop {
+                    embassy_usb_driver::Endpoint::wait_enabled(&mut bot.ep_in).await;
+                    crate::drive::update(|i| i.host = true);
+                    let mut last = time::now_us() as u32;
+                    while bot.serve_one().await.is_ok() {
+                        last = msc_yield(last).await;
+                        let st = bot.stats;
+                        crate::drive::update(|i| {
+                            i.bytes_read = st.bytes_read;
+                            i.bytes_written = st.bytes_written;
+                        });
+                        if bot.scsi.events.eject {
+                            // Ejected on the computer: as the card
+                            // reader, the card comes back.
+                            return Personality::Dev;
+                        }
+                    }
+                    crate::drive::update(|i| i.host = false);
+                    msc_recover(&mut bot).await;
+                }
+            };
+            // A recovery ends the drive (the computer has lost it
+            // anyway); the card goes back as after an eject.
+            let r = embassy_futures::select::select3(dev.run(), pump, next_mode(Personality::Dev)).await;
+            usb::set_attached(false);
+            match r {
+                embassy_futures::select::Either3::Second(p) | embassy_futures::select::Either3::Third(p) => p,
+                embassy_futures::select::Either3::First(_) => Personality::Dev,
+            }
+        }
+    }
+}
+
 /// USB Drive (USB-6): the card task maps the wanted image (`crate::drive`)
 /// and hands the card over as for the card reader; the image is served
 /// through its extent table, then the card goes back re-initialised.
 async fn run_image() -> Personality {
     use orpheus_apps::services::DrivePhase;
-    use orpheus_usb::msc::extent::{ExtentTable, ImageDevice};
     // No mounted card: the card task would never answer. (Straight after
     // the card reader the card is being mounted again: wait for it.)
     for _ in 0..30 {
@@ -1308,70 +1490,24 @@ async fn run_image() -> Personality {
     });
     atj2157_hal::log::line(b"usb: image on");
     let next = {
-        let mut b = builder("YM03 USB Drive");
-        // SAFETY: as in `builder`.
-        b.handler(unsafe { &mut *(&raw mut MSC_CLASS) });
-        let mut func = b.function(0x08, 0x06, 0x50);
-        let mut iface = func.interface();
-        let mut alt = iface.alt_setting(0x08, 0x06, 0x50, None);
-        let ep_in = BulkIn(alt.endpoint_bulk_in(None, EndpointOptions::new()));
-        let ep_out = BulkOut(alt.endpoint_bulk_out(None, EndpointOptions::new()));
-        drop(func);
-        let mut dev = b.build();
-        card_fast(&mut card).await;
-        // SAFETY: the card is with this task until `CARD_BACK.send` below,
-        // after this scope (and these borrows) end; the card task filled
-        // the extents before handing the card over.
-        let (buf, area) = unsafe { (crate::audio::usb_buffer(), crate::audio::usb_extents()) };
-        let table = ExtentTable::from_raw(crate::drive::as_extents(area), mapped.runs);
-        let image =
-            table.and_then(|t| ImageDevice::new(CardDev(&mut card), t, e.bytes, e.medium.block_size()).ok());
-        match image {
-            None => {
-                crate::drive::update(|i| {
-                    i.phase = DrivePhase::Failed;
-                    i.refusal = Some(orpheus_apps::services::DriveRefusal::Io);
-                });
-                Personality::Dev
+        // The pool, lent with the card; back at the end of this scope. The
+        // card task filled the extents (after the buffer) before.
+        match crate::pool::borrow(Use::Drive) {
+            Some(mut lease) => {
+                let (data, room) = lease.parts();
+                let card = &mut card;
+                crate::pool::placed(room, move || serve_image(card, data, mapped)).await
             }
-            Some(mut image) => {
-                image.set_writable(!e.read_only);
-                let mut bot = orpheus_usb::msc::bot::Bot::new(ep_in, ep_out, image, e.unit(), buf);
-                bot.scsi.medium_changed();
-                let pump = async {
-                    loop {
-                        embassy_usb_driver::Endpoint::wait_enabled(&mut bot.ep_in).await;
-                        crate::drive::update(|i| i.host = true);
-                        let mut last = time::now_us() as u32;
-                        while bot.serve_one().await.is_ok() {
-                            last = msc_yield(last).await;
-                            let st = bot.stats;
-                            crate::drive::update(|i| {
-                                i.bytes_read = st.bytes_read;
-                                i.bytes_written = st.bytes_written;
-                            });
-                            if bot.scsi.events.eject {
-                                // Ejected on the computer: as the card
-                                // reader, the card comes back.
-                                return Personality::Dev;
-                            }
-                        }
-                        crate::drive::update(|i| i.host = false);
-                        msc_recover(&mut bot).await;
-                    }
-                };
-                // A recovery ends the drive (the computer has lost it
-                // anyway); the card goes back as after an eject.
-                let r = embassy_futures::select::select3(dev.run(), pump, next_mode(Personality::Dev)).await;
-                usb::set_attached(false);
-                match r {
-                    embassy_futures::select::Either3::Second(p)
-                    | embassy_futures::select::Either3::Third(p) => p,
-                    embassy_futures::select::Either3::First(_) => Personality::Dev,
-                }
-            }
+            None => None,
         }
-    };
+    }
+    .unwrap_or_else(|| {
+        crate::drive::update(|i| {
+            i.phase = DrivePhase::Failed;
+            i.refusal = Some(orpheus_apps::services::DriveRefusal::Io);
+        });
+        Personality::Dev
+    });
     // As the card reader: reset the controller and the card first.
     if card.reinit().await.is_err() {
         atj2157_hal::log::line(b"usb: card re-init failed");
@@ -1435,6 +1571,100 @@ async fn run_kbd() -> Personality {
     }
 }
 
+/// The presenter remote (UI-6b): as the keyboard, with the remote's own
+/// report descriptor (report ids: no boot protocol). It waits for a
+/// computer as long as it is wanted, and releases every key before it goes.
+#[cfg(feature = "remote")]
+async fn run_remote() -> Personality {
+    use embassy_usb::class::hid::device::{Config as HidConfig, HidWriter};
+    use embassy_usb::class::hid::{HidBootProtocol, HidSubclass};
+    let mut b = builder("YM03 remote");
+    if dev_channel() {
+        orpheus_usb::webusb::dev_interface(&mut b, false);
+    }
+    // SAFETY: as in `builder`: one device at a time; the previous one
+    // (and its borrows of these statics) is gone.
+    b.handler(unsafe { &mut *(&raw mut REMOTE_BUS) });
+    let config = HidConfig {
+        report_descriptor: &orpheus_hid::combo::DESCRIPTOR,
+        // SAFETY: as above.
+        request_handler: Some(unsafe { &mut *(&raw mut REMOTE_REQUESTS) }),
+        poll_ms: 1,
+        max_packet_size: 8,
+        hid_subclass: HidSubclass::No,
+        hid_boot_protocol: HidBootProtocol::None,
+        interface_name: None,
+    };
+    // SAFETY: as above.
+    let mut w = HidWriter::<_, 8>::new(&mut b, unsafe { &mut *(&raw mut HID_STATE) }, config);
+    let mut dev = b.build();
+    let next = async {
+        let p = next_mode(Personality::Remote).await;
+        crate::remote::release().await;
+        p
+    };
+    let r =
+        embassy_futures::select::select4(dev.run(), supervisor(), next, crate::remote::pump(&mut w)).await;
+    usb::set_attached(false);
+    match r {
+        embassy_futures::select::Either4::Third(p) => p,
+        _ => Personality::Dev,
+    }
+}
+
+/// The USB sound card (M16): the card task lends memory and converters,
+/// the USB interrupt moves the packets (`crate::uac`). The developer
+/// channel is there on EP0; the developer *interface* is not (four
+/// interfaces are `embassy-usb`'s limit as built, and the card has four).
+#[cfg(feature = "usb-audio")]
+async fn run_uac() -> Personality {
+    let Some(mut lease) = crate::uac::borrow().await else {
+        crate::uac::failed();
+        return Personality::Dev;
+    };
+    // SAFETY: the lease is dropped at the end, after `give_back`; the device
+    // and its borrows are gone before that.
+    let Some(mut offer) = (unsafe { crate::uac::open(&mut lease).await }) else {
+        crate::uac::give_back().await;
+        crate::uac::failed();
+        return Personality::Dev;
+    };
+    // (Before the driver, which gives the interrupt its level.)
+    // SAFETY: resident (a root in resident.toml), and cleared below.
+    unsafe { usb::iso::set_handler(crate::uac::HANDLER) };
+    let config = core::mem::take(&mut offer.config);
+    let mut b = builder_in("YM03 sound card", config);
+    let built = orpheus_usb::uac::desc::build(&mut b, &offer.card);
+    b.handler(offer.class(built.map));
+    usb::iso::force_full_speed(offer.card.version == orpheus_usb::uac::Version::Uac1);
+    let mut dev = b.build();
+    let pump = async {
+        match built.keys {
+            Some(mut ep) => crate::uac::keys_pump(&mut ep).await,
+            None => core::future::pending().await,
+        }
+    };
+    let r =
+        embassy_futures::select::select4(dev.run(), supervisor(), next_mode(Personality::SoundCard), pump)
+            .await;
+    usb::set_attached(false);
+    drop(dev);
+    // No packet interrupt may find the memory gone.
+    usb::shutdown();
+    usb::iso::clear_handler();
+    usb::iso::force_full_speed(false);
+    crate::uac::give_back().await;
+    drop(lease);
+    let next = match r {
+        embassy_futures::select::Either4::Third(p) => p,
+        _ => Personality::Dev,
+    };
+    if next != Personality::SoundCard {
+        crate::uac::ended();
+    }
+    next
+}
+
 #[embassy_executor::task]
 pub async fn usb() {
     let mut mode = Personality::Dev;
@@ -1445,15 +1675,25 @@ pub async fn usb() {
                 Personality::FileTransfer => 1,
                 Personality::Keyboard => 2,
                 Personality::Image => 3,
+                #[cfg(feature = "usb-audio")]
+                Personality::SoundCard => 4,
+                #[cfg(feature = "remote")]
+                Personality::Remote => CURRENT_REMOTE,
             },
             Ordering::Relaxed,
         );
+        #[cfg(feature = "remote")]
+        crate::remote::personality(mode == Personality::Remote);
         mode = match mode {
             Personality::Dev => run_dev().await,
             Personality::FileTransfer => run_msc().await,
             // (Its own poll function, in the cold code: the keyboard is rare.)
             Personality::Keyboard => crate::frame::Own(run_kbd()).await,
             Personality::Image => run_image().await,
+            #[cfg(feature = "usb-audio")]
+            Personality::SoundCard => crate::frame::Own(run_uac()).await,
+            #[cfg(feature = "remote")]
+            Personality::Remote => crate::frame::Own(run_remote()).await,
         };
         usb::shutdown();
         Timer::after_millis(200).await;

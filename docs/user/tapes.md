@@ -6,8 +6,11 @@ station sends (RadioText Plus, or its radio text). The radio keeps
 playing as before; OK still mutes (the tape goes on). The top line shows
 a red dot and the tape counter, the line under the station the song
 being taped. Leaving the app, the screen going off and locking do not
-stop the tape; playing music, the Recorder or the USB drive stops it,
-keeping what is finished.
+stop the tape. Playing music, the Recorder, the USB drive, a jack tool or
+reading aloud needs the tape to end, so the player asks "Stop
+recording?" first and says whether the song being taped is kept (only
+with **Partial songs** on). **Stop** keeps the finished songs and goes on with
+what you asked for, **Cancel** goes on taping.
 
 ![Taping](../shots/tape_song_dark_latin.png)
 
@@ -28,14 +31,23 @@ keeping what is finished.
   album of the artist "Radio mixtapes". On a C90 the deck "turns the
   tape" after 45 minutes ("Side B") and stops when both sides are full.
 
+* **Saving songs**: a song is saved while the next one plays. On an old or
+  slow card the songs wait until the tape has stopped, so that the recording
+  has fewer gaps; saving can then take longer than the tape. OK held ends it, and the
+  songs not saved yet are lost. Switching off loses them too. Songs that wait
+  longer than **Buffer** are lost ("One song lost"): choose a longer one.
+* "This card is slow: the tape has gaps" means just that; a faster card
+  helps, another format does not.
+
 ![The tape in Music](../shots/tape_album_dark_latin.png)
 
 ## Recording settings
 
-Radio › Menu › **Recording settings…** (also in [Settings](settings.md) ›
+Radio › Menu › **Tape settings…** (also in [Settings](settings.md) ›
 Radio):
-**Format** (WAV, WAV ADPCM, FLAC), **Quality** (16, 44.1, 48 kHz stereo),
-**Automatic gain** (off: broadcasts are levelled already), **Keep** (Songs
+**Format** (WAV, WAV ADPCM, FLAC; in Battery saver a format that needs a
+higher clock than it allows is saved as WAV), **Quality** (16, 44.1, 48 kHz stereo),
+**Auto gain** (off: broadcasts are levelled already), **Keep** (Songs
 only, or Everything: talk too), **Partial songs**, **Tape length** (C60,
 C90, C120, Unlimited), **Buffer** (2–60 minutes of radio kept on the card
 to place the cuts; songs longer than it are kept in parts), **Split
@@ -44,6 +56,7 @@ search** (how far around the station's announcement a gap is looked for).
 ## What has been tested
 
 Taping has been tested on the computer (synthetic programmes with gaps,
-crossfades, talk and jingles; a scripted station in the simulator) but
-not yet on the player (user check 42 in
-[USER-CHECKS.md](../USER-CHECKS.md)).
+crossfades, talk and jingles; a scripted station in the simulator) and
+runs on the player. Nobody has listened to whether the songs are cut in the
+right places (user check 42 in [USER-CHECKS.md](../USER-CHECKS.md)). On an old,
+slow memory card a tape loses sound.

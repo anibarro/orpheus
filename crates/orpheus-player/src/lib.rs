@@ -43,6 +43,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod card;
 pub mod image;
 pub mod queue;
 pub mod shuffle;
@@ -74,6 +75,11 @@ pub enum Command {
     Prev,
     /// Go to queue item `item`.
     JumpTo(u32),
+    /// The track being opened starts at this time (right after a
+    /// [`Command::PlayQueue`]: a track of a CUE sheet, a place in a longer
+    /// file), whatever place was kept for its file. Of no effect on the
+    /// next one if it does not open.
+    StartAt(u32),
     /// Seek to an absolute time in the current track.
     SeekMs(u32),
     /// Seek relative to the current position.
@@ -276,6 +282,10 @@ pub struct Player {
     /// Play position whose file is being read ahead.
     prefetch: Option<u32>,
     open_paused: bool,
+    /// Paused without a decoder ([`Player::let_go`]).
+    parked: bool,
+    /// [`Command::StartAt`] for the track being opened.
+    start_at: Option<u32>,
     failures: u32,
     ab: (Option<u64>, Option<u64>),
     sleep_ms: Option<u32>,
@@ -327,6 +337,8 @@ impl Player {
             cur: None,
             prefetch: None,
             open_paused: false,
+            parked: false,
+            start_at: None,
             failures: 0,
             ab: (None, None),
             sleep_ms: None,
@@ -339,6 +351,44 @@ impl Player {
             gapless: true,
             auto_bm: true,
             auto,
+        }
+    }
+
+    /// Paused, and somebody else needs the decoder's memory (an EPUB being
+    /// prepared, 05 §7.15): the firmware lets the decoder and the file read
+    /// ahead go. True if it may; the player stays paused, with its queue,
+    /// position, A–B section and everything it shows. Play then answers
+    /// `Open` (or `OpenTrack`) at the position, as after a restart; a seek
+    /// meanwhile only moves the position.
+    pub fn let_go(&mut self) -> bool {
+        if self.state != State::Paused || self.cur.is_none_or(|c| c.track.is_none()) {
+            return false;
+        }
+        self.prefetch = None;
+        self.parked = true;
+        true
+    }
+
+    /// Paused without a decoder ([`Player::let_go`]).
+    #[must_use]
+    pub fn parked(&self) -> bool {
+        self.parked && self.state == State::Paused
+    }
+
+    /// Play again after [`Player::let_go`]: the track opened where it was.
+    /// Not [`Player::open`]: what is known of the track and its A–B section
+    /// stay.
+    fn reopen(&mut self, out: &mut Actions) {
+        let Some(c) = self.cur else { return };
+        self.state = State::Opening;
+        self.open_paused = false;
+        // At the start of a long file too: not at its automatic bookmark.
+        self.start_at = Some(0);
+        match c.track {
+            Some(track) if c.item >= self.len => {
+                out.push(Action::OpenTrack { track, start_frame: c.frame, paused: false });
+            }
+            _ => out.push(Action::Open { item: c.item, start_frame: c.frame, gapless: false, paused: false }),
         }
     }
 
@@ -436,6 +486,44 @@ impl Player {
         (self.sleep_ms, self.sleep_after_track)
     }
 
+    /// The file `old` is `new` now, and the queue's identity (its locators
+    /// follow) `queue.0` is `queue.1`: the current track, the bookmarks, the
+    /// place of a long file and the one to resume at stay with it.
+    #[inline(never)]
+    pub fn renamed(&mut self, old: TrackRef, new: TrackRef, queue: (u32, u32), store: &mut dyn PlayerStore) {
+        let track = |t: &mut Option<TrackRef>| {
+            if *t == Some(old) {
+                *t = Some(new);
+            }
+        };
+        let id = |i: &mut u32| {
+            if *i == queue.0 {
+                *i = queue.1;
+            }
+        };
+        if let Some(c) = &mut self.cur {
+            track(&mut c.track);
+        }
+        id(&mut self.queue_id);
+        let mut left = None;
+        if let Some(r) = &mut self.loaded {
+            track(&mut r.track);
+            id(&mut r.queue_id);
+            left = Some(*r);
+        }
+        if self.cur.is_some() {
+            self.save(store);
+        } else if let Some(r) = left {
+            self.save_record(&r, store);
+        }
+        if self.bookmarks.renamed(old, new) {
+            self.save_bookmarks(store);
+        }
+        if self.auto.renamed(old, new) {
+            store.write(Key::AutoMarks, &self.auto.encode());
+        }
+    }
+
     /// The record loaded at start-up, if any.
     #[must_use]
     pub fn saved(&self) -> Option<ResumeRecord> {
@@ -520,10 +608,14 @@ impl Player {
     }
 
     fn save(&mut self, store: &mut dyn PlayerStore) {
+        self.save_record(&self.record(), store);
+        self.since_save = 0;
+    }
+
+    fn save_record(&mut self, r: &ResumeRecord, store: &mut dyn PlayerStore) {
         self.seq = self.seq.wrapping_add(1);
         let key = if self.seq & 1 == 1 { Key::ResumeA } else { Key::ResumeB };
-        store.write(key, &self.record().encode(self.seq));
-        self.since_save = 0;
+        store.write(key, &r.encode(self.seq));
     }
 
     fn save_bookmarks(&self, store: &mut dyn PlayerStore) {
@@ -564,6 +656,7 @@ impl Player {
         self.cur = Some(Current { pos, item, track: None, rate: 0, frames: None, frame });
         self.state = State::Opening;
         self.open_paused = paused;
+        self.start_at = None;
         self.ab = (None, None);
         out.push(Action::Open { item, start_frame: frame, gapless, paused });
     }
@@ -590,6 +683,7 @@ impl Player {
         if failed {
             self.cancel_prefetch(out);
         } else {
+            self.failures = 0;
             self.auto_done(store);
         }
         // Repeat-one after a failure would retry the same broken file.
@@ -623,7 +717,9 @@ impl Player {
         }
         let frame = c.frames.map_or(frame, |n| frame.min(n.saturating_sub(1)));
         c.frame = frame;
-        out.push(Action::Seek { frame });
+        if !self.parked() {
+            out.push(Action::Seek { frame });
+        }
     }
 
     fn ms_to_frames(&self, ms: u64) -> u64 {
@@ -639,6 +735,11 @@ impl Player {
     pub fn position(&mut self, frame: u64, out: &mut Actions) {
         let Some(c) = &mut self.cur else { return };
         c.frame = frame;
+        // It plays (a track the player cannot decode in time is given up in
+        // its first second, after it was opened).
+        if frame >= 2 * u64::from(c.rate) {
+            self.failures = 0;
+        }
         if let (Some(a), Some(b)) = self.ab
             && frame >= b
         {
@@ -656,19 +757,25 @@ impl Player {
                 if self.state != State::Opening {
                     return;
                 }
+                self.parked = false;
                 if let Some(c) = &mut self.cur {
                     c.track = Some(track);
                     c.rate = rate;
                     c.frames = frames;
                 }
-                self.failures = 0;
                 self.state = if self.open_paused { State::Paused } else { State::Playing };
-                // A long file opened at its start continues where it was
-                // left.
-                if self.cur.is_some_and(|c| self.auto_bm && c.frame == 0 && Self::long(&c))
-                    && let Some(f) = self.auto.get(track)
-                {
-                    self.seek_to(u64::from(f), out);
+                match self.start_at.take() {
+                    Some(0) => {}
+                    Some(ms) => self.seek_to(self.ms_to_frames(u64::from(ms)), out),
+                    // A long file opened at its start continues where it
+                    // was left.
+                    None => {
+                        if self.cur.is_some_and(|c| self.auto_bm && c.frame == 0 && Self::long(&c))
+                            && let Some(f) = self.auto.get(track)
+                        {
+                            self.seek_to(u64::from(f), out);
+                        }
+                    }
                 }
                 self.save(store);
             }
@@ -762,6 +869,7 @@ impl Player {
                 self.open(pos, 0, false, false, out);
             }
             Command::Play => match self.state {
+                State::Paused if self.parked => self.reopen(out),
                 State::Paused => {
                     self.state = State::Playing;
                     out.push(Action::Resume);
@@ -840,6 +948,11 @@ impl Player {
                     self.cancel_prefetch(out);
                     let pos = self.pos_of(item);
                     self.open(pos, 0, false, false, out);
+                }
+            }
+            Command::StartAt(ms) => {
+                if self.state == State::Opening {
+                    self.start_at = Some(ms);
                 }
             }
             Command::SeekMs(ms) => {

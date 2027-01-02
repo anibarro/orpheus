@@ -54,13 +54,15 @@ impl Path {
         }
     }
 
-    /// Append a number, zero-padded to `width`.
+    /// Append a number, zero-padded to `width` (at most 10). In one piece:
+    /// `push` for each digit could lie on this loop's own line of the page
+    /// cache (`xtask per-block`, 2026-12-31).
     pub fn push_num(&mut self, v: u32, width: usize) {
-        // Digits from the lowest, then pushed from the highest.
-        let mut d = [0u8; 10];
+        // Digits from the lowest, at the end of the buffer.
+        let mut d = [b'0'; 10];
         let mut n = 0;
         let mut v = v;
-        for slot in d.iter_mut() {
+        for slot in d.iter_mut().rev() {
             *slot = b'0' + (v % 10) as u8;
             n += 1;
             v /= 10;
@@ -68,13 +70,8 @@ impl Path {
                 break;
             }
         }
-        for _ in n..width {
-            self.push("0");
-        }
-        for &c in d.iter().take(n).rev() {
-            let b = [c];
-            self.push(core::str::from_utf8(&b).unwrap_or(""));
-        }
+        let from = d.len().saturating_sub(n.max(width));
+        self.push(core::str::from_utf8(d.get(from..).unwrap_or_default()).unwrap_or(""));
     }
 
     #[must_use]
@@ -169,6 +166,17 @@ mod tests {
     use super::*;
 
     const T: Stamp = Stamp { year: 2026, month: 11, day: 24, hour: 9, minute: 5, second: 7 };
+
+    #[test]
+    fn numbers_are_padded_and_whole() {
+        let of = |v, w| {
+            let mut p = Path::default();
+            p.push_num(v, w);
+            std::string::String::from(p.as_str())
+        };
+        assert_eq!([of(0, 1), of(0, 0), of(7, 2), of(98, 1), of(2026, 4)], ["0", "0", "07", "98", "2026"]);
+        assert_eq!([of(12_345, 4), of(u32::MAX, 2), of(1, 10)], ["12345", "4294967295", "0000000001"]);
+    }
 
     #[test]
     fn dated_names() {

@@ -101,6 +101,56 @@ pub struct Health {
     pub stack_size: u32,
 }
 
+/// The firmware image a run was made on, read from the player: the slot
+/// stage 2 started and the running build's id. The host's commit says only
+/// which tool ran (2026-12-25: a soak of the old image in slot B was filed
+/// under the commit of the new one).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunImage {
+    /// `A`, `B`, or empty when the firmware does not say.
+    pub slot: String,
+    /// The build id, or `simulator`; empty when it could not be read.
+    pub build: String,
+}
+
+impl RunImage {
+    /// From the reply of `boot status` (`slot B, start 1`) and the build id.
+    pub fn new(boot_status: &str, build: String) -> Self {
+        let slot = boot_status
+            .trim()
+            .strip_prefix("slot ")
+            .and_then(|r| r.split([',', ' ']).next())
+            .filter(|s| matches!(*s, "A" | "B"))
+            .unwrap_or_default();
+        Self { slot: slot.into(), build }
+    }
+}
+
+impl std::fmt::Display for RunImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let or = |s: &'_ str| if s.is_empty() { "unknown".to_string() } else { s.to_string() };
+        write!(f, "slot {}, build {}", or(&self.slot), or(&self.build))
+    }
+}
+
+/// `INFO`'s build id: text where it is printable, else hex.
+pub fn build_text(id: &[u8]) -> String {
+    if id.iter().all(|&c| c == 0 || c.is_ascii_graphic()) {
+        String::from_utf8_lossy(id).trim_end_matches('\0').to_string()
+    } else {
+        id.iter().map(|x| format!("{x:02x}")).collect()
+    }
+}
+
+/// The image `p` runs now (best effort: unknown parts stay empty).
+pub fn image(p: &mut dyn Player) -> RunImage {
+    let boot = regex::Regex::new("^slot |^not started|^unknown")
+        .ok()
+        .and_then(|re| command(p, "boot status", Some(&re), 3000).ok())
+        .unwrap_or_default();
+    RunImage::new(&boot, p.build_id().unwrap_or_default())
+}
+
 pub trait Player {
     /// A key edge (`orpheus_ui::Key`; never Power: the script refuses it).
     fn key(&mut self, k: Key, down: bool) -> Result<()>;
@@ -113,6 +163,10 @@ pub trait Player {
     /// The frame buffer, RGB565.
     fn frame(&mut self) -> Result<Vec<u16>>;
     fn health(&mut self) -> Result<Health>;
+    /// The running build's id (`INFO`); the simulator has none.
+    fn build_id(&mut self) -> Result<String> {
+        Ok("simulator".into())
+    }
     /// The fault record (it survives resets), if one was written.
     fn fault(&mut self) -> Result<Option<FaultRecord>>;
     /// The firmware's log ring, oldest line first (empty where there is
@@ -148,7 +202,50 @@ pub fn top(p: &mut dyn Player) -> Result<Top> {
     Top::parse(&r).ok_or_else(|| anyhow!("no `ui top` reply (got `{r}`): firmware older than VER-7?"))
 }
 
+/// OK was not sent: the Authenticator is up. The vault behind it is the
+/// owner's, and OK there enters a digit of a PIN or changes the vault. A run
+/// that gets this error ends at once, without another key.
+#[derive(Debug)]
+pub struct VaultUp;
+
+/// How [`VaultUp`] reads in a report (and how the suite knows it there).
+pub const VAULT_UP: &str = "the Authenticator is up: OK not sent, no further key";
+
+impl std::fmt::Display for VaultUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(VAULT_UP)
+    }
+}
+
+impl std::error::Error for VaultUp {}
+
+/// Before every OK a script sends: `ask` sends `ui top` and returns the
+/// reply. [`VaultUp`] on the Authenticator; an error too when the player
+/// does not say what is up. A key it has not handled yet does not show, so a
+/// script still waits for the screen it wants (`expect-screen`).
+pub fn before_ok(ask: &mut dyn FnMut() -> Result<String>) -> Result<()> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        last = ask()?;
+        if let Some(t) = Top::parse(&last) {
+            return if t.name == "Authenticator" { Err(VaultUp.into()) } else { Ok(()) };
+        }
+    }
+    bail!("OK not sent: `ui top` does not say which screen is up (got `{last}`)")
+}
+
+fn guard_key(p: &mut dyn Player, k: Key) -> Result<()> {
+    if k != Key::Ok {
+        return Ok(());
+    }
+    before_ok(&mut || {
+        p.send("ui top")?;
+        p.reply()
+    })
+}
+
 pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(TAP_DOWN_MS);
     p.key(k, false)?;
@@ -156,7 +253,26 @@ pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
     Ok(())
 }
 
+/// The player's own volume to 0 with its keys, for a run on headphones that
+/// may be on somebody's ears (`vol 0` sets the DAC only, until something sets
+/// the volume again); read back, or an error. Only in the settings test
+/// session: the restart at the end brings the stored volume back.
+pub fn hush(p: &mut dyn Player) -> Result<()> {
+    let re = regex::Regex::new("^fm status")?;
+    for n in 0..40 {
+        if command(p, "fm status", Some(&re), 3000)?.contains(" vol=0 ") {
+            // The volume's overlay goes first.
+            p.sleep(if n > 0 { 2500 } else { 0 });
+            return Ok(());
+        }
+        tap(p, Key::VolDown)?;
+        p.sleep(150);
+    }
+    bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
+}
+
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(ms);
     p.key(k, false)?;
@@ -177,6 +293,60 @@ pub fn expect_screen(p: &mut dyn Player, name: &str, timeout_ms: u64) -> Result<
         }
         p.sleep(50);
         waited += 50;
+    }
+}
+
+/// Whether the first row of a list under the status bar is drawn: its
+/// background is one colour across, or nothing at all.
+fn first_row_drawn(fb: &[u16]) -> bool {
+    let row = |y: usize| fb.get(y * 128 + 4..y * 128 + 120).unwrap_or_default();
+    (16..32).any(|y| row(y).iter().any(|c| Some(c) != row(16).first()))
+}
+
+/// Wait for a list's first row: the screen is up before the card has given
+/// the folder. Returns the milliseconds it took.
+pub fn expect_rows(p: &mut dyn Player, timeout_ms: u64) -> Result<u64> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        let fb = p.frame()?;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if first_row_drawn(&fb) {
+            return Ok(ms);
+        }
+        if ms >= timeout_ms {
+            bail!("the list is still empty after {ms} ms");
+        }
+        p.sleep(100);
+        waited += 100;
+    }
+}
+
+/// Send `text` again until its reply matches: a state the player reaches in
+/// its own time ([`command`] sends once and waits for that one reply).
+/// Returns the reply and the milliseconds it took.
+pub fn command_until(
+    p: &mut dyn Player,
+    text: &str,
+    re: &regex::Regex,
+    timeout_ms: u64,
+) -> Result<(String, u64)> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        p.send(text)?;
+        p.sleep(50);
+        let r = p.reply()?;
+        waited += 50;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if re.is_match(&r) {
+            return Ok((r, ms));
+        }
+        if ms >= timeout_ms {
+            bail!("`{text}`: no reply matched /{re}/ in {ms} ms, the last: `{r}`");
+        }
+        p.sleep(100);
+        waited += 100;
     }
 }
 
@@ -204,9 +374,15 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
             }
         }
         Step::Hold(k, ms) => hold(p, *k, *ms)?,
-        Step::Press(k) => p.key(*k, true)?,
+        Step::Press(k) => {
+            guard_key(p, *k)?;
+            p.key(*k, true)?;
+        }
         Step::Release(k) => p.key(*k, false)?,
         Step::Wait(ms) => p.sleep(*ms),
+        Step::Rows(ms) => {
+            expect_rows(p, *ms)?;
+        }
         Step::Shot(_) | Step::Expect(_) => {}
     }
     Ok(())
@@ -217,6 +393,56 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
 const GRACE_MS: u64 = 5_000;
 #[cfg(test)]
 const GRACE_MS: u64 = 200;
+
+/// The most the card task ever owed thread mode (`rest`, REST-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Held {
+    pub ms: u32,
+    /// The longest single command of the card in it (ms): some cards take
+    /// 1.1 s for one now and then, and no rest shortens that.
+    pub card_ms: u32,
+    /// What the card task did (`pace::job`, and its last mark).
+    pub by: u32,
+}
+
+impl Held {
+    pub fn text(self) -> String {
+        let job = orpheus_power::pace::job::name(self.by);
+        format!(
+            "{} ms, {} of them one command of the card ({job}, mark {})",
+            self.ms,
+            self.card_ms,
+            self.by & 0xFF
+        )
+    }
+}
+
+/// [`Held`] since the last clear: outside loops of sound, and in them.
+/// `None`: this firmware (or the simulator) does not count it.
+pub fn held(p: &mut dyn Player, clear: bool) -> Option<[Held; 2]> {
+    let re = regex::Regex::new("^rest: held=").ok()?;
+    let text = if clear { "rest clear" } else { "rest" };
+    parse_held(&command(p, text, Some(&re), 1000).ok()?)
+}
+
+fn parse_held(r: &str) -> Option<[Held; 2]> {
+    let re = regex::Regex::new(r"^rest: held=(\d+)/(\d+)/(\d+) sound=(\d+)/(\d+)/(\d+)").ok()?;
+    let c = re.captures(r)?;
+    let n = |i: usize| c.get(i)?.as_str().parse().ok();
+    let at = |i| Some(Held { ms: n(i)?, card_ms: n(i + 1)?, by: n(i + 2)? });
+    Some([at(1)?, at(4)?])
+}
+
+/// Why that is too long, if it is: the watchdog waits 5.6 s, and three
+/// resets in a week of 2026-12 had no warning before. The card's longest
+/// single command does not count.
+pub fn held_note(h: [Held; 2]) -> Option<String> {
+    use orpheus_power::pace::{HELD_LIMIT_US, HELD_PLAYING_US};
+    h.into_iter().zip([HELD_LIMIT_US / 1000, HELD_PLAYING_US / 1000]).find_map(|(h, limit)| {
+        (h.ms.saturating_sub(h.card_ms) > limit)
+            .then(|| format!("thread mode waited for the card task {}; at most {limit} ms besides", h.text()))
+    })
+}
 
 /// Send a test command; with `want`, poll the reply (up to `timeout_ms`)
 /// until it matches. The reply mailbox is first primed with `ui top`
@@ -259,6 +485,11 @@ pub fn command(
         }
         p.sleep(100);
         waited += 100;
+        // Answered at once with the state after the last drawing: asked
+        // again, not only read again (a screen that wakes just then).
+        if text == "ui top" {
+            p.send(text)?;
+        }
     }
 }
 
@@ -371,11 +602,14 @@ impl Player for UsbPlayer {
         let i = self.d()?.info()?;
         Ok(Health { uptime_ms: i.uptime_ms, stack_free: i.reserved & 0xFFFF, stack_size: i.reserved >> 16 })
     }
+    fn build_id(&mut self) -> Result<String> {
+        Ok(build_text(&self.d()?.info()?.build_id))
+    }
     fn fault(&mut self) -> Result<Option<FaultRecord>> {
         Ok(FaultRecord::from_bytes(&self.d()?.peek(fault::BASE, fault::SIZE)?))
     }
     fn pager_loads(&mut self) -> Result<Option<(u32, u32)>> {
-        let r = self.d()?.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 128)?;
+        let r = self.d()?.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 256)?;
         let w = |i: usize| r.get(4 * i..4 * i + 4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
         Ok(w(8).zip(w(4)))
     }
@@ -503,7 +737,7 @@ impl Player for SimPlayer {
                     // the limit at its maximum, never overloaded).
                     Some(orpheus_ui::event::Source::Playing | orpheus_ui::event::Source::Paused) => format!(
                         "playing frames=44100 rate=44100 underruns=0 corrupt=0 shuf={shuf} {tail} \
-                         syn: v=1 vlim=16 over=0 reads=0"
+                         join#1: u=0 syn: v=1 vlim=16 over=0 reads=0"
                     ),
                     _ => format!("idle frames=0 rate=0 underruns=0 corrupt=0 {tail}"),
                 }
@@ -545,7 +779,8 @@ impl Player for SimPlayer {
             }
             "fm status" => {
                 let i = self.sim.sys.radio.radio.info();
-                format!("fm status: phase={:?} khz={} rssi={}", i.phase, i.khz, i.rssi)
+                let vol = self.sim.sys.volume;
+                format!("fm status: phase={:?} khz={} rssi={} vol={vol} pa=7", i.phase, i.khz, i.rssi)
             }
             // As the firmware (`audio::ls`): the simulated card's folder
             // (VER-13: the `storage_clear` journey looks for the caches).
@@ -573,6 +808,9 @@ impl Player for SimPlayer {
             // AQ-0b (journey `dac_pace`): the DAC DMA's pace, exact in the
             // simulator.
             "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
+            // AU-14b (journey `pictures`): what the player says when its page
+            // of thumbnails is whole (the simulator's grid has another way).
+            "pics status" => "pics: shown=1 none=0 waiting=0".into(),
             // AU-13b (journey `fm_level`): the radio and the recorder's
             // meters as the player answers with a station at −6 dBFS peak.
             "fm off" => "fm off: phase=off khz=104700 rssi=0".into(),
@@ -644,9 +882,10 @@ pub fn sim_speech(sim: &AppSim) -> String {
         }
         said.truncate(n);
     }
+    let (read, heard) = sp.read_status();
     format!(
         "speech sounding={} alone={} queued={} ring=0 vol={} music={} duck={duck} texts={} earcons={} stops={} \
-         dropped=0 late=0 rendered={} tap=0/0/0/0/0/0/0/0 tapok=1 said={said}",
+         dropped=0 late=0 rendered={} read={read} heard={heard} tap=0/0/0/0/0/0/0/0 tapok=1 said={said}",
         u8::from(busy),
         u8::from(busy && !sp.music),
         u8::from(busy),
@@ -759,6 +998,21 @@ mod tests {
 
     use super::*;
 
+    /// Bug (2026-12-30): three watchdog resets in a week had one cause, and
+    /// no test of the player had shown that it came close to one.
+    #[test]
+    fn regress_the_player_kept_waiting_shows_before_it_resets() {
+        let h = |r| parse_held(r).unwrap();
+        assert_eq!(held_note(h("rest: held=480/0/1792 sound=1050/9/32769")), None);
+        let n = held_note(h("rest: held=4210/230/2560 sound=0/0/0")).unwrap();
+        assert!(n.contains("4210 ms") && n.contains("a picture"), "{n}");
+        let n = held_note(h("rest: held=9/1/0 sound=1300/2/33024")).unwrap();
+        assert!(n.contains("1300 ms") && n.contains("recording"), "{n}");
+        // One write of 1.1 s is the card's own.
+        assert_eq!(held_note(h("rest: held=1340/1100/256 sound=0/0/0")), None);
+        assert!(parse_held("commands: status").is_none());
+    }
+
     #[test]
     fn top_round_trip() {
         let t = Top {
@@ -796,6 +1050,60 @@ mod tests {
         let re = regex::Regex::new("screen=1").unwrap();
         let r = command(&mut p, "ui top", Some(&re), 1000).unwrap();
         assert!(r.starts_with("top ") && r.contains("screen=1"), "{r}");
+    }
+
+    /// A player whose screen wakes: the state shown to `ui top` changes
+    /// after the first question.
+    struct Waking {
+        asked: u32,
+        said: &'static str,
+    }
+    impl Player for Waking {
+        fn key(&mut self, _: Key, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn sleep(&mut self, _: u64) {}
+        fn send(&mut self, text: &str) -> Result<()> {
+            if text == "ui top" {
+                self.asked += 1;
+                self.said = if self.asked == 1 {
+                    "top 0 Home locked=1 screen=0 bl=8"
+                } else {
+                    "top 0 Home locked=0 screen=1 bl=8"
+                };
+            }
+            Ok(())
+        }
+        fn reply(&mut self) -> Result<String> {
+            Ok(self.said.into())
+        }
+        fn frame(&mut self) -> Result<Vec<u16>> {
+            Ok(Vec::new())
+        }
+        fn health(&mut self) -> Result<Health> {
+            anyhow::bail!("unused")
+        }
+        fn fault(&mut self) -> Result<Option<FaultRecord>> {
+            Ok(None)
+        }
+        fn reboot(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn reconnect(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Regression (suite on `ac26c5d4`, 2026-12-30): `settings_screen_timers`
+    /// failed with `locked=1 screen=0 bl=8`. The player was waking (the
+    /// backlight is set before the drawing, what `ui top` says after it);
+    /// `ui top` was asked once and that one reply read for 5 s.
+    #[test]
+    fn regress_ui_top_was_asked_once_while_the_screen_woke() {
+        let re = regex::Regex::new("locked=0 screen=1").unwrap();
+        let mut p = Waking { asked: 0, said: "test-session on" };
+        assert!(command(&mut p, "ui top", Some(&re), 1000).is_ok());
+        assert_eq!(p.asked, 2);
     }
 
     /// VER-13: the RAM-only session never sets the developer channel (the

@@ -37,7 +37,7 @@ use crate::kar::{self, Break, LyricMode};
 use crate::seq::{Action, BEND_SPAN, KIT_SOUND, Sequencer};
 use crate::smf::{Division, MidiError, MidiEvent, Msg, Need, Pull, Smf, TEXT_MAX, TextKind, WINDOW};
 use crate::source::MidiSource;
-use crate::timing::{Clock, DEFAULT_TEMPO, TempoMap};
+use crate::timing::{Clock, DEFAULT_TEMPO};
 
 /// Seconds played after the last event (release and reverb tails).
 pub const TAIL_SECONDS: u32 = 2;
@@ -361,12 +361,6 @@ impl MidiPlayer {
         self.pos = 0;
     }
 
-    /// The settings (the rate as the engine took it).
-    #[must_use]
-    pub fn options(&self) -> &Options {
-        &self.opts
-    }
-
     /// What the scan found (after opening).
     #[must_use]
     pub fn info(&self) -> Option<&SongInfo> {
@@ -383,12 +377,6 @@ impl MidiPlayer {
     #[must_use]
     pub fn duration(&self) -> u64 {
         self.info.get().map_or(0, |i| i.duration)
-    }
-
-    /// Current tempo, BPM (at the last event played).
-    #[must_use]
-    pub fn bpm(&self) -> f32 {
-        self.clock.bpm()
     }
 
     /// The engine (voices, levels).
@@ -823,15 +811,14 @@ impl MidiPlayer {
     }
 }
 
-/// What a file holds, without playing it: the scan of [`MidiPlayer`] plus
-/// the tempo map, and each lyric piece passed to `lyric` (two passes over
-/// the file; no engine).
+/// What a file holds, without playing it: the scan of [`MidiPlayer`], and
+/// each lyric piece passed to `lyric` (two passes over the file; no engine).
 pub fn summary<S: MidiSource>(
     src: &mut S,
     rate: u32,
     kar_file: bool,
     mut lyric: impl FnMut(&LyricEvent),
-) -> Result<(SongInfo, TempoMap), MidiError> {
+) -> Result<SongInfo, MidiError> {
     let mut smf = Smf::new();
     smf.begin(src.len());
     let mut buf = [0u8; READ_BUF];
@@ -850,7 +837,6 @@ pub fn summary<S: MidiSource>(
     };
     let rate = rate.clamp(8000, 48_000);
     let mut info = None;
-    let mut map = TempoMap::new(rate, h.division);
     for pass in 0..2 {
         smf.rewind();
         let mut clock = Clock::new(rate, h.division);
@@ -874,9 +860,6 @@ pub fn summary<S: MidiSource>(
                 _ => {}
             }
             if pass == 0 {
-                if matches!(ev.msg, Msg::Tempo(_) | Msg::Pattern(_)) {
-                    map.push(&clock);
-                }
                 scan.add(f, &ev);
             } else if let Some(i) = info.as_ref().map(|i: &SongInfo| i.lyrics)
                 && let Some(l) = LyricEvent::of(f, &ev, i)
@@ -892,5 +875,5 @@ pub fn summary<S: MidiSource>(
             }
         }
     }
-    info.map(|i| (i, map)).ok_or(MidiError::State)
+    info.ok_or(MidiError::State)
 }

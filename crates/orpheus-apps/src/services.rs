@@ -119,6 +119,13 @@ pub fn unix_of(t: &DateTime) -> u64 {
     u64::try_from(s).unwrap_or(0)
 }
 
+/// What apps keep over a restart (`crate::kept`); a change is written soon
+/// after, as a setting is.
+pub trait KeptService {
+    fn kept(&self) -> &crate::kept::Kept;
+    fn kept_mut(&mut self) -> &mut crate::kept::Kept;
+}
+
 pub trait ClockService {
     fn now(&self) -> DateTime;
     /// Set the RTC (local time; the UTC offset setting converts).
@@ -163,7 +170,13 @@ pub enum StorageRequest {
     /// `orpheus_fs::format`: FAT32 to 32 GiB, exFAT above, in the card's
     /// own partition).
     Format,
+    /// Write, read back and remove [`SPEED_MIB`] MiB inside `/.orpheus`
+    /// (Diagnostics › Card speed).
+    Speed,
 }
+
+/// The test file of [`StorageRequest::Speed`], in MiB.
+pub const SPEED_MIB: u32 = 8;
 
 /// What Settings › Storage › Clear caches removes: what the player makes
 /// again from the card's files when it needs it (thumbnails and album art,
@@ -187,12 +200,16 @@ pub struct StorageOutcome {
     /// Ended without a card error.
     pub ok: bool,
     /// Check card: folders and files read, problems found, and whether it
-    /// was stopped before its end (a request for the card came).
+    /// was stopped before its end (a request for the card came). Speed:
+    /// KB/s written and read, and the words that came back different.
     pub dirs: u32,
     pub files: u32,
     pub problems: u32,
     pub stopped: bool,
 }
+
+/// How long [`SystemService::test_tone`] sounds without another call.
+pub const TONE_MS: u64 = 700;
 
 pub trait StorageService {
     fn card(&self) -> CardState;
@@ -623,6 +640,8 @@ pub enum TapeNote {
     CardError,
     /// "No card: the tape cannot start".
     NoCard,
+    /// "This card is slow: the tape has gaps" (at the tape's end).
+    Gaps,
 }
 
 /// The tape's state, by value.
@@ -649,6 +668,9 @@ pub enum TapeRequest {
     Start,
     /// Stop: everything finished is kept.
     Stop,
+    /// While it saves its last songs ([`TapePhase::Stopping`]): end now, what
+    /// is not saved yet is lost.
+    GiveUp,
     /// The deck's pause button (on/off).
     Pause(bool),
 }
@@ -728,6 +750,15 @@ pub trait SystemService {
     }
     /// System › Diagnostics.
     fn diagnostics(&self) -> Diagnostics;
+    /// Diagnostics › Keys: the two key ladders as measured (10 bit).
+    fn key_ladders(&self) -> [u16; 2];
+    /// Diagnostics › Motion: the last sample, 1,024 a g; `None` without a
+    /// sensor.
+    fn motion(&self) -> Option<[i16; 3]>;
+    /// Diagnostics › Sound: a tone on the left (bit 0) and right (bit 1) at
+    /// the player's volume, 0 = off. It ends by itself [`TONE_MS`] after the
+    /// last call, so that nothing has to be told when the screen goes.
+    fn test_tone(&mut self, sides: u8);
 }
 
 /// Which firmware slot runs, and which ones stage 2 gave up on first
@@ -798,7 +829,11 @@ pub trait ToolsService {
 
 // ---------------------------------------------------------------- Authenticator
 
+#[cfg(feature = "otp-entry")]
+pub use crate::auth_draft::AuthDraft;
 pub use orpheus_otp::Code;
+#[cfg(feature = "otp-entry")]
+pub use orpheus_otp::SecretKind;
 pub use orpheus_otp::service::{ImportReport, State as VaultState, Work as VaultWork};
 
 /// One account as the app shows it (never the secret).
@@ -915,6 +950,8 @@ impl Pin {
 pub enum AuthRequest {
     /// A key was pressed in the app (restarts the 60-s relock timer).
     Touch,
+    /// Open the vault; of an open one: the present PIN again, which
+    /// `ChangePin` needs just before it. Wrong, it locks the vault.
     Unlock(Pin),
     Create(Pin),
     ChangePin(Pin),
@@ -929,6 +966,12 @@ pub enum AuthRequest {
     Type(u8),
     /// The user's answer to a provisioning request.
     Provision(bool),
+    /// Do what the draft is for ([`AuthService::draft`]): add the account,
+    /// rename, open, make or change the vault with the passphrase. The
+    /// service wipes the draft once it is used (an account that could not
+    /// be saved stays).
+    #[cfg(feature = "otp-entry")]
+    Draft,
     Wipe,
 }
 
@@ -967,6 +1010,11 @@ pub enum AuthOutcome {
     Added,
     AlreadyThere,
     PinChanged,
+    #[cfg(feature = "otp-entry")]
+    Renamed,
+    /// No room for the account (32 accounts, or the bytes).
+    #[cfg(feature = "otp-entry")]
+    NoRoom,
     /// The vault could not be written or read.
     Failed,
 }
@@ -983,6 +1031,26 @@ pub trait AuthService {
     fn auth_outcome(&self) -> AuthOutcome;
     /// A provisioning request waiting for confirmation.
     fn provision_pending(&self) -> Option<AuthEntry>;
+    /// Offer the typed parts. The simulator says no unless a script asks
+    /// (`set:otpentry=on`), so that it shows what the shipped firmware does
+    /// (the device suite compares the two), like the Jack tools.
+    #[cfg(feature = "otp-entry")]
+    fn auth_typing(&self) -> bool;
+    /// What opens the vault.
+    #[cfg(feature = "otp-entry")]
+    fn auth_kind(&self) -> SecretKind;
+    /// PIN and passphrase can be exchanged (there is a journal sector).
+    #[cfg(feature = "otp-entry")]
+    fn auth_can_switch(&self) -> bool;
+    /// What is being typed. The service wipes it when the vault locks, the
+    /// screen goes off, and after 60 s without a key.
+    #[cfg(feature = "otp-entry")]
+    fn draft(&self) -> &AuthDraft;
+    #[cfg(feature = "otp-entry")]
+    fn draft_mut(&mut self) -> &mut AuthDraft;
+    /// The code of the account in the draft: TOTP now, HOTP the first.
+    #[cfg(feature = "otp-entry")]
+    fn draft_code(&mut self) -> Option<Code>;
 }
 
 // ---------------------------------------------------------------- Recorder
@@ -1064,11 +1132,19 @@ pub struct RecInfo {
     pub auto_gain: bool,
     /// Recording time left on the card (seconds; `None` unknown).
     pub left_s: Option<u32>,
-    /// Blocks the card was too slow for (dropped, marked in the file).
+    /// Gaps: where the card or the processor was too slow (marked in the
+    /// file), in the whole recording with the files before a split; it
+    /// stays when the recording has ended.
     pub drops: u32,
     pub marks: u16,
     /// The station when recording the radio.
     pub fm_khz: u32,
+    /// The microphone in the headphones.
+    #[cfg(feature = "voice-rec")]
+    pub monitor: orpheus_rec::monitor::State,
+    /// The two seconds before the start are being kept.
+    #[cfg(feature = "voice-rec")]
+    pub pre: bool,
     /// How the last recording ended (until the next starts).
     pub ended: Option<RecEnd>,
 }
@@ -1099,6 +1175,9 @@ pub mod rec_event {
     pub const STATE: u32 = 1;
     /// A recording ended ([`super::RecInfo::ended`] says how).
     pub const ENDED: u32 = 2;
+    /// The monitor howled and switched itself off.
+    #[cfg(feature = "voice-rec")]
+    pub const MONITOR_CUT: u32 = 3;
 }
 
 /// The recorder (05 §7.5, firmware card task in recording mode).
@@ -1229,6 +1308,8 @@ pub struct RecSettings {
     pub gain_db: i8,
     pub split_min: u32,
     pub monitor: bool,
+    /// Keep the last two seconds while armed or waiting for a voice.
+    pub pre: bool,
 }
 
 /// Read the recorder's settings.
@@ -1237,11 +1318,15 @@ pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
     // is recorded by the Radio app's tape, 05 §7.3.1).
     let source = RecSource::Mic;
     let format = RecFormat::from_index(s.setting(id::REC_FORMAT));
-    let rate = RecQuality::from_index(s.setting(id::REC_QUALITY)).rate();
+    let quality = s.setting(id::REC_QUALITY);
+    // Speex: always 16 kHz, Quality picks the bit rate.
+    let voice = format.ext() == "spx";
+    let rate = if voice { orpheus_rec::encoder::RATE_VOICE } else { RecQuality::from_index(quality).rate() };
+    let level = if voice { u8::try_from(quality.clamp(0, 2)).unwrap_or(1) } else { 1 };
     let vox = orpheus_rec::vox::THRESHOLDS_DB.get(usize::try_from(s.setting(id::REC_VOX)).unwrap_or(0));
     RecSettings {
         source,
-        params: orpheus_rec::Params { rate, channels: source.channels(), format, level: 1 },
+        params: orpheus_rec::Params { rate, channels: source.channels(), format, level },
         chain: orpheus_rec::chain::ChainConfig {
             lowcut: s.setting(id::REC_LOWCUT) != 0,
             agc: s.setting(id::REC_GAIN_MODE) != 0,
@@ -1252,7 +1337,14 @@ pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
             .get(usize::try_from(s.setting(id::REC_SPLIT)).unwrap_or(0))
             .copied()
             .unwrap_or(0),
+        #[cfg(feature = "voice-rec")]
         monitor: s.setting(id::REC_MONITOR) != 0,
+        #[cfg(not(feature = "voice-rec"))]
+        monitor: false,
+        #[cfg(feature = "voice-rec")]
+        pre: s.setting(id::REC_PRE) != 0,
+        #[cfg(not(feature = "voice-rec"))]
+        pre: false,
     }
 }
 
@@ -1372,6 +1464,49 @@ pub trait SeqPart {}
 #[cfg(not(feature = "seq"))]
 impl<T: ?Sized> SeqPart for T {}
 
+/// The Jack tools' service (M18) with the `jack` feature; without it, a
+/// part every type has.
+#[cfg(feature = "jack")]
+pub use crate::jack::JackService as JackPart;
+#[cfg(not(feature = "jack"))]
+pub trait JackPart {}
+#[cfg(not(feature = "jack"))]
+impl<T: ?Sized> JackPart for T {}
+/// The USB sound card's service (M16) with the `sound-card` feature;
+/// without it, a part every type has.
+#[cfg(feature = "sound-card")]
+pub use crate::soundcard::SoundCardService as SoundCardPart;
+#[cfg(not(feature = "sound-card"))]
+pub trait SoundCardPart {}
+#[cfg(not(feature = "sound-card"))]
+impl<T: ?Sized> SoundCardPart for T {}
+
+/// The IR remote's service (M18, JACK-2) with the `ir` feature; without
+/// it, a part every type has.
+#[cfg(feature = "ir")]
+pub use crate::ir::IrService as IrPart;
+#[cfg(not(feature = "ir"))]
+pub trait IrPart {}
+#[cfg(not(feature = "ir"))]
+impl<T: ?Sized> IrPart for T {}
+
+/// The presenter remote's service (UI-6b) with the `remote` feature;
+/// without it, a part every type has.
+#[cfg(feature = "remote")]
+pub use crate::remote::RemoteService as RemotePart;
+#[cfg(not(feature = "remote"))]
+pub trait RemotePart {}
+#[cfg(not(feature = "remote"))]
+impl<T: ?Sized> RemotePart for T {}
+
+#[cfg(feature = "names")]
+pub use crate::names::NameService as NamePart;
+/// (Without the feature `names`.)
+#[cfg(not(feature = "names"))]
+pub trait NamePart {}
+#[cfg(not(feature = "names"))]
+impl<T: ?Sized> NamePart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1385,6 +1520,7 @@ pub trait Services:
     + PictureService
     + SettingsService
     + PowerService
+    + KeptService
     + ClockService
     + StorageService
     + PlaybackService
@@ -1401,6 +1537,11 @@ pub trait Services:
     + GamesPart
     + BooksPart
     + SeqPart
+    + JackPart
+    + IrPart
+    + SoundCardPart
+    + RemotePart
+    + NamePart
 {
 }
 
@@ -1413,6 +1554,7 @@ impl<T> Services for T where
         + PictureService
         + SettingsService
         + PowerService
+        + KeptService
         + ClockService
         + StorageService
         + PlaybackService
@@ -1429,6 +1571,11 @@ impl<T> Services for T where
         + GamesPart
         + BooksPart
         + SeqPart
+        + JackPart
+        + IrPart
+        + SoundCardPart
+        + RemotePart
+        + NamePart
 {
 }
 
@@ -1467,6 +1614,7 @@ where
         sleep_timer: s.sleep_timer_left().is_some(),
         alarm,
         activity: tools.stopwatch.running(),
+        mic: false,
     }
 }
 
@@ -1474,7 +1622,7 @@ where
 pub fn mini_player<S: PlaybackService + ?Sized>(s: &S) -> Option<MiniPlayer<'_>> {
     s.playing().filter(|p| p.source != Source::Idle).map(|p| MiniPlayer {
         title: p.title,
-        playing: matches!(p.source, Source::Playing | Source::Radio | Source::Recording),
+        playing: matches!(p.source, Source::Playing | Source::Radio | Source::Recording | Source::Jack),
         progress: p.progress,
     })
 }
@@ -1911,13 +2059,17 @@ pub mod data {
     pub const QUEUE: u16 = 2;
     /// The text window moved.
     pub const TEXT: u16 = 3;
-    /// Lyrics of the current track were loaded.
+    /// A page of the current track's lyrics (or that it has none).
     pub const LYRICS: u16 = 4;
     /// The picture asked for with `PictureService::show_picture` is in the
     /// frame buffer (or could not be shown): see `picture_state`.
     pub const PICTURE: u16 = 5;
     /// Rows of the current music-library list arrived (`LibraryService`).
     pub const LIBRARY: u16 = 6;
+    /// A thumbnail of the grid last asked for was made
+    /// (`PicSource::Thumbs`): ask for the missing ones again.
+    #[cfg(feature = "photos")]
+    pub const THUMBS: u16 = 7;
 }
 
 /// `ServiceEvent::Other { kind, .. }` kinds the services send.
@@ -1948,6 +2100,101 @@ pub mod other {
     pub const SEQ: u16 = 11;
     /// Settings › Storage: card work ended (`StorageService::storage_outcome`).
     pub const STORAGE: u16 = 12;
+    /// IR remote: a card request was answered, or what is being sent changed.
+    pub const IR: u16 = 20;
+    /// Playback: `value` is one of [`super::player_event`].
+    pub const PLAYER: u16 = 13;
+    /// Jack tools: the engine changed (started, ended, a profile opened).
+    pub const JACK: u16 = 14;
+    /// Read aloud (BOOK-3): the reader or its sentence changed (0), or a
+    /// note (`read_aloud::note_text`).
+    pub const ALOUD: u16 = 15;
+    /// A playlist was changed, a file deleted: `value` is one of
+    /// [`super::playlist_event`].
+    pub const PLAYLIST: u16 = 16;
+    /// Presenter remote: the way to the computer changed.
+    pub const REMOTE: u16 = 17;
+}
+
+/// Values of [`other::PLAYER`].
+pub mod player_event {
+    /// A Monkey's Audio file of a level the player has neither the memory
+    /// nor the time for was skipped.
+    pub const APE_LEVEL: u32 = 1;
+    /// A file was skipped: the player cannot decode its sample rate in time.
+    pub const RATE: u32 = 2;
+    /// A file was skipped: it is not on the card any more.
+    pub const MISSING: u32 = 3;
+    /// From here on: the speed (percent) this track goes on at, for the one
+    /// asked for is too fast for it.
+    pub const SPEED: u32 = 100;
+}
+
+/// `ServiceEvent::Other { kind: other::PLAYLIST, value }` values.
+pub mod playlist_event {
+    pub const ADDED: u32 = 1;
+    pub const FAVOURITE: u32 = 2;
+    /// It is one of the Favourites already.
+    pub const ALREADY: u32 = 3;
+    pub const REMOVED: u32 = 4;
+    /// A file is gone (listings that showed it are read again).
+    pub const DELETED: u32 = 5;
+    /// Nothing the player can play in what was chosen.
+    pub const NOTHING: u32 = 6;
+    /// The card refused.
+    pub const FAILED: u32 = 7;
+    /// The player's bookmarks could not be written (they are tried again).
+    pub const BOOKMARKS_NOT_SAVED: u32 = 8;
+    /// A game or the scores could not be written.
+    pub const GAME_NOT_SAVED: u32 = 9;
+    // Names (TXT-1, `crate::names`).
+    /// The present name is there to be typed over.
+    pub const NAME_READY: u32 = 10;
+    /// It stays: a book's (its reading place goes by its path).
+    pub const NAME_BOOK: u32 = 11;
+    /// It stays: a folder the player looks for, or its own files.
+    pub const NAME_FOLDER: u32 = 12;
+    /// It is too long to be typed.
+    pub const NAME_LONG: u32 = 13;
+    pub const RENAMED: u32 = 14;
+    pub const FOLDER_MADE: u32 = 15;
+    /// Another entry has the name; nothing was changed.
+    pub const NAME_EXISTS: u32 = 16;
+    pub const NAME_FAILED: u32 = 17;
+
+    /// For the screen that asked; the others are said by the shell.
+    #[must_use]
+    pub const fn quiet(value: u32) -> bool {
+        matches!(value, NAME_READY..=NAME_LONG)
+    }
+}
+
+/// Numbers of playlists in [`LibList::Playlist`] and [`PlayerCmd::AddTo`]
+/// (`orpheus_playlist::desk` counts the same way).
+pub mod playlist {
+    /// Whether this build has the card work behind it.
+    pub const ON: bool = cfg!(feature = "playlists");
+    /// The player's own list; empty until its first entry.
+    pub const FAVOURITES: u32 = 0;
+    /// The file [`super::PlayerCmd::OpenList`] named.
+    pub const OPENED: u32 = 1;
+    /// A list that is made with its first entry.
+    pub const NEW: u32 = 0xFF_FFFF;
+}
+
+/// What Play next, Add to queue and Add to playlist… take (05 §7.1:
+/// tracks and containers alike).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    File(FileRef),
+    /// A folder's music files; its own entry.
+    Folder(FileRef),
+    /// Every track of a track list ([`LibList::is_tracks`]).
+    List(LibList),
+    /// One row of a track list.
+    Row(LibList, u32),
+    /// The play queue.
+    Queue,
 }
 
 /// Browser order (Files menu › Sort).
@@ -2035,6 +2282,9 @@ pub trait BrowseService {
     /// Name of a directory (`""` for the root).
     fn dir_name(&self, dir: DirId) -> &str;
     fn file_op(&mut self, op: FileOp) -> bool;
+    /// List the current folder again (a file of it was deleted).
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self);
 }
 
 /// Plain-text files for the text viewer, read through a window.
@@ -2069,6 +2319,12 @@ pub struct PlayerState {
     /// Stream ring fill and decoder CPU load, percent (Details view).
     pub buffer_pct: u8,
     pub cpu_pct: u8,
+    /// The current track plays at 1× whatever Now Playing › Speed says: its
+    /// decoder leaves the time stretch no memory (AU-6: MIDI, FLAC with very large blocks).
+    pub fixed_speed: bool,
+    /// The most percent the current track plays at (0 or 255: any): the
+    /// player could not decode it any faster.
+    pub max_speed: u8,
     /// Album art of the current track: 0 while there is none (yet), else
     /// a value that changes when it does (Now Playing redraws then and
     /// asks for it with `PictureService::show_picture`).
@@ -2116,13 +2372,6 @@ pub struct QueueEntry<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub duration_ms: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LyricLine<'a> {
-    /// `None` for unsynchronised lyrics.
-    pub time_ms: Option<u32>,
-    pub text: &'a str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2201,11 +2450,29 @@ pub enum PlayerCmd {
     },
     PlayNext(FileRef),
     AddToQueue(FileRef),
+    /// Play next / Add to queue on a container or a list's row (05 §7.1):
+    /// its tracks after the current one, or at the end.
+    Enqueue {
+        pick: Pick,
+        next: bool,
+    },
+    /// Keep in mind what the next [`PlayerCmd::AddTo`] adds (the chooser
+    /// of "Add to playlist…" is a screen of its own).
+    Hold(Pick),
+    /// Add what is held to this list (`playlist::FAVOURITES`,
+    /// `playlist::NEW`, a found list's row id). `other::PLAYLIST` follows.
+    AddTo(u32),
+    /// Take row `row` off the list `list`. `other::PLAYLIST` follows.
+    Unlist {
+        list: u32,
+        row: u32,
+    },
+    /// `LibList::Playlist(playlist::OPENED)` is this file from now on.
+    OpenList(FileRef),
     SetA,
     SetB,
     ClearAb,
     Bookmark,
-    Favourite,
     PlayBookmark(u32),
     Resume,
 }
@@ -2219,10 +2486,18 @@ pub trait PlayerService {
     fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>>;
     /// Answer with `Event::Data(QUEUE)`.
     fn want_queue(&mut self, first: u32, count: u32);
-    /// Lines of the current track's lyrics (`.lrc` beside the file or
-    /// embedded); 0 if none.
-    fn lyrics_count(&self) -> u32;
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>>;
+    /// The file of queue position `i`, once [`PlayerService::want_queue_file`]
+    /// has brought it.
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>>;
+    /// Its answer is `Event::Data(QUEUE)`.
+    fn want_queue_file(&mut self, i: u32);
+    /// The current track's lyrics around the position (`.lrc` beside the
+    /// file, or embedded); `None` until they have been looked for.
+    fn lyrics(&self) -> Option<crate::lyrics::View<'_>>;
+    /// The lyrics are on the screen: get the page around the position unless
+    /// [`PlayerService::lyrics`] covers it. Answer with
+    /// `Event::Data(LYRICS)`. Cheap: called with every tick.
+    fn want_lyrics(&mut self);
     fn levels(&self) -> Levels;
     /// Title of the resume point when stopped ("Resume ‹title›").
     fn resume_title(&self) -> Option<&str>;
@@ -2255,6 +2530,11 @@ pub enum LibList {
     GenreArtistTracks(u32),
     /// Newest first.
     Recent,
+    /// The playlist files found on the card, by name. This and the next
+    /// need no library.
+    Playlists,
+    /// The entries of a playlist ([`playlist`]).
+    Playlist(u32),
 }
 
 /// Rows of Recently added the services show (the newest).
@@ -2269,6 +2549,7 @@ pub enum LibKind {
     GenreArtist,
     GenreAlbum,
     Track,
+    Playlist,
 }
 
 /// Bits of a table row in [`LibList::code`] (16 M rows).
@@ -2294,6 +2575,8 @@ impl LibList {
             LibList::GenreTracks(i) => (10, i),
             LibList::GenreArtistTracks(i) => (11, i),
             LibList::Recent => (12, 0),
+            LibList::Playlists => (13, 0),
+            LibList::Playlist(i) => (14, i),
         };
         (k << LIB_ID_BITS) | (id & LIB_ID_MASK)
     }
@@ -2316,6 +2599,8 @@ impl LibList {
             10 => LibList::GenreTracks(id),
             11 => LibList::GenreArtistTracks(id),
             12 => LibList::Recent,
+            13 => LibList::Playlists,
+            14 => LibList::Playlist(id),
             _ => return None,
         })
     }
@@ -2330,6 +2615,7 @@ impl LibList {
             LibKind::Genre => LibList::GenreArtists(id),
             LibKind::GenreArtist => LibList::GenreArtistAlbums(id),
             LibKind::GenreAlbum => LibList::GenreAlbumTracks(id),
+            LibKind::Playlist => LibList::Playlist(id),
             LibKind::Track => return None,
         })
     }
@@ -2343,6 +2629,7 @@ impl LibList {
             LibKind::Genre => LibList::GenreTracks(id),
             LibKind::GenreArtist => LibList::GenreArtistTracks(id),
             LibKind::GenreAlbum => LibList::GenreAlbumTracks(id),
+            LibKind::Playlist => LibList::Playlist(id),
             LibKind::Track => return None,
         })
     }
@@ -2372,7 +2659,14 @@ impl LibList {
                 | LibList::GenreTracks(_)
                 | LibList::GenreArtistTracks(_)
                 | LibList::Recent
+                | LibList::Playlist(_)
         )
+    }
+
+    /// Answered from the library (else from playlist files).
+    #[must_use]
+    pub const fn in_library(self) -> bool {
+        !matches!(self, LibList::Playlists | LibList::Playlist(_))
     }
 }
 
@@ -2387,6 +2681,9 @@ pub struct LibRow<'a> {
     pub name: &'a str,
     /// Tracks: playing time in ms (0 = unknown).
     pub duration_ms: u32,
+    /// A playlist's entry whose file is not on the card: shown, passed over
+    /// when the list plays.
+    pub missing: bool,
 }
 
 /// The library list the service holds.
@@ -2409,7 +2706,8 @@ pub struct LibNow {
 /// The music library (04 §6.4, 05 §7.1) through a window of rows, like
 /// [`BrowseService`]: `lib_row` answers from the rows the service keeps,
 /// `lib_want` moves the window (`Event::Data(data::LIBRARY)` follows).
-/// Only while `PlayerService::library` is `Ready`.
+/// Lists of the library ([`LibList::in_library`]) only while
+/// `PlayerService::library` is `Ready`.
 pub trait LibraryService {
     /// Make `list` the current library list (cheap if it already is).
     fn lib_open(&mut self, list: LibList) -> LibListing;
@@ -2436,6 +2734,17 @@ pub enum PicSource {
     File(FileRef),
     /// The current track's album art.
     Art(ArtSize),
+    /// Thumbnails of the current listing's rows from `first` on into the
+    /// grid's cells ([`crate::photos::cell`], the box is the whole grid): the
+    /// cells of `need` whose thumbnail is in the cache are drawn, the others
+    /// made in the background (`data::THUMBS` says when there is a new one).
+    /// Answered with [`PicState::Thumbs`], also while music plays.
+    #[cfg(feature = "photos")]
+    Thumbs { first: u32, need: u16 },
+    /// The wallpaper: the box shows its part of the screen, each pixel mixed
+    /// into `bg` ([`crate::photos::tint`]).
+    #[cfg(feature = "photos")]
+    Wallpaper { bg: orpheus_ui::Color, alpha: u8 },
 }
 
 /// A picture to show in a box of the screen.
@@ -2444,14 +2753,40 @@ pub struct PicReq {
     pub src: PicSource,
     /// Crop to fill the box (else the whole picture, letterboxed).
     pub fill: bool,
-    /// User rotation in quarter turns clockwise, after the EXIF orientation.
+    /// User rotation in quarter turns clockwise, after the EXIF orientation;
+    /// [`KEPT_TURNS`] for a file: what was last chosen for it (a rotation
+    /// asked for is remembered).
     pub turns: u8,
+    /// A part of the picture at full size: the place of the box's top left
+    /// corner in the picture as shown (turned).
+    #[cfg(feature = "photos")]
+    pub at: Option<(u32, u32)>,
+    /// Make what is shown the wallpaper ([`PicInfo::stored`]).
+    #[cfg(feature = "photos")]
+    pub keep: bool,
 }
+
+/// [`PicReq::turns`]: the remembered rotation of the file.
+#[cfg(feature = "photos")]
+pub const KEPT_TURNS: u8 = 4;
 
 impl PicReq {
     #[must_use]
     pub const fn art(size: ArtSize) -> PicReq {
-        PicReq { src: PicSource::Art(size), fill: true, turns: 0 }
+        PicReq::of(PicSource::Art(size), true, 0)
+    }
+
+    #[must_use]
+    pub const fn of(src: PicSource, fill: bool, turns: u8) -> PicReq {
+        PicReq {
+            src,
+            fill,
+            turns,
+            #[cfg(feature = "photos")]
+            at: None,
+            #[cfg(feature = "photos")]
+            keep: false,
+        }
     }
 }
 
@@ -2479,7 +2814,7 @@ impl PicFormat {
 }
 
 /// What was shown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct PicInfo {
     /// Stored size of the picture.
     pub width: u32,
@@ -2487,6 +2822,15 @@ pub struct PicInfo {
     pub format: Option<PicFormat>,
     /// Shown at reduced detail (progressive JPEG, interlaced PNG or GIF).
     pub reduced: bool,
+    /// The EXIF orientation turns the picture on its side.
+    #[cfg(feature = "photos")]
+    pub sideways: bool,
+    /// The user rotation it was shown with.
+    #[cfg(feature = "photos")]
+    pub turns: u8,
+    /// It is the wallpaper now ([`PicReq::keep`]).
+    #[cfg(feature = "photos")]
+    pub stored: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2515,6 +2859,14 @@ pub enum PicState {
     /// loaded (playing or paused): stop playback to view pictures.
     Busy,
     Failed(PicError),
+    /// Cells of the grid (bit n: row `first + n`): their thumbnail is in the
+    /// box; they have none (not a picture that can be read). The rest of
+    /// those asked for is being made.
+    #[cfg(feature = "photos")]
+    Thumbs {
+        shown: u16,
+        none: u16,
+    },
 }
 
 /// Pictures are decoded by the service straight into the screen; nothing
@@ -2533,6 +2885,12 @@ pub trait PictureService {
     /// The outcome of the last `show_picture` (after `Event::Data(PICTURE)`;
     /// `Pending` before).
     fn picture_state(&self) -> PicState;
+    /// Pictures has its grid. The simulator can say no: the player's suite
+    /// compares its screens with a firmware built without `photos`.
+    #[cfg(feature = "photos")]
+    fn photos_built(&self) -> bool {
+        true
+    }
     /// The folder Pictures opens at (05 §7.6): the first of
     /// [`crate::browse::PICTURE_DIRS`] on the card, [`DirId::ROOT`] when
     /// there is none. The firmware looks them up when the card mounts and

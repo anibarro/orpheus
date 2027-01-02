@@ -5,7 +5,8 @@
 //!
 //! The model is the service's (`SeqService::seq`, an
 //! `orpheus_seq::Studio`): screens hold only their cursor, so any of them
-//! is rebuilt from it after being covered. Edits go straight into the
+//! is rebuilt from it after being covered. On the player it can go away
+//! (music needs its memory): [`WithProject`] then shows the list. Edits go straight into the
 //! project; the player reads it at each step (they are heard at the next
 //! step). Playing goes on whatever the screen shows.
 //!
@@ -38,11 +39,11 @@ use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListVie
 
 use super::rows::Rows;
 use super::{
-    CHOICE, SEQ_GRID, SEQ_KEYS, SEQ_LIVE, SEQ_MIXER, SEQ_SETTINGS, SEQ_SONG, SEQ_SOUND, SEQ_STEP, SEQ_TRACK,
-    SEQ_TRANSPORT,
+    CHOICE, SEQ, SEQ_GRID, SEQ_KEYS, SEQ_LIVE, SEQ_MIXER, SEQ_SETTINGS, SEQ_SONG, SEQ_SOUND, SEQ_STEP,
+    SEQ_TRACK, SEQ_TRANSPORT,
 };
 use crate::seq::{
-    SeqRequest, SeqResult, new_name, push_note, push_tempo, push_track, tempo_step, toggle_play,
+    SeqRequest, SeqResult, Thinned, new_name, push_note, push_tempo, push_track, tempo_step, toggle_play,
 };
 use crate::services::{Services, other};
 use crate::settings::{Kind as SettingKind, SettingId, format_value};
@@ -71,8 +72,78 @@ fn sound_name(p: &Project, t: usize) -> &str {
 
 /// Save the open project if it has changes.
 fn autosave<S: Services + ?Sized>(svc: &mut S) {
-    if svc.seq().dirty() {
+    if svc.studio().is_some_and(Studio::dirty) {
         svc.seq_request(SeqRequest::Save);
+    }
+}
+
+/// Something is left out of what plays: say so, not silently.
+#[inline(never)]
+fn say_thinned<S: Services + ?Sized>(cx: &mut Cx<'_, S>) {
+    if let Some(t) = cx.svc.seq_thinned() {
+        let s = match t {
+            Thinned::Reverb => Str::SeqThinReverb,
+            Thinned::Notes => Str::SeqThinNotes,
+        };
+        cx.ui.toast(cx.svc.lang().get(s));
+    }
+}
+
+/// A screen of the open project. Without one (the player took its memory
+/// back for music, saved first) it shows nothing and goes to the list.
+#[derive(Default)]
+pub struct WithProject<T>(pub T);
+
+impl<S: Services + ?Sized, T: Screen<S>> Screen<S> for WithProject<T> {
+    fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
+        if cx.svc.studio().is_some() {
+            self.0.enter(cx, arg);
+        }
+    }
+
+    fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        if cx.svc.studio().is_none() {
+            return Nav::PopTo(SEQ);
+        }
+        say_thinned(cx);
+        self.0.event(cx, ev)
+    }
+
+    fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
+        if cx.svc.studio().is_some() {
+            return self.0.draw(cx, g, dirty);
+        }
+        let (w, h) = g.size();
+        g.fill_role(Rect::new(0, 0, w, h), Role::Bg);
+    }
+
+    fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+        if cx.svc.studio().is_some() {
+            self.0.menu(cx, out);
+        }
+    }
+
+    fn wants(&self) -> Wants {
+        self.0.wants()
+    }
+
+    fn save(&self) -> Resume {
+        self.0.save()
+    }
+
+    fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
+        if cx.svc.studio().is_some() {
+            self.0.restore(cx, r);
+        }
+    }
+
+    #[cfg(feature = "screen-reader")]
+    fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
+        if cx.svc.studio().is_some() {
+            self.0.describe(cx, d);
+        } else {
+            d.title(Lang::ENGLISH.get(Str::AppSequencer));
+        }
     }
 }
 
@@ -110,6 +181,10 @@ const M_SETTINGS: u16 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Waiting {
     Open(u8),
+    /// A new project, to be named for this file number.
+    New(u8),
+    /// The save before the app is left.
+    Leave,
 }
 
 /// The project list: "New project", then the saved projects.
@@ -117,61 +192,109 @@ pub struct SeqListScreen {
     list: ListView,
     lang: Lang,
     waiting: Option<Waiting>,
+    /// The project could not be saved when the app was to be left: the
+    /// next Back leaves without it.
+    give_up: bool,
 }
 
 impl Default for SeqListScreen {
     fn default() -> Self {
-        SeqListScreen { list: ListView::new(), lang: Lang::ENGLISH, waiting: None }
+        SeqListScreen { list: ListView::new(), lang: Lang::ENGLISH, waiting: None, give_up: false }
     }
 }
 
-fn src<'a>(st: &'a Studio, l: Lang) -> ListSrc<'a> {
+fn src<S: Services + ?Sized>(svc: &S, l: Lang) -> ListSrc<'_> {
     ListSrc {
-        items: st.list.items(),
+        items: svc.seq_list().items(),
         new: l.get(Str::SeqNewProject),
-        playing: st.open.filter(|_| st.seq.playing()),
+        playing: svc.studio().filter(|st| st.seq.playing()).and_then(|st| st.open),
         playing_label: l.get(Str::SeqPlaying),
     }
 }
 
+/// The saved project of row `i`.
+fn saved_no<S: Services + ?Sized>(svc: &S, i: u32) -> Option<u8> {
+    svc.seq_list().items().get((i as usize).checked_sub(1)?).map(|s| s.no)
+}
+
 impl SeqListScreen {
-    fn opened<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, no: u8) -> Nav {
-        match cx.svc.seq_result() {
-            SeqResult::Done if cx.svc.seq().open == Some(no) => {
-                self.waiting = None;
-                Nav::Push(SEQ_GRID, Arg(0))
-            }
-            SeqResult::None => {
-                self.waiting = Some(Waiting::Open(no));
-                Nav::Stay
-            }
-            _ => {
-                self.waiting = None;
-                cx.ui.toast(self.lang.get(Str::SeqOpenFailed));
-                Nav::Stay
-            }
+    /// The answer to the request `w` waits for, if it is there: the grid,
+    /// the app before, or what went wrong.
+    fn answered<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, w: Waiting) -> Nav {
+        let r = cx.svc.seq_result();
+        if r == SeqResult::None {
+            self.waiting = Some(w);
+            return Nav::Stay;
         }
+        self.waiting = None;
+        let done = r == SeqResult::Done;
+        let failed = match w {
+            Waiting::Open(no) if done && cx.svc.studio().is_some_and(|s| s.open == Some(no)) => {
+                return Nav::Push(SEQ_GRID, Arg(0));
+            }
+            Waiting::Open(_) => Str::SeqOpenFailed,
+            Waiting::New(no) if done && cx.svc.studio().is_some() => {
+                crate::seq::new_project(cx.svc, new_name(no).as_str());
+                cx.svc.seq_request(SeqRequest::Save);
+                self.list.invalidate();
+                return Nav::Push(SEQ_GRID, Arg(0));
+            }
+            Waiting::New(_) => Str::SeqOpenFailed,
+            Waiting::Leave if done => {
+                cx.svc.seq_request(SeqRequest::Close);
+                return Nav::Pop;
+            }
+            Waiting::Leave => {
+                self.give_up = true;
+                Str::SeqSaveFailed
+            }
+        };
+        cx.ui.toast(self.lang.get(failed));
+        Nav::Stay
     }
 
+    /// Make or open a project, after "Stop recording?": a project needs the
+    /// output and the decoder's memory. Playing and exporting need no
+    /// question of their own: a recording closes the project.
     fn activate<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u32) -> Nav {
-        if i == 0 {
-            autosave(cx.svc);
-            let Some(no) = cx.svc.seq().list.free_no() else {
+        self.give_up = false;
+        let w = if i == 0 {
+            let Some(no) = cx.svc.seq_list().free_no() else {
                 cx.ui.toast(self.lang.get(Str::SeqSaveFailed));
                 return Nav::Stay;
             };
-            crate::seq::new_project(cx.svc, new_name(no).as_str());
-            cx.svc.seq_request(SeqRequest::Save);
-            self.list.invalidate();
-            return Nav::Push(SEQ_GRID, Arg(0));
+            if !super::end_capture(cx) {
+                return Nav::Stay;
+            }
+            autosave(cx.svc);
+            cx.svc.seq_request(SeqRequest::New);
+            Waiting::New(no)
+        } else {
+            let Some(no) = saved_no(cx.svc, i) else { return Nav::Stay };
+            if cx.svc.studio().is_some_and(|s| s.open == Some(no)) {
+                return Nav::Push(SEQ_GRID, Arg(0));
+            }
+            if !super::end_capture(cx) {
+                return Nav::Stay;
+            }
+            autosave(cx.svc);
+            cx.svc.seq_request(SeqRequest::Open(no));
+            Waiting::Open(no)
+        };
+        self.answered(cx, w)
+    }
+
+    /// Leaving the app: stop, keep the work.
+    fn leave<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) -> Nav {
+        if let Some(st) = cx.svc.studio_mut() {
+            st.seq.stop();
+            if st.dirty() && !self.give_up {
+                cx.svc.seq_request(SeqRequest::Save);
+                return self.answered(cx, Waiting::Leave);
+            }
         }
-        let Some(no) = cx.svc.seq().list.items().get(i as usize - 1).map(|s| s.no) else { return Nav::Stay };
-        if cx.svc.seq().open == Some(no) {
-            return Nav::Push(SEQ_GRID, Arg(0));
-        }
-        autosave(cx.svc);
-        cx.svc.seq_request(SeqRequest::Open(no));
-        self.opened(cx, no)
+        cx.svc.seq_request(SeqRequest::Close);
+        Nav::Pop
     }
 }
 
@@ -185,28 +308,23 @@ impl<S: Services + ?Sized> Screen<S> for SeqListScreen {
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         match *ev {
-            Event::Key(Key::Back, KeyPhase::Up { held: false }) => {
-                // Leaving the app: stop, keep the work.
-                cx.svc.seq_mut().seq.stop();
-                autosave(cx.svc);
-                return Nav::Pop;
-            }
+            Event::Key(Key::Back, KeyPhase::Up { held: false }) => return self.leave(cx),
             Event::Service(ServiceEvent::Other { kind: other::SEQ, .. }) => {
+                let n = cx.svc.seq_list().items().len() as u32;
+                self.list.focus = self.list.focus.min(n);
+                self.list.top = self.list.top.min(self.list.focus);
                 self.list.invalidate();
                 cx.ui.redraw();
-                if let Some(Waiting::Open(no)) = self.waiting {
-                    return self.opened(cx, no);
-                }
-                return Nav::Stay;
+                return match self.waiting {
+                    Some(w) => self.answered(cx, w),
+                    None => Nav::Stay,
+                };
             }
             Event::Ui(UiEvent::Menu { id: M_DELETE, .. }) => {
-                let i = self.list.focus;
-                if let Some(no) =
-                    (i > 0).then(|| cx.svc.seq().list.items().get(i as usize - 1)).flatten().map(|s| s.no)
-                {
+                if let Some(no) = saved_no(cx.svc, self.list.focus) {
                     cx.svc.seq_request(SeqRequest::Delete(no));
                     cx.ui.toast(self.lang.get(Str::SeqDeleted));
-                    let n = cx.svc.seq().list.items().len() as u32;
+                    let n = cx.svc.seq_list().items().len() as u32;
                     self.list.focus = self.list.focus.min(n);
                     self.list.top = self.list.top.min(self.list.focus);
                     self.list.invalidate();
@@ -217,7 +335,7 @@ impl<S: Services + ?Sized> Screen<S> for SeqListScreen {
             _ => {}
         }
         let mut l = self.list;
-        let act = l.handle(&src(cx.svc.seq(), self.lang), ev, VISIBLE, cx.list());
+        let act = l.handle(&src(cx.svc, self.lang), ev, VISIBLE, cx.list());
         self.list = l;
         match act {
             ListAction::Activated(i) => self.activate(cx, i),
@@ -227,7 +345,7 @@ impl<S: Services + ?Sized> Screen<S> for SeqListScreen {
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let mut l = self.list;
-        l.draw(&src(cx.svc.seq(), self.lang), g, dirty, cx.now, Role::Bg);
+        l.draw(&src(cx.svc, self.lang), g, dirty, cx.now, Role::Bg);
         self.list = l;
     }
 
@@ -235,7 +353,7 @@ impl<S: Services + ?Sized> Screen<S> for SeqListScreen {
         if out.parent().is_some() {
             return;
         }
-        if self.list.focus > 0 && !cx.svc.seq().list.items().is_empty() {
+        if self.list.focus > 0 && !cx.svc.seq_list().items().is_empty() {
             out.action(M_DELETE, self.lang.get(Str::SeqDelete));
         }
         out.action(M_SETTINGS, self.lang.get(Str::AppSettings));
@@ -261,7 +379,7 @@ impl<S: Services + ?Sized> Screen<S> for SeqListScreen {
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
         d.title(self.lang.get(Str::AppSequencer));
-        d.list(&src(cx.svc.seq(), self.lang), &self.list, "empty");
+        d.list(&src(cx.svc, self.lang), &self.list, "empty");
     }
 }
 
@@ -307,6 +425,7 @@ struct GridKey {
     track: u8,
     step: u8,
     play: Option<(u8, u8)>,
+    export: Option<u8>,
 }
 
 /// The grid: 16 steps × 8 of the 10 tracks, the header and the page
@@ -317,18 +436,13 @@ pub struct GridScreen {
     step: u8,
     drawn: Option<GridKey>,
     lang: Lang,
+    /// What to say when the last request is done, and when it failed.
+    say: Option<(Str, Str)>,
 }
 
 /// The playing pattern and step, if playing.
 fn playhead(st: &Studio) -> Option<(u8, u8)> {
     st.seq.position().map(|p| (p.pattern, p.step))
-}
-
-/// Export the song (WAV or MIDI) and say how it went.
-fn export<S: Services + ?Sized>(cx: &mut Cx<'_, S>, r: SeqRequest, l: Lang) {
-    cx.svc.seq_request(r);
-    let ok = cx.svc.seq_result() == SeqResult::Done;
-    cx.ui.toast(l.get(if ok { Str::SeqExported } else { Str::SeqExportFailed }));
 }
 
 impl GridScreen {
@@ -340,8 +454,29 @@ impl GridScreen {
         usize::from(self.track).saturating_sub(ROWS - 1)
     }
 
-    fn key(&self, st: &Studio) -> GridKey {
-        GridKey { rev: st.project.rev(), track: self.track, step: self.step, play: playhead(st) }
+    fn key(&self, st: &Studio, export: Option<u8>) -> GridKey {
+        let play = playhead(st).filter(|_| export.is_none());
+        GridKey { rev: st.project.rev(), track: self.track, step: self.step, play, export }
+    }
+
+    /// Ask for card work and say how it went: now, or when it is done.
+    fn ask<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, r: SeqRequest, done: Str, failed: Str) {
+        cx.svc.seq_request(r);
+        self.say = Some((done, failed));
+        self.answered(cx);
+        if self.say.is_some() && r != SeqRequest::Save {
+            cx.ui.toast(self.lang.get(Str::SeqExporting));
+        }
+    }
+
+    fn answered<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
+        let r = cx.svc.seq_result();
+        if r == SeqResult::None {
+            return;
+        }
+        if let Some((done, failed)) = self.say.take() {
+            cx.ui.toast(self.lang.get(if r == SeqResult::Done { done } else { failed }));
+        }
     }
 
     fn clamp(&mut self, p: &Project) {
@@ -367,12 +502,12 @@ impl GridScreen {
         self.step = to as u8;
     }
 
-    fn draw_all(&self, st: &Studio, g: &mut Gfx<'_>) {
+    fn draw_all(&self, st: &Studio, export: Option<u8>, g: &mut Gfx<'_>) {
         let p = &st.project;
         let pat = p.pattern(p.current());
         let len = pat.len();
         let page = usize::from(self.step) / PAGE;
-        let play = playhead(st);
+        let play = playhead(st).filter(|_| export.is_none());
         let play_step = play.filter(|(pp, _)| usize::from(*pp) == p.current()).map(|(_, s)| usize::from(s));
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
@@ -383,13 +518,22 @@ impl GridScreen {
         let mut b = StrBuf::<24>::new();
         b.push('P');
         b.push_u32(p.current() as u32 + 1);
-        let x = g.text(2, 11, b.as_str(), FontId::UiBold, accent);
+        let x = g.text(2, 11, b.as_str(), FontId::UiBold, g.pal.accent_text());
         let name = sound_name(p, usize::from(self.track));
         g.text_in(x + 5, 11, 92 - x, name, FontId::Ui, text, Align::Left);
         b.clear();
-        push_tempo(&mut b, p.tempo());
-        g.text_in(92, 11, 23, b.as_str(), FontId::Ui, dim, Align::Right);
-        if st.seq.playing() {
+        // An export's progress instead of the tempo and the transport.
+        if let Some(pc) = export {
+            b.push_u32(u32::from(pc));
+            b.push_str(" %");
+            g.text_in(92, 11, 34, b.as_str(), FontId::Ui, good, Align::Right);
+        } else {
+            push_tempo(&mut b, p.tempo());
+            g.text_in(92, 11, 23, b.as_str(), FontId::Ui, dim, Align::Right);
+        }
+        if export.is_some() {
+            // Nothing plays.
+        } else if st.seq.playing() {
             for k in 0..7 {
                 g.vline(119 + k, 3 + k / 2, 9 - 2 * (k / 2), good);
             }
@@ -403,14 +547,16 @@ impl GridScreen {
             let y = HEAD + ROW * row as i16;
             g.fill_role(Rect::new(0, y, 128, ROW), Role::Bg);
             let (_, solo, _) = p.mix(t);
+            // A track that is not heard has its name struck through.
+            let heard = p.audible(t);
             let c = if t == usize::from(self.track) {
-                accent
+                g.pal.accent_text()
             } else if solo {
                 good
-            } else if !p.audible(t) {
-                g.pal.mix(Role::Bg, Role::TextDim, 110)
-            } else {
+            } else if !heard {
                 dim
+            } else {
+                text
             };
             // Lower case: two capitals of the UI font are wider than the
             // 16 px column.
@@ -419,6 +565,9 @@ impl GridScreen {
                 lab.push(ch.to_ascii_lowercase());
             }
             g.text_in(1, y + 10, 15, lab.as_str(), FontId::Ui, c, Align::Left);
+            if !heard {
+                g.hline(0, y + 7, 16, c);
+            }
             for i in 0..COLS {
                 let s = page * PAGE + i;
                 let x = GRID_X + CELL * i as i16;
@@ -547,6 +696,7 @@ impl<S: Services + ?Sized> Screen<S> for GridScreen {
                 return Nav::Pop;
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return self.menu_chosen(cx, id),
+            Event::Service(ServiceEvent::Other { kind: other::SEQ, .. }) => self.answered(cx),
             _ => {}
         }
         Nav::Stay
@@ -554,11 +704,12 @@ impl<S: Services + ?Sized> Screen<S> for GridScreen {
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let st = cx.svc.seq();
-        let key = self.key(st);
+        let export = cx.svc.seq_progress();
+        let key = self.key(st, export);
         if dirty == Dirty::Changed && self.drawn == Some(key) {
             return;
         }
-        self.draw_all(st, g);
+        self.draw_all(st, export, g);
         self.drawn = Some(key);
     }
 
@@ -670,13 +821,9 @@ impl GridScreen {
                 pr.set_current(to);
             }
             M_CLEAR => cx.svc.seq_mut().project.clear_pattern(cur),
-            M_SAVE => {
-                cx.svc.seq_request(SeqRequest::Save);
-                let ok = cx.svc.seq_result() != SeqResult::Failed;
-                cx.ui.toast(self.lang.get(if ok { Str::SeqSaved } else { Str::SeqSaveFailed }));
-            }
-            M_WAV => export(cx, SeqRequest::ExportWav, self.lang),
-            M_MIDI => export(cx, SeqRequest::ExportMidi, self.lang),
+            M_SAVE => self.ask(cx, SeqRequest::Save, Str::SeqSaved, Str::SeqSaveFailed),
+            M_WAV => self.ask(cx, SeqRequest::ExportWav, Str::SeqExported, Str::SeqExportFailed),
+            M_MIDI => self.ask(cx, SeqRequest::ExportMidi, Str::SeqExported, Str::SeqExportFailed),
             _ => {}
         }
         self.clamp(&cx.svc.seq().project);
@@ -905,9 +1052,24 @@ impl SeqEditScreen {
 
     fn refresh<S: Services + ?Sized>(&mut self, svc: &S) {
         let l = self.lang;
-        let st = svc.seq();
-        let p = &st.project;
         let mut rows = Rows::default();
+        let Some(st) = svc.studio().filter(|_| self.kind != SeqEdit::Settings) else {
+            // The settings: there without a project.
+            for s in crate::seq::shown_settings() {
+                let v = svc.setting(s.id);
+                let Some(r) = rows.push(l.get(s.label), s.id.0) else { break };
+                match s.kind {
+                    SettingKind::Toggle => r.acc = Accessory::Toggle(v != 0),
+                    _ => {
+                        format_value(s, v, l, &mut r.value);
+                        r.acc = Accessory::Chevron;
+                    }
+                }
+            }
+            self.rows = rows;
+            return;
+        };
+        let p = &st.project;
         match self.kind {
             SeqEdit::Transport => {
                 if let Some(r) = rows.push(l.get(Str::SeqPlay), T_PLAY) {
@@ -1093,19 +1255,7 @@ impl SeqEditScreen {
                 }
             }
             SeqEdit::Sound => self.sound_rows(p, &mut rows),
-            SeqEdit::Settings => {
-                for s in crate::seq::shown_settings() {
-                    let v = svc.setting(s.id);
-                    let Some(r) = rows.push(l.get(s.label), s.id.0) else { break };
-                    match s.kind {
-                        SettingKind::Toggle => r.acc = Accessory::Toggle(v != 0),
-                        _ => {
-                            format_value(s, v, l, &mut r.value);
-                            r.acc = Accessory::Chevron;
-                        }
-                    }
-                }
-            }
+            SeqEdit::Settings => {}
         }
         self.rows = rows;
         self.seen = (p.rev(), st.seq.playing());
@@ -1508,6 +1658,9 @@ impl<S: Services + ?Sized> Screen<S> for SeqEditScreen {
                 return Nav::Stay;
             }
             Event::Tick(_) => {
+                if self.kind == SeqEdit::Settings {
+                    return Nav::Stay;
+                }
                 let st = cx.svc.seq();
                 if self.seen != (st.project.rev(), st.seq.playing()) {
                     self.refresh(cx.svc);
@@ -1884,7 +2037,7 @@ impl KeysScreen {
         // Line 3: the note, the step, recording.
         b.clear();
         push_note(&mut b, self.note);
-        g.text(4, 86, b.as_str(), FontId::UiBold, accent);
+        g.text(4, 86, b.as_str(), FontId::UiBold, g.pal.accent_text());
         b.clear();
         let pat = p.pattern(p.current());
         b.push_str(self.lang.get(Str::SeqStep));
@@ -2085,7 +2238,7 @@ impl LiveScreen {
             w / 2 - 4,
             b.as_str(),
             FontId::UiBold,
-            if usize::from(playing) == p.current() { dim } else { accent },
+            if usize::from(playing) == p.current() { dim } else { g.pal.accent_text() },
             Align::Center,
         );
         b.clear();
@@ -2111,7 +2264,7 @@ impl LiveScreen {
         let counting = st.seq.counting_in();
         if counting > 0 {
             b.push_u32(counting);
-            g.text_in(0, 84, w, b.as_str(), FontId::UiBold, accent, Align::Center);
+            g.text_in(0, 84, w, b.as_str(), FontId::UiBold, g.pal.accent_text(), Align::Center);
         } else {
             b.push_str(self.lang.get(Str::SeqFill));
             b.push(' ');

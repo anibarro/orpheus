@@ -37,6 +37,21 @@
 //!    music played, its need 34 ms); after twice [`STARVE_US`] it runs
 //!    at [`NEARLY_ROOMY`] eighths of roomy.
 //!
+//! **Thread mode's share** (2026-12-25, found on the player: a track
+//! started with a long book open reset it). The loop runs on the RT
+//! executor and does not wait anywhere but for room in the PCM ring, so
+//! the UI, USB and the watchdog's feeder run only then:
+//!
+//! 4. While the DAC is stopped (a track's first two blocks) nothing has a
+//!    deadline, but a piece still ends: it may spend [`STOPPED_US`], or its
+//!    need when that is longer (one that cannot be split runs whole, as at
+//!    any time). Before, a splittable chore had no bound there: a book's
+//!    layout ran to its end, seconds, in one piece.
+//! 5. While it runs, a loop that has not waited for [`HOG_US`]
+//!    ([`Ask::busy_us`]) runs no chore until it has: chores that fit their
+//!    budgets can otherwise keep the ring just short of full for as long as
+//!    there is work.
+//!
 //! **Pieces** ([`Piece`]): a splittable chore asks [`Piece::left`] before
 //! each card operation and stops (to resume in its next chore) when the
 //! next one might not fit the budget. The largest gap between two asks is
@@ -70,9 +85,34 @@ pub const WAIT_US: u32 = 300_000;
 /// A chore whose need no headroom covered for this long (µs) runs at the
 /// next roomy moment anyway (it cannot fit: it must be split).
 pub const STARVE_US: u32 = 2_000_000;
+/// What a chore may spend while the DAC is stopped (µs), if its need is not
+/// longer: with two or three blocks before the DAC starts, the first sound
+/// comes at most that many pieces later.
+pub const STOPPED_US: u32 = 20_000;
+/// A loop that has run this long (µs) without waiting for the DAC runs no
+/// chore until it has waited ([`Ask::busy_us`]). Far below the watchdog
+/// (5.6 s) and a USB request's timeout, and above what the loop needs to
+/// fill the ring under load: 100 ms held chores back so often that the
+/// model's heaviest load answered late and ran dry once.
+pub const HOG_US: u32 = 500_000;
 /// Eighths of [`Ask::roomy`] a chore starved for twice [`STARVE_US`] runs
 /// at (the stream may never be roomy when it is decided).
 pub const NEARLY_ROOMY: i32 = 7;
+
+/// A picture request that made no progress for this long (ms) is taken
+/// back by the UI (the card task is busy elsewhere, e.g. the card is with
+/// USB). Longer than any wait [`decide`] imposes (twice [`STARVE_US`]):
+/// taken back and sent again earlier, the wait began anew each time.
+pub const LOST_MS: u32 = 2 * (STARVE_US / 1000) + 1_000;
+
+/// Whether a request last heard of at `since` is lost at `now` (ms,
+/// wrapping; [`LOST_MS`]).
+#[must_use]
+pub fn lost(now: u32, since: u32) -> bool {
+    // `since` may be just ahead (written by the task that preempts).
+    let d = now.wrapping_sub(since);
+    d > LOST_MS && d <= u32::MAX / 2
+}
 
 /// The margin kept for the decoder call after a chore: [`MARGIN_US`], or
 /// the longest recent call (`dec_us`) and a quarter more if that is longer
@@ -130,6 +170,54 @@ pub struct Ask {
     pub waited_us: u32,
     /// The longest recent decoder call (µs; [`margin_us`]).
     pub dec_us: u32,
+    /// How long the loop has run since it last waited for the DAC (µs):
+    /// thread mode had no time since. 0 for a chore that must not be held
+    /// back for it (the read-ahead of the next file, which has a deadline).
+    pub busy_us: u32,
+}
+
+/// The player is asked for the next track when this much of the current
+/// file is still to be read: ≈ 2 s of FLAC, 6 s of MP3 at 320 kbit/s; a
+/// shorter file at once, which for a queue's first track is before the DAC
+/// starts. Behind this mark nothing goes before its preparation.
+pub const AHEAD_BYTES: u64 = 256 * 1024;
+/// And when this much of its sound is left (ms, at the usual speed), if its
+/// length is known ([`ahead_by_time`]). An M4A is prepared in 6 to 10
+/// looks, and a kind of chore that starves gets one in [`STARVE_US`]: 20 s
+/// (2026-12-31: at 256 KiB three of three joins into a long M4A found it
+/// half prepared, opened it in 150 ms and lost sound).
+pub const AHEAD_MS: u64 = 40_000;
+/// But not in a track's first seconds (ms): they stay free of card work,
+/// and a short song's first sound does not wait for it.
+pub const AHEAD_AFTER_MS: u64 = 3_000;
+
+/// Whether the next track is asked for by the time that is left: frame
+/// `pos` of `frames` at `rate` plays; `stretched`: at another speed, up to
+/// twice the usual.
+#[must_use]
+pub fn ahead_by_time(rate: u64, frames: Option<u64>, pos: u64, stretched: bool) -> bool {
+    let left = if stretched { 2 * AHEAD_MS } else { AHEAD_MS };
+    frames.is_some_and(|n| n.saturating_sub(pos) <= left * rate / 1000 && pos >= AHEAD_AFTER_MS * rate / 1000)
+}
+
+/// Whether books card work goes before the piece of a job (a listing, an
+/// Up next title, a playlist's step) when both may wait. A listing is short
+/// and goes first. A playlist's work (`long`: a folder of thousands of
+/// tracks into a list, entries looked up one by one) takes turns with it:
+/// a book being read aloud needs its next page within seconds.
+#[must_use]
+pub fn books_first(books: bool, job: bool, long: bool, job_ran: bool) -> bool {
+    books && (!job || (long && job_ran))
+}
+
+/// How long the card task sleeps after a piece of a job that took
+/// `took_us`, where nothing plays (idle, paused) or something else shares
+/// its executor (the sound card): as long as the piece took, so that thread
+/// mode (the screen, USB, the watchdog's feeding) keeps half of the CPU. A
+/// piece spins on the card and never yields by itself.
+#[must_use]
+pub fn rest_us(took_us: u32) -> u32 {
+    took_us.clamp(2_000, 100_000)
 }
 
 /// What [`decide`] found.
@@ -158,6 +246,12 @@ impl Verdict {
 /// The rule (module docs).
 #[must_use]
 pub fn decide(a: &Ask) -> Verdict {
+    if a.head == i32::MAX {
+        return Verdict::Run { budget_us: STOPPED_US.max(a.need_us) };
+    }
+    if a.busy_us >= HOG_US {
+        return Verdict::Wait;
+    }
     let budget = budget_us(a.head, a.rate, a.dec_us);
     let roomy = a.head >= a.roomy;
     let nearly = a.head >= a.roomy / 8 * NEARLY_ROOMY;
@@ -167,6 +261,69 @@ pub fn decide(a: &Ask) -> Verdict {
         Verdict::Starved { budget_us: budget }
     } else {
         Verdict::Wait
+    }
+}
+
+/// The longest piece a full PCM ring can hide (3,072 frames at 48 kHz less
+/// [`MARGIN_US`]).
+pub const MOST_US: u32 = 64_000 - MARGIN_US;
+/// How long work set aside stays so (ms) while music plays.
+pub const ASIDE_MS: u32 = 600_000;
+
+/// Background work nobody waits for (a book's index written to the card)
+/// that turned out longer than any headroom covers ([`MOST_US`]) and
+/// cannot be split: set aside while music plays, for [`ASIDE_MS`], where a
+/// request would run starved and be heard (rule 3). It goes on at once when
+/// the track is paused or over. 2026-12-25: a card that takes 200 ms for a
+/// sector made music drop out every few seconds while a book was laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aside {
+    /// When (ms, 0: not set aside).
+    since: u32,
+}
+
+impl Aside {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { since: 0 }
+    }
+
+    /// A piece of it ran; `unit_us`: its longest stretch without a split.
+    pub fn ran(&mut self, now_ms: u32, unit_us: u32) {
+        if unit_us > MOST_US {
+            self.since = now_ms.max(1);
+        }
+    }
+
+    /// Whether it may ask for its turn while music plays.
+    #[must_use]
+    pub fn may(&self, now_ms: u32) -> bool {
+        self.since == 0 || now_ms.wrapping_sub(self.since) >= ASIDE_MS
+    }
+}
+
+/// [`decide`] for work that can wait (books, a playlist's) beside the
+/// synthesiser. Its load governor takes a ring shorter than
+/// `orpheus_synth::load::HEAD_FULL_US` for a render that falls behind: it
+/// raises the clock and, with none left (`at_top`), sheds effects and
+/// voices. So `keep_us` stay queued after the piece (that and a render
+/// piece), and a step that never fits runs starved only while there is a
+/// faster clock; at the top it waits for a calmer passage.
+#[must_use]
+pub fn decide_beside_synth(a: &Ask, keep_us: u32, at_top: bool) -> Verdict {
+    let room = frames_us(a.head, a.rate) - i64::from(keep_us);
+    let room = if a.head == i32::MAX { u32::MAX } else { room.clamp(0, i64::from(u32::MAX - 1)) as u32 };
+    match decide(a) {
+        Verdict::Run { budget_us } if room >= a.need_us && room > 0 => {
+            Verdict::Run { budget_us: budget_us.min(room) }
+        }
+        // It fits the ring, not what has to stay in it: starved, later.
+        Verdict::Run { budget_us } | Verdict::Starved { budget_us }
+            if !at_top && a.head >= a.roomy && a.waited_us >= STARVE_US =>
+        {
+            Verdict::Starved { budget_us: budget_us.min(room) }
+        }
+        _ => Verdict::Wait,
     }
 }
 
@@ -312,6 +469,15 @@ impl<const N: usize> Costs<N> {
         }
     }
 
+    /// Keep the need of `kind` at `us` or above: for a kind whose pieces are
+    /// not alike, so that a short one does not let in a longer one that was
+    /// never measured.
+    pub fn at_least(&mut self, kind: usize, us: u32) {
+        if let Some(n) = self.need.get_mut(kind) {
+            *n = (*n).max(us.div_ceil(COST_UNIT_US).min(u32::from(u16::MAX)) as u16);
+        }
+    }
+
     /// A piece of `kind` that may have done no card work (`worked`): one
     /// that did is [`Costs::observe`]d; one that did not only raises the
     /// need, never lowers it. A request kind with a variant that touches no
@@ -353,7 +519,7 @@ mod tests {
     const ROOMY: i32 = HALF + HALF / 2;
 
     fn ask(head: i32, need_us: u32, waited_us: u32) -> Ask {
-        Ask { head, rate: RATE, roomy: ROOMY, need_us, waited_us, dec_us: 4_000 }
+        Ask { head, rate: RATE, roomy: ROOMY, need_us, waited_us, dec_us: 4_000, busy_us: 0 }
     }
 
     #[test]
@@ -392,8 +558,14 @@ mod tests {
         }
         // Starved only at a roomy moment, never at low headroom.
         assert_eq!(decide(&ask(HALF, 80_000, 10 * STARVE_US)), Verdict::Wait);
-        // The DAC is not running: anything goes.
-        assert_eq!(decide(&ask(i32::MAX, 500_000, 0)), Verdict::Run { budget_us: u32::MAX });
+        // The DAC is not running: any chore runs, one piece of it.
+        assert_eq!(decide(&ask(i32::MAX, 500_000, 0)), Verdict::Run { budget_us: 500_000 });
+        assert_eq!(decide(&ask(i32::MAX, 4_000, 0)), Verdict::Run { budget_us: STOPPED_US });
+        // The loop has not waited for long: no chore, however roomy; one
+        // that has a deadline of its own says 0.
+        let hog = Ask { busy_us: HOG_US, ..ask(2 * HALF, 4_000, 10 * STARVE_US) };
+        assert_eq!(decide(&hog), Verdict::Wait);
+        assert!(decide(&Ask { busy_us: HOG_US - 1, ..hog }).budget().is_some());
     }
 
     #[test]
@@ -433,6 +605,19 @@ mod tests {
         assert!(p.left(5) && p.left(1 << 31) && !p.end(7).over);
     }
 
+    #[test]
+    fn the_next_track_is_asked_for_by_the_time_left() {
+        let at = |s: u64, x2| ahead_by_time(44_100, Some(200 * 44_100), s * 44_100, x2);
+        assert!(!at(159, false) && at(160, false) && at(200, false) && at(300, false));
+        // Twice as fast: 40 s of the listener's time.
+        assert!(!at(119, true) && at(120, true));
+        // Not in the first seconds, however short; not without a length.
+        let short = |s: u64| ahead_by_time(44_100, Some(20 * 44_100), s * 44_100, false);
+        assert!(!short(0) && !short(2) && short(3));
+        assert!(!ahead_by_time(44_100, None, u64::MAX, false));
+        assert!(!ahead_by_time(0, None, 0, true));
+    }
+
     /// The soak's `job:rows 37/36 ms u31`: 31 ms of work before the first
     /// ask (the session's open and the first rows read), 5 ms for the row
     /// after it (the first ask cannot refuse it). Nothing before the
@@ -450,7 +635,15 @@ mod tests {
         c.observe(0, s.unit, 8_000);
         let need = c.need(0, 8_000);
         assert_eq!(need, 36_000);
-        let a = Ask { head: 2_784, rate: RATE, roomy: ROOMY, need_us: need, waited_us: 0, dec_us: 4_000 };
+        let a = Ask {
+            head: 2_784,
+            rate: RATE,
+            roomy: ROOMY,
+            need_us: need,
+            waited_us: 0,
+            dec_us: 4_000,
+            busy_us: 0,
+        };
         assert_eq!(budget_us(a.head, RATE, a.dec_us), 36_000);
         assert_eq!(decide(&Ask { head: a.head - 48, ..a }), Verdict::Wait);
         // One ask only (the piece ended after its first operation): all of
@@ -556,6 +749,11 @@ mod tests {
         roomy_checks: u32,
         /// Pieces run after the wait (not roomy).
         forced: u32,
+        /// The longest the loop ran without waiting (µs): thread mode, and
+        /// with it the watchdog's feeder, had no time for that long.
+        longest_run: u64,
+        /// When the DAC started (µs).
+        first_sound: u64,
     }
 
     struct Rng(u32);
@@ -579,6 +777,9 @@ mod tests {
         t: u64,
         written: u64,
         start: Option<u64>,
+        /// When the loop last waited for room, and its longest run without.
+        waited: u64,
+        longest: u64,
     }
 
     impl Dac {
@@ -619,8 +820,10 @@ mod tests {
                 let room = (self.played() / half + 2) * half - self.written;
                 if room == 0 {
                     // Until the DMA finishes its half.
+                    self.longest = self.longest.max(self.t - self.waited);
                     let next = (self.played() / half + 1) * half;
                     self.t = s + (next * 1_000_000).div_ceil(u64::from(RATE));
+                    self.waited = self.t;
                     continue;
                 }
                 let k = room.min(frames);
@@ -661,7 +864,7 @@ mod tests {
     /// (unsplittable: the whole chore) and learn from the pieces; the
     /// margin follows the decoder's calls ([`DecPeak`]).
     fn model(rule: &dyn Fn(&Ask) -> Verdict, c: Case<'_>, seed: u32) -> Found {
-        let mut dac = Dac { t: 0, written: 0, start: None };
+        let mut dac = Dac { t: 0, written: 0, start: None, waited: 0, longest: 0 };
         let mut rng = Rng(seed);
         let mut costs = Costs::<8>::new();
         let seed = |i: usize| c.kinds.get(i).map_or(0, |k: &Kind| if k.split { k.ops.1 } else { k.total });
@@ -730,6 +933,7 @@ mod tests {
                 need_us: costs.need(w.kind, seed(w.kind)),
                 waited_us: (dac.t - s).min(u64::from(u32::MAX)) as u32,
                 dec_us: dec_peak,
+                busy_us: (dac.t - dac.waited).min(u64::from(u32::MAX)) as u32,
             };
             let v = rule(&a);
             let Some(budget) = v.budget() else { continue };
@@ -782,6 +986,8 @@ mod tests {
                 }
             }
         }
+        f.longest_run = dac.longest.max(dac.t - dac.waited);
+        f.first_sound = dac.start.unwrap_or(u64::MAX);
         f
     }
 
@@ -969,6 +1175,59 @@ mod tests {
         assert!(matches!(decide(&ask(ROOMY, 34_000, STARVE_US)), Verdict::Starved { .. }));
     }
 
+    /// Regression (2026-12-24, on the player): Big art's cover needed 81 ms
+    /// at 2,427 frames (44.1 kHz), so it waited for [`STARVE_US`] or twice
+    /// that; the UI took the request back after 3 s and sent it again, and
+    /// the wait began anew: 11 times, the cover came after 26 s. A request
+    /// is not taken back before `decide` has let it run; and a piece of a
+    /// cover (its open is the longest) does not starve at all.
+    #[test]
+    fn regress_a_waiting_cover_was_taken_back_before_its_turn() {
+        for (head, rate) in [(2_427, 44_100), (2_283, 48_000)] {
+            let a = |need_us, waited_us| Ask { rate, ..ask(head, need_us, waited_us) };
+            let runs =
+                |need_us| (0..).step_by(10).find(|&ms| decide(&a(need_us, ms * 1000)) != Verdict::Wait);
+            let whole = runs(81_000).unwrap();
+            assert!(whole <= 4_000 && !lost(whole, 0), "{whole} ms");
+            assert!(matches!(decide(&a(20_000, WAIT_US)), Verdict::Run { .. }));
+        }
+        assert!(lost(LOST_MS + 1, 0));
+        assert!(!lost(5, 10) && !lost(3, u32::MAX - 3));
+    }
+
+    /// Regression (FORK-1, 2026-12-30, from a log of the player: `chore:
+    /// starved serve:picture 2/26 ms`): the request for a cover, which
+    /// takes no card work, was asked for at the need of a page of
+    /// thumbnails. Beside MP3 at 48 kHz that never fits: the cover began
+    /// after 4 s. At the need of the cover job's first piece (the seed of
+    /// `job:artfind`, 12 ms) it goes after [`WAIT_US`].
+    #[test]
+    fn regress_a_cover_began_at_the_need_of_thumbnails() {
+        for need_us in [26_000, 30_000] {
+            assert_eq!(decide(&ask(2_283, need_us, 2 * STARVE_US - 1)), Verdict::Wait);
+        }
+        assert!(matches!(decide(&ask(2_283, 12_000, WAIT_US)), Verdict::Run { .. }));
+    }
+
+    /// Bug (the player, 50c96709, 2026-12-31): the first look into a song's
+    /// boxes (30 to 42 ms) was let in on the need the look before it had
+    /// taught (11 ms). The need of such a kind has a floor.
+    #[test]
+    fn regress_a_look_was_let_in_on_the_cost_of_another() {
+        let mut k = Costs::<2>::new();
+        for unit in [8_000, 11_000, 3_000] {
+            k.observe_piece(1, unit, 20_000, true);
+            k.at_least(1, 20_000);
+            assert_eq!(k.need(1, 20_000), 20_000);
+        }
+        // A longer one counts as ever.
+        k.observe_piece(1, 32_000, 20_000, true);
+        k.at_least(1, 20_000);
+        assert_eq!(k.need(1, 20_000), 32_000);
+        assert_eq!(k.need(0, 5_000), 5_000);
+        k.at_least(7, 1);
+    }
+
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that
     /// reads no card (`want` while a folder plays only starts a listing
     /// job; in a music-library list it reads the library's window) learnt
@@ -1011,5 +1270,185 @@ mod tests {
         let p = Piece::new(0, 10_000, 0).with_io(0x1_FFFF);
         assert!(!p.worked(0x1_FFFF) && p.worked(0x2_0000));
         assert_eq!(core::mem::size_of::<Option<Piece>>(), 28);
+    }
+
+    /// 2026-12-25, found while merging read aloud with the playlists: the
+    /// books' card work came after every job, and a playlist's (thousands
+    /// of entries, one or a few a chore) is one job for minutes: the book
+    /// read aloud over the music fell silent until it was done.
+    #[test]
+    fn regress_a_long_playlist_leaves_read_aloud_its_turns() {
+        // 1000 steps of a playlist's work; a book asks all the time.
+        let (mut ran, mut wait, mut most) = (false, 0, 0);
+        let mut left = 1000;
+        while left > 0 {
+            if books_first(true, true, true, ran) {
+                (ran, wait) = (false, 0);
+            } else {
+                (ran, wait, left) = (true, wait + 1, left - 1);
+                most = most.max(wait);
+            }
+        }
+        assert_eq!(most, 1, "jobs in a row while the book waited");
+        // A listing goes first, and nothing waits for work that is not there.
+        assert!(!books_first(true, true, false, true));
+        assert!(books_first(true, false, false, true));
+        assert!(!books_first(false, true, true, true));
+        assert!(!books_first(false, false, false, false));
+    }
+
+    /// 2026-12-25, found by reading: the MIDI loop had no books chore, so
+    /// while a MIDI file played a book did not open, turn past its window or
+    /// read on aloud. Now it has one, and here it runs beside a dense song:
+    /// the book gets on, and the ring never gets as short as makes the
+    /// synth's load governor shed (`HEAD_FULL_US`, 30 ms) unless a faster
+    /// clock is left.
+    #[test]
+    fn regress_a_book_gets_on_beside_a_midi_file() {
+        const RATE: u32 = 44_100;
+        const RING: i64 = 3072;
+        const FULL_US: i64 = 30_000;
+        const PIECE_US: i64 = 4_000;
+        // (a step's need, its true time, at the top clock) -> steps in 20 s
+        // at least, and whether the ring may get under the mark.
+        for (need, took, at_top, least, under) in [
+            (15_000u32, 12_000i64, true, 100, false),
+            (15_000, 12_000, false, 100, false),
+            (30_000, 30_000, true, 50, false),
+            // Never fits: not at the top clock, else every 2 s.
+            (37_000, 37_000, true, 0, false),
+            (37_000, 37_000, false, 8, true),
+        ] {
+            let (mut head, mut t, mut since, mut ran) = (RING, 0i64, 0i64, 0);
+            let mut lowest = i64::MAX;
+            while t < 20_000_000 {
+                // 256 frames rendered in 55 % of their time (the governor's
+                // whole budget), then the wait for room in the ring.
+                let real = 256 * 1_000_000 / i64::from(RATE);
+                let us = real * 55 / 100;
+                head = (head - us * i64::from(RATE) / 1_000_000).max(0) + 256;
+                t += us;
+                if head > RING {
+                    t += (head - RING) * 1_000_000 / i64::from(RATE);
+                    head = RING;
+                }
+                let a = Ask {
+                    head: head as i32,
+                    rate: RATE,
+                    roomy: 2304,
+                    need_us: need,
+                    waited_us: (t - since) as u32,
+                    dec_us: us as u32,
+                    busy_us: 0,
+                };
+                if let Some(budget) = decide_beside_synth(&a, (FULL_US + PIECE_US) as u32, at_top).budget() {
+                    ran += 1;
+                    since = t + took;
+                    t += took;
+                    head -= took * i64::from(RATE) / 1_000_000;
+                    lowest = lowest.min(head * 1_000_000 / i64::from(RATE));
+                    assert!(under || i64::from(budget) >= took, "{need}: budget {budget}");
+                }
+            }
+            let what = std::format!("need {need}, at the top: {at_top}: {ran} steps, lowest {lowest} us");
+            assert!(ran >= least && (least > 0 || ran == 0), "{what}");
+            assert!(lowest > if under { 22_000 } else { FULL_US }, "{what}");
+        }
+        // The DAC not running: one piece, no longer than its need.
+        let idle = Ask {
+            head: i32::MAX,
+            rate: RATE,
+            roomy: 2304,
+            need_us: 40_000,
+            waited_us: 0,
+            dec_us: 0,
+            busy_us: 0,
+        };
+        assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: 40_000 });
+    }
+
+    /// Thread mode keeps half of the CPU beside a job of thousands of
+    /// pieces, whatever a piece takes, up to 100 ms each.
+    #[test]
+    fn a_rest_is_as_long_as_the_piece() {
+        for took in [0, 300, 1_999, 2_000, 9_000, 100_000] {
+            let rest = rest_us(took);
+            assert!(rest >= took && rest >= 2_000, "{took}: {rest}");
+        }
+        assert_eq!(rest_us(3_000_000), 100_000);
+    }
+
+    /// A book's layout as a background chore from the start of the track:
+    /// 10 s of card operations and text metrics, 4–6 ms each.
+    const LAYOUT: [Kind; 1] = [Kind { ops: (4_000, 6_000), total: 10_000_000, split: true }];
+    fn book(dec: (u32, u32)) -> Case<'static> {
+        Case {
+            kinds: &LAYOUT,
+            ui: &[],
+            bg: Some((0, 0)),
+            load: Load { dec, fill: (3_000, 8_000), fill_every: 2, reload: 5_000 },
+            until_us: 60_000_000,
+            ..SOAK
+        }
+    }
+
+    /// Regression (2026-12-25): a track started while a long book was open
+    /// and not laid out yet reset the player (the watchdog, 5.6 s, no fault
+    /// record; `target` 6be0834a and the image before it). The DAC stopped,
+    /// the book's chore had no bound: its whole layout ran in one piece,
+    /// and nothing else on the player ran meanwhile.
+    #[test]
+    fn regress_a_chore_before_the_dac_starts_ends() {
+        for seed in SEEDS {
+            let f = model(&decide, book((4_000, 9_000)), seed);
+            assert!(f.first_sound < 150_000, "seed {seed}: {f:?}");
+            assert_eq!(f.chore_underruns + f.loop_underruns, 0, "seed {seed}: {f:?}");
+        }
+    }
+
+    /// The other half of the same day's finding: with the DAC running, a
+    /// chore that fits its budget each time must still leave the loop its
+    /// waits, whatever the decoder's load, and gets its work done.
+    #[test]
+    fn regress_chores_leave_thread_mode_its_time() {
+        for dec in [(1_000, 2_000), (4_000, 9_000), (8_000, 12_000), (14_000, 17_000)] {
+            for seed in SEEDS {
+                let f = model(&decide, book(dec), seed);
+                assert!(f.longest_run < 2 * u64::from(HOG_US), "decoder {dec:?} seed {seed}: {f:?}");
+                // The last load leaves 4 ms of a block's 24: a minute is
+                // not enough for ten seconds of work.
+                assert!(f.answered >= 1 || dec.1 > 14_000, "decoder {dec:?} seed {seed}: {f:?}");
+            }
+        }
+    }
+
+    /// Regression (2026-12-25): a book's index, written to a card that
+    /// takes 200 ms for a sector, was run starved every few seconds, eight
+    /// halves lost each time. Now heard at most once in ten minutes; a card
+    /// that is quick enough is not held back.
+    #[test]
+    fn regress_slow_index_writes_are_set_aside_while_music_plays() {
+        let ran = |unit: u32| {
+            let mut a = Aside::new();
+            (0..3_600_000)
+                .step_by(2_000)
+                .filter(|&ms| {
+                    a.may(ms) && {
+                        a.ran(ms, unit);
+                        true
+                    }
+                })
+                .count()
+        };
+        assert_eq!(ran(200_000), 6, "in an hour");
+        assert_eq!(ran(8_000), 1_800);
+        assert_eq!(ran(MOST_US), 1_800);
+        assert_eq!(MOST_US, budget_us(3_072, 48_000, 0));
+        // Set aside at time 0, and across the counter's wrap.
+        let mut a = Aside::new();
+        a.ran(0, 200_000);
+        assert!(!a.may(5_000));
+        a.ran(u32::MAX - 1_000, 200_000);
+        assert!(!a.may(5_000) && a.may(ASIDE_MS));
     }
 }

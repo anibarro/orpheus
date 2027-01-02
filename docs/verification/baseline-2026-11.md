@@ -271,6 +271,7 @@ check besides "no panic, no hang":
 |---|---|---|
 | `otp_uri` (`orpheus-otp/fuzz`) | `otpauth://` URI / base32 text | parsed entry within the entry limits, codes of `digits` digits; the canonical URI written from it parses to the same entry; base32 encode/decode round trip both ways |
 | `otp_vault` | vault sector + operations (push, remove, set counter, HOTP step, save, change PIN, remount) | `load` classifies erased/damaged/locked by the header; aligned programs; a wrong key always fails and arms the back-off; after save + remount + unlock exactly the model's entries; the HOTP code is the pre-step counter's |
+| `otp_journal` (OTP-2b, 2026-12-25) | flags + operations + the journal and vault sectors as found, power cuts during changes | after any cut and a restart the vault is the old or the new one, whole, under the matching PIN or passphrase; the journal is blank, a newer version's, or without our magic; the last is erased if the vault has the mark and otherwise untouched |
 | `bt_frame` (`orpheus-bt/fuzz`) | UART bytes, chunk size | frames independent of chunking; statistics count them; every frame re-encodes to bytes decoding to itself, a run of them to the same run; event parsing agrees with the frame; volume scales in range and round-trip |
 | `bt_tx` | module bytes, well-formed events, acknowledges, time, every firmware request | every frame sent well formed; no restricted command (rule 6) except 0x24 after an accepted `shutdown`; nothing sent while off; list and name bounds; output indices exist; outputs drain; a "no absolute volume" report leaves the volume |
 | `usb_scsi` (`orpheus-usb/fuzz`) | CBWs, data, raw packets for disk / read-only / absent / CD / DVD units | medium accesses inside the medium, none on read-only or absent units (medium unchanged then); CSW tag, status, residue; data ≤ transfer length; plans inside the medium, failures with sense data, standard allocation lengths, padded head ≤ length |
@@ -285,7 +286,8 @@ check besides "no panic, no hang":
 | `input_samples` (`orpheus-input/fuzz`) | ADC ladder samples and the power line | ≤ 1 key per ladder; the earphone band is never a key; changes only after two equal samples, each edge flips its key, edges in key order, held set = applied edges |
 | `power_samples` (`orpheus-power/fuzz`) | charger status, battery ADC, cable, presence results | charge code never above the 200 mA code (rule 3) and only stock codes; no cable ⇒ stopped, no current; detection only at cable insertion; no current in Full/Fault/NoBattery; percentage monotonic in 0–100; smoothed reading within the raw range |
 | `fm_groups` (`orpheus-fm/fuzz`; FM-2, 2026-11-28) | RDS groups with any error levels, steered to 2A/2B, 3A announcing RT+, RT+ in 11A/12A; tunes | service name and text within their lengths; the item's names fit one RadioText; a changed name is part of the text shown then; generation changes only with `changed::ITEM`; RT+ items only after RT+ announced, pattern items only without; ≤ 8 slogans; UTF-8 whole characters |
-| `ui_keys` (`sim/fuzz`) | taps, holds, presses/releases, waits, system events (`set:`), settings by id with any value, appearance, language, jumps to screens | navigation depth 1–8; dirty rectangles inside the panel; a long Back (no dialog, unlocked, screen on) ends at Home; a full redraw equals the incremental frame (golden-consistent redraws; skipped for the rate-limited Levels view and the open F-UI-1 corners) |
+| `playlist_scan` (`orpheus-playlist/fuzz`; UI-4b, 2026-12-25) | an M3U, PLS or CUE file, window size, code page | entries independent of the window; spans inside the file; every row found again from the marks; a resolved path is absolute and canonical, and written relative to the list's folder resolves to itself |
+| `ui_keys` (`sim/fuzz`) | taps, holds, presses/releases, waits, system events (`set:`), settings by id with any value, appearance, language, jumps to screens | navigation depth 1–8; dirty rectangles inside the panel; a long Back (no dialog, unlocked, screen on) ends at Home; a full redraw equals the incremental frame (golden-consistent redraws; skipped for the rate-limited Levels view) |
 
 The 14 old targets kept their bodies (the `orpheus-img` ones moved into a
 shared `src/lib.rs`).
@@ -383,10 +385,10 @@ fix).
 | F-LIB-2 | `orpheus-library` `Library::file_len` | Below the header size when every section ends inside the header | `tests/regress/library_open/file-len-below-header` | **fixed** |
 | F-PLY-1 | `orpheus-player` `PlayQueue { len: 0 }` | The previous shuffle order stayed: `order()` described N items of an empty queue | `tests/regress/player_resume/empty-queue-keeps-old-shuffle` | **fixed** |
 | F-PLY-2 | `orpheus-player` `next_pos` (repeat one) | A bookmark played with an empty queue and repeat one: at its end the player asked to open (and read ahead) queue item 0 of the empty queue | `tests/regress/player_resume/repeat-one-bookmark-empty-queue` | **fixed**: repeat one only for a position the queue has |
-| F-UI-1 | `orpheus-ui` `VolumeOverlay::draw` | The overlay's anti-aliased corners blend over what is under them and compound when the overlay is redrawn over itself (each volume step); the committed `volume_*` goldens show compounded corners. Cosmetic | `tests/regress/ui_keys/volume-overlay-corners` | **open**: needs a UI decision (corners over the background, as the toast does, or the content repainted first) and re-blessed goldens; the `ui_keys` oracle skips the four corner squares while an overlay is up |
+| F-UI-1 | `orpheus-ui` `VolumeOverlay::draw` | The overlay's anti-aliased corners blend over what is under them and compound when the overlay is redrawn over itself (each volume step); the committed `volume_*` goldens show compounded corners. Cosmetic | `tests/regress/ui_keys/volume-overlay-corners` | **fixed** 2026-12-25 (UIFIX): whole pixels at the corners (`Gfx::fill_round_whole`), so any number of drawings give the same frame; the oracle skips nothing there any more |
 | F-UI-2 | `orpheus-ui` `Shell::draw` | Content, a menu or a dialog redrawn under a shown volume overlay or toast covered it until it expired (e.g. a focus moving under the overlay) | `tests/regress/ui_keys/content-redrawn-over-volume-overlay`, `menu-redrawn-over-volume-overlay` | **fixed**: the overlays are drawn again when anything drawn in the frame touched them (`Gfx::drew_into`) |
 | F-UI-3 | `orpheus-apps` Now Playing | The remaining time came from the position in ms while the row redraws once a second: it showed a second off until the next redraw | `tests/regress/ui_keys/remaining-time-off-by-one` | **fixed**: from the whole elapsed seconds |
-| F-UI-4 | `orpheus-apps` Now Playing (incremental redraw) | Last `ui_keys` run: Music › OK (the YOASOBI queue, a two-line Japanese title), 2.85 s later a full redraw differs from the incremental frame in 16 pixels at x 6–9, y 94–97, just above the elapsed time (the once-a-second progress-row redraw and the full layout disagree there); not analysed further | `tests/regress-open/ui_keys/now-playing-redraw-left-of-elapsed-time` (`goto:Music ok wait:2850`) | **open** |
+| F-UI-4 | `orpheus-apps` Now Playing (incremental redraw) | Last `ui_keys` run: Music › OK (the YOASOBI queue, a two-line Japanese title), 2.85 s later a full redraw differs from the incremental frame in 16 pixels at x 6–9, y 94–97, just above the elapsed time (the once-a-second progress-row redraw and the full layout disagree there): the bar's change was decided by one rounding of the position and drawn by another | `tests/regress/ui_keys/now-playing-redraw-left-of-elapsed-time` (`goto:Music ok wait:2850`) | **fixed** 2026-12-25 (UIFIX) |
 | S-1 | `orpheus-sim` `Media::new` | VER-5 LeakSanitizer: every `Media` leaked its cache slots (§4) | — | **fixed**: `Volume::into_parts`, a slot pool in the simulator |
 
 Oracle corrections (the target was wrong, not the code; no reproducer
@@ -416,7 +418,7 @@ the shared `tests/adversarial.rs`:
 * `sweep(data, skip, head, body)`: the generic table for a format without
   spelled-out fields — cut at every byte of the head and at 64 points
   beyond, every head byte damaged, a 16- and a 32-bit field at every head
-  offset in both byte orders at 0/1/max−1/max — run through the crate's
+  offset in both byte orders at the edge values (since 2026-12-26 also just below 2^32 and at 2^31) — run through the crate's
   fuzz body, so the oracles are the bodies' (§8.1);
 * `config(name, cases)`: the proptest configuration — a fixed seed per
   property (FNV-1a of its name; ChaCha), no forking, shrinking, failures
@@ -493,4 +495,4 @@ update with `Verify` (by design: the host resends the same bytes).
 * Concurrency and order abuse inside the firmware (card hand-over between
   USB and the card task, requests during an update from the card): the
   logic is firmware code; VER-7/VER-8 cover it on the player.
-* Open findings unchanged: F-SET-2, F-UI-1, F-UI-4 (§8.4).
+* Open findings unchanged: F-SET-2, F-UI-1, F-UI-4 (§8.4; the two F-UI ones fixed 2026-12-25).

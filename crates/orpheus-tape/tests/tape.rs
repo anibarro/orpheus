@@ -46,7 +46,7 @@ fn decode(format: Format, file: &[u8]) -> (u32, u8, usize) {
             match d.decode(&mut src).expect("decode") {
                 Step::Pcm(PcmBlock::I16(s)) => n += s.len(),
                 Step::Pcm(PcmBlock::I32(s)) => n += s.len(),
-                Step::NeedData(_) => panic!("all data was there"),
+                Step::NeedData(_) | Step::Goto(_) => panic!("all data was there"),
                 Step::EndOfStream => return (info.rate, info.channels, n / usize::from(info.channels)),
             }
         }
@@ -125,8 +125,7 @@ fn a_tape_in_every_format_with_tags_audio_and_playlist() {
             let bytes = read_file(&mut vol, &path);
             // Tags read back.
             let mut src = SliceSource::new(&bytes);
-            let tags =
-                orpheus_meta::read_all(&mut src, meta_format(format), orpheus_meta::Opts::default()).unwrap();
+            let tags = orpheus_meta::read_all(&mut src, meta_format(format), orpheus_meta::Opts::default());
             assert_eq!(tags.title.as_str(), *title);
             assert_eq!(tags.artist.as_str(), *a);
             assert_eq!(tags.album.as_str(), "2026-11-28 TEST FM (FM 101.90)");
@@ -231,7 +230,7 @@ fn one_copy_of_each_song() {
     let torn = format!("{tape3}/01 Partial - Torn.flac");
     let bytes = read_file(&mut vol, &torn);
     let mut src = SliceSource::new(&bytes);
-    let tags = orpheus_meta::read_all(&mut src, orpheus_audio::Format::Flac, Default::default()).unwrap();
+    let tags = orpheus_meta::read_all(&mut src, orpheus_audio::Format::Flac, Default::default());
     assert!(tags.partial);
     let first_len = bytes.len();
     // The library learns it is incomplete (journal now; a scan later).
@@ -244,7 +243,7 @@ fn one_copy_of_each_song() {
     let bytes = read_file(&mut vol, &torn);
     assert!(bytes.len() > first_len, "the complete copy is longer");
     let mut src = SliceSource::new(&bytes);
-    let tags = orpheus_meta::read_all(&mut src, orpheus_audio::Format::Flac, Default::default()).unwrap();
+    let tags = orpheus_meta::read_all(&mut src, orpheus_audio::Format::Flac, Default::default());
     assert!(!tags.partial);
     assert_eq!(tags.track, 1);
     assert_eq!(tags.album.as_str(), "2026-11-28 TEST FM (FM 101.90) 3");

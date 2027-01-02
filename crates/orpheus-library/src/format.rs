@@ -57,8 +57,11 @@ use orpheus_fs::Locator;
 
 pub(crate) const HEADER: usize = 512;
 pub(crate) const MAGIC: [u8; 4] = *b"YLIB";
-/// Bump when the file layout or an order changes.
-pub const VERSION: u16 = 2;
+/// Bump when the file layout or an order changes, or when files that are in
+/// libraries already would get other tags: their rows are kept as long as
+/// size and date are the same. (3: MP4 files' tags, feature `mp4`; before,
+/// their rows have the file's name only.)
+pub const VERSION: u16 = 3;
 const HDR_CRC: usize = 508;
 const SEC_TABLE: usize = 48;
 
@@ -307,6 +310,15 @@ pub(crate) fn cat_fields(item: &[u8]) -> [&[u8]; cat::FIELDS] {
         o = end;
     }
     out
+}
+
+/// Whether the strings of `item` are strings of the length they may have
+/// and fill it exactly.
+pub(crate) fn cat_fits(item: &[u8]) -> bool {
+    let f = cat_fields(item);
+    cat::FIXED + f.iter().map(|s| 1 + s.len()).sum::<usize>() == item.len()
+        && usize::from(rd16(item, 0)) == item.len()
+        && f.iter().all(|s| s.len() <= 127 && core::str::from_utf8(s).is_ok())
 }
 
 /// Bytes per `DIRS` row.

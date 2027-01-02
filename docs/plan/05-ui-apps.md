@@ -76,6 +76,9 @@ Rules that follow from the grammar:
 * While the screen is off, the first key press only wakes it, except Vol±
   (and transport keys if the user enables "Transport keys when locked").
 * Key repeat and hold thresholds live in one place (`ui::input`), not per app.
+* Holds, repeats and chords are judged by when the keys were sampled, never
+  by when the UI gets to them (`KeyMapper::pump`, UI-7): under load a hold
+  may come late, but a short press is never one.
 * Every press may produce a key click (off by default) mixed into the audio
   output; never when recording from the microphone.
 
@@ -110,7 +113,8 @@ option).
 ```
 
 * **Status bar** (14 px): left, clock `HH:MM` (or the screen title when the
-  clock is disabled); right to left: battery (5-segment glyph, bolt when
+  clock is disabled); right to left: battery (5-segment glyph, then a red
+  microphone while a computer records it, 06 §2.7; bolt when
   charging, red below 10 %), Bluetooth (off: hidden; on: outline; connected:
   filled; streaming: filled + waves), audio source state (▶ ❙❙ ● FM), lock,
   sleep-timer moon, alarm bell, USB/SD activity dot. Icons are 10 × 10 px
@@ -124,7 +128,8 @@ option).
   vertically centred. Right: value text, chevron `›` for sub-levels, or a
   toggle/radio glyph. The focused row is a filled rounded rectangle in the
   accent colour with the text in the on-accent colour; long focused text
-  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end).
+  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end)
+  three times, then stands still at its beginning with "…" (UI-7, below).
   A 2 px scroll indicator on the right edge appears when the list overflows.
 * **Fonts** (see 02-architecture §"Fonts"):
   * UI: proportional bitmap, 12 px cap-to-descender box, Latin + Latin
@@ -141,7 +146,7 @@ option).
   Light, Black-and-amber (high contrast), plus accent variants Blue, Green,
   Pink, Red, Grey, matching the stock firmware's colour choices. All drawing goes
   through palette roles, never literal colours. *As built (A11Y-2):* two more themes,
-  White on black and Black on white, at 7:1 or better for every text
+  White/black and Black/white, at 7:1 or better for every text
   pairing (§7.14).
 * **Motion**: list scrolling is by whole rows (no pixel smooth-scroll). Screen
   changes: 120 ms horizontal slide of the content area only (8 steps), skipped
@@ -155,6 +160,21 @@ option).
   mirrored panel rows and turned back (`orpheus_ui::gfx::turn_band`), so the
   frame buffer stays upright for drawing and screenshots; the key mapper
   swaps Up/Down and Prev/Next. Held off under a host test's look.
+
+**As built (UI-7, 2026-12-26): long texts rest.** One place decides
+whether a text moves, `orpheus_ui::widgets::marquee::Marquee`; the lists
+and menus, the mini player, Now Playing's names line and the radio's text
+line keep one each. A text goes round three times (`ROUNDS`), then stands
+still. It starts again when the text changes, its row gets the focus, the
+screen (or Now Playing's view) is entered, or a key wakes the screen
+(`Gfx::woke`). At rest nothing asks for `Event::Tick`, so the UI loop rests
+a second at a time (`shell::rest_ms`); nor does a text under an open menu or
+dialog, which is not redrawn (`Gfx::still`), a text with Animations off, or
+a mini player that the screen does not show. Before, any long title kept the
+loop at 30 ticks a second: 16–18 wake-ups and 2,100–2,900 code lines a second and
+288 MHz instead of 96 on the player with the screen on, paused as well.
+Tests: `sim/tests/marquee.rs` counts the ticks. Not yet measured on the
+player.
 
 ## 5. Toolkit (crate `orpheus-ui`)
 
@@ -216,6 +236,38 @@ pub trait Screen {
 | `VolumeOverlay` | Large number + bar, 1.2 s; draws over anything, including full-screen content |
 | `Tabs` | Up to 4 labelled tabs under the status bar; Prev/Next switch |
 | `BigValue` | Large-numeral field with unit and caption (clock, steps, frequency) |
+
+**As built (OTP-2b, 2026-12-25): `TextEntry`** (`orpheus_ui::widgets::
+text_entry`). The caller owns the text (`TextBuf<N>`, wiped when dropped,
+cleared or shortened) and passes it with each key and each draw; the widget
+holds only the cursor. It knows nothing of its caller, so playlist names and
+renamed files can use it (`Charset::FileName`; strings `Type…`, `Discard…`
+behind `orpheus-apps`' feature `text-entry`).
+
+* 4 × 10 keys. Letters (`a`–`z . - _ @`), numbers, symbols: every printable
+  ASCII character can be typed. Bottom row: shift (one letter; twice: lock;
+  on the other layers: back to letters), the other layer, space, caret left
+  and right, delete, cancel, done. Base32: one layer, `A`–`Z 2`–`7`.
+* Up/Down/Prev/Next move and go round the edges, also held; OK presses the
+  key; **hold OK = done** (on the delete key: delete everything); Back
+  deletes before the caret, on an empty field it cancels; Menu switches the
+  layer (`Wants::menu_key`). Hold Back and hold Menu stay the shell's.
+* Limits: bytes (the buffer), fewest characters (`min`). `FileName` dims and
+  refuses `" * / : < > ? \ |` and control characters, and at the end a name
+  that is empty or ends with a dot or a space (what `orpheus-fs` refuses;
+  a test compares the two).
+* Cancel tells the caller, which typed into a copy and keeps the old value;
+  changed text is asked about ("Discard the text?").
+* **Masked**: dots; the character just typed is shown for 1 s or until the
+  next key.
+* **Screen reader**: the prompt, the text (a masked one only as "5
+  characters", the revealed one included) and the key under the cursor. The
+  focused key **is** spoken in a masked field, as on the PIN pad: without it
+  the field cannot be used blind. Whoever listens hears where the cursor
+  goes, not which key is pressed; use earphones.
+* Large text: the 16 px face (both sizes: ten keys a row leave no more).
+* Not built: accented letters and other scripts (a text that has them keeps
+  them and is edited by the character).
 
 **As built (UI-8, 2026-11-24): list roll-around.** The setting is
 Settings › Display › List roll-around (`0x030C`, toggle, **on by default**,
@@ -287,8 +339,8 @@ library build, directory indexes) waits, as during any pause.
 
 ### 6.2 Home
 
-4 × 3 grid of 32 × 32 cells (eleven apps; the last cell is empty and is
-skipped by navigation), 24 × 24 two-bit icons; the focused cell is an
+Grid of 32 × 32 cells, four to a row and three rows in view; it scrolls
+when more apps are built in (up to fifteen). 24 × 24 two-bit icons; the focused cell is an
 accent rounded square with the icon in on-accent. The strip shows the focused
 app's name, or the mini-player (then the app name shows as a toast-style label
 for 1 s after each move).
@@ -297,7 +349,10 @@ for 1 s after each move).
 |---|---|---|---|
 | Music | Files | Radio | Bluetooth |
 | Recorder | Pictures | Steps | Stopwatch |
-| Authenticator | USB Drive | Settings | |
+| Authenticator | USB Drive | Games | Books |
+| Sequencer | Jack tools | Settings | |
+
+(`App::GRID`; an app that is not built is left out, Settings is last.)
 
 Up/Down/Prev/Next move in the grid (wrapping), OK opens. Order and visibility
 are editable in Settings → Display → Home screen (stored as the apps *hidden*,
@@ -346,12 +401,32 @@ always carry the same sound; the setting 0x0604 is kept in the store,
 Shown when a host (not a charger) is detected, unless a default is set:
 
 Charge only · File transfer (card reader) · Present disk image… · Keyboard
-(types one-time codes) · USB audio (if built) · [Always do this].
+(types one-time codes) · Sound card (if built) · [Always do this].
 
 In File transfer mode the screen shows a large USB glyph, the transfer
 direction and rate, and "Eject on the computer before unplugging". Playback
 stops because the card belongs to the host. Back asks to disconnect (soft
 detach) and returns to the previous screen once the host has released the card.
+
+**Sound card (UAC-4, built in the simulator; in the firmware behind
+`usb-audio`).** Also Settings › USB › Sound card, and a value of "When
+connected". The first time, a notice says that the headphone jack must not
+drive equipment sharing ground with the computer (07 §7); nothing is offered
+to the computer before OK. The screen: state and class version, playback
+format with its level and volume, the input's source and format with its
+level and gain, the route (headphones, and the Bluetooth device) or the
+number of gaps. OK plays/pauses on the computer, Prev/Next change its track,
+the volume keys change its volume (all with the screen off too); Up/Down
+change the player's own volume. Menu: mute the computer, the player, the
+input; input gain; source (microphone, FM radio, what is played, no input);
+channels; monitor; USB Audio version. Back asks while a stream is open, then
+takes the card away. While a computer records the microphone, every screen
+shows a red microphone and stays lit (06 §2.7, with what ends the card).
+The screen reader speaks over the computer's sound; Up/Down say the output's
+new level, the volume keys the volume; the card is found, used and stopped
+with the screen dark (`sim/tests/soundcard.rs`, `stopped_by_ear_alone`). It
+says when a computer begins and ends to record the microphone, on every
+screen (06 §2.7).
 
 ### 6.6 Errors
 
@@ -450,8 +525,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   fades the output to silence over 60 ms (the decoder runs on until the
   chain's fade is done, the faded end plays out, then the DAC stops);
   playing again fades in over 60 ms. Off: the DAC stops at once, playing
-  again is at full level. The fade around a skip (05 §7.1 "fade on
-  pause/skip") is not built: a skip stops and restarts the output.
+  again is at full level. A skip fades too (AU-6, below).
 * **Gapless** (0x0203, on): off, nothing is read ahead and each track that
   ends is followed by a fresh start (the PCM ring plays out, the DAC
   stops, the next file opens: a short silence). The decoders still trim
@@ -464,12 +538,24 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   end it forgets the place. The 30-second places reach the card at the
   next save (pause, stop, track change, power-off), not while playing.
   They are not shown in Bookmarks.
-* **Speed** (Now Playing's menu, 0x0206) has no effect: 04 §5.1 specifies a
-  pitch-kept time stretch (WSOLA, 4 KiB of state, < 15 % CPU) that is not
-  built, and RAM for it has no home yet (VER-13 entry in
-  `tests/settings/effects.toml`). Proposal (owner/lead): take Speed off
-  Now Playing's menu until the time-stretch package lands, or mark it
-  "not built" there.
+* **Speed** (Now Playing's menu, 0x0206): built by AU-6, below.
+
+**As built (AU-6, 2026-12-25; not yet run on a player).**
+
+* **Speed** is back in Now Playing's menu: 0.5× to 2× at the same pitch
+  (04 §5.1). The place, the A–B section, seeks and the time left are the
+  track's own time; a gapless join stays gapless. A MIDI file, and one
+  whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
+  and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
+  Speed is its feature `speed`, on since PG-4 (04 §5.1).
+  A track whose decoder does not keep up goes on
+  at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
+  and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
+  sample rate asks too much is skipped with "Sample rate too high".
+  The setting is kept and applies to the next track that can be stretched.
+* **Skips and seeks** fade out and in over 10 ms.
+* **Levels** shows the sound being played, on the player and in the
+  simulator (which without sound measures a made-up piece).
 
 **As built (UI-NP, 2026-11-28).** Owner's request (verbatim): "On the now
 playing screen which displays album art in the upper left, album artist and
@@ -495,14 +581,29 @@ point of the change. Swapping two UI elements."
   the bold face (the file name when the file has no title tag, as
   before); the title alone when there is no artist. Wider than 116 px it is
   a marquee with the list's timing (`marquee_offset`: starts 800 ms after
-  the track appears, 30 px/s, 1 s pauses at each end), restarted with each
-  track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
+  the track appears, 30 px/s, 1 s pauses at each end, three rounds),
+  restarted with each track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
   does not fit). With Animations off or Battery saver (reduced motion,
   §7.14) it stays at rest. Only the line (content y 57–75) is redrawn as
   it moves; the progress row is redrawn only when its second, bar or state
   changes. Goldens: `media_np_*` (at rest), `media_np_scrolled_*` (2 s
   in); host test `settings_matrix::effects::
   now_playing_names_scroll_unless_reduced_motion`.
+* **On the player** (FORK-1, after 3d5123d2 of bertrandom/orpheus) the title
+  and artist are the library's (`Library::names_of`, read one string a step
+  once the track's place is found, for the Bluetooth sink and the screen):
+  at once when a track opens, about 2 s into a gapless one (its first
+  seconds stay free of card work); until then, and for a file the library
+  does not have, the file name without an artist. The names arriving redraw
+  their line only, never the cover. Up next, the bookmarks and the resume
+  point after a start show file names: a library search per row costs about
+  2 × log₂(tracks) card reads.
+* **The cover stays** (FORK-1, after ac72d7ef and 5f247441 of
+  bertrandom/orpheus) on the panel until the next one is in the frame
+  buffer, its only copy (`Cover` in `player.rs`): at a skip, while the next
+  one is made, and when Big art's title band over it goes. The band of a new
+  track over a cover that is dimmed already is opaque. The placeholder is for
+  tracks without art and for a screen that shows no cover yet.
 * **The album** is not on the Standard view at normal text size any more
   (the owner's choice: the names line is artist and title). It stays in
   Large text's Standard view, the screen reader's description, Go to
@@ -511,6 +612,56 @@ point of the change. Swapping two UI elements."
   already), Big art's overlay, Lyrics, Up next, Details, Levels, the idle
   view, the mini player; the screen reader's description (title, artist,
   state, queue place, album, times).
+
+**As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
+`playlists`, on since PG-4, run on the player 2026-12-25; formats, storage and card work: 04 §6.6).**
+
+* **Root list** in the order above (Folders now before Recently added).
+  Playlists and Folders need no library.
+* **Playlists**: Favourites · Queue (opens Up next; the view last used
+  stays the setting's) · the lists found, by name. An entry whose file is
+  not on the card is dimmed, "missing" beside it when focused; OK on it says
+  so, and playing the list passes it over. OK on another plays the list
+  from there (up to 256 tracks around it).
+* **Menu** on tracks: Play · Shuffle · Play next · Add to queue · Add to
+  Favourites · Add to playlist… · Remove from list (in a playlist). On
+  artists, albums, genres, playlists, Queue, and on folders and playlists in
+  Files: Play · Shuffle · Play next · Add to queue · Add to playlist… (a
+  folder gives its own files, in the order they are stored). The queue takes
+  256 tracks; what does not fit is left out.
+* **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
+  new list gets the name typed (TXT-1; `NameWhat::NewList`: nothing is asked
+  of the card first; a name that is taken changes nothing), without one
+  "Playlist 1", …. **Rename…** on a list in Playlists: it keeps its number,
+  so the focus stays on it. `Favourites.m3u8` keeps its name (`Desk::stays`),
+  and `.m3u8`, `.m3u` or `.pls` is fixed. The Favourites take a track once. The toast comes when the card
+  has it ("Added to …", "Already in Favourites", "Could not be changed").
+* **All songs** is the last row of an artist's albums, when they are more
+  than one.
+* **CUE sheets** open from Files as a list of their tracks. Playing one
+  plays the big file from that track's start; the file is one item of the
+  queue, so Next leaves the album. Separate queue items need a start and an
+  end in every queue entry (`queue.bin`, bookmarks, resume): not built.
+* **Go to folder** finds the folder on the card from the track alone (level
+  by level); **Delete file…** asks, skips to the next track when the file is
+  the one that plays, deletes it, and records it in the library's journal
+  (04 §6.4). **Details** is in the menu too.
+* Entries added on the player carry no title of their own; lists show their
+  file names.
+* **Lyrics (GAPS-1, 2026-12-30).** `orpheus_library::lyrics` finds
+  `NAME.lrc` beside the file (16 folder entries a step; a folder without any
+  is remembered), else ID3 SYLT/USLT, `LYRICS`, `Lyrics` or `©lyr` in the tags;
+  only while the view is open. The screen gets a page of at most 1,408 bytes
+  (`orpheus_apps::lyrics`: about 30 rows around the position, sorted by time)
+  and asks for the next one when fewer than five rows follow. No index: a
+  text up to 8 KiB is read whole for each page, so its lines may be in any
+  order; a larger one is read on from near the position and taken to be in
+  order. Without times: rows by position / duration, from the first 8 KiB. The page lies
+  in the text viewer's window in the UI task, which the viewer fills again
+  when it comes back. Left out: `.kar` on the player (a second pass over the
+  MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
+  frames.
+* Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -528,9 +679,10 @@ A browser over the card. Directories first, then files, natural sort
 * Row: type icon (folder, audio, playlist, image, text, disk image, firmware,
   other), name, size for files when focused.
 * OK: folder → enter; audio → play, queue = this folder from that file;
-  playlist → open as list; image → viewer; `.txt/.lrc/.cue/.md/.log` → text
+  playlist or `.cue` → open as list (§7.1); image → viewer; `.txt/.lrc/.md/.log` → text
   viewer (word wrap, page by Prev/Next, remembers position); `.iso/.img/.bin`
-  → USB Drive app with the file selected; `.yfw` → firmware update prompt;
+  → USB Drive app with the file selected; `.ofw` (and
+  the stock `.yfw`, which it does not offer) → the Update screen;
   `otpauth.txt` → Authenticator import prompt.
 * Menu: Play folder · Shuffle folder · Play next · Add to queue · Add to
   playlist… · Mount on USB… (disk images) · Rename… · Delete… · New folder… ·
@@ -543,6 +695,35 @@ A browser over the card. Directories first, then files, natural sort
   paging is immediate after the first visit (04-audio §"Directory index").
   First visit shows names in on-disk order immediately and re-sorts when the
   index is ready, keeping the focused item in place.
+
+**Names, as built** (TXT-1, 2026-12-26; not run on a player). Rename… (a
+file or folder; also in Music › Folders, Pictures and Recordings) and New folder… (Files):
+
+* The card is asked first (`desk::To::Look`): the full name (a row holds 80
+  bytes of it) or why it stays. Then the keyboard (§5.2, `Charset::FileName`),
+  with the extension fixed behind the text; the text lives in
+  `orpheus_apps::names::Naming` in the service, not in the screen.
+* What stays (`orpheus_playlist::names`): the folders the player finds by
+  name (`/Books`, `/DCIM`, `/Images`, `/IR`, `/Peripherals`, `/Photos`,
+  `/Pictures`, `/Playlists`, `/Recordings`, `/Recordings/Radio`), all in
+  `/.orpheus` and all in `/Books` (reading places go by the path). Nothing
+  while a recording or tape runs.
+* Songs and folders ask first, as playlists name files by path and will show
+  them as missing; not asked if the card is known to have no playlist.
+* A name that is taken changes nothing and the text stays. Another case of
+  the same name is allowed.
+* What follows a renamed file: the queue, the track that plays (its open
+  handle too, `Volume::follow`), the file read ahead, bookmarks, the resume
+  place and the automatic ones. The library drops the old entry at once and
+  finds the new one with its next update, when the player is idle.
+* What does not follow: playlists and `.cue` sheets that name the song (or a
+  folder on the way to it) call it missing; an `.lrc` file beside it needs
+  the new name too; "Recently added" may take it for a new song. Bookmarks,
+  queue and resume place go to the card at the next pause or track change, as
+  always: after a power loss before that they still have the old name, and
+  the song is missing there. A–B is kept.
+* The rename is `Volume::rename` (04 §6.6): the power may go at any write and
+  the file is there under the old name, the new one or both.
 
 **Acceptance**: 5000-entry directory opens to a usable list in < 300 ms and is
 fully sorted in < 3 s on the reference card; delete and rename update the list
@@ -567,7 +748,7 @@ and the queue; long names, Unicode names, 8.3-only names; exFAT and FAT32 cards.
 * Menu: Save preset / Remove preset · Presets… (list, rename, reorder, delete)
   · Auto-scan (fills up to 30 presets, strongest first, asks before replacing)
   · **Record** / **Stop recording** (§7.3.1; owner 2026-11-28: recording the
-  radio lives here, not in the Recorder) · **Recording settings…** (Format,
+  radio lives here, not in the Recorder) · **Tape settings…** (Format,
   Quality, Automatic gain as in the Recorder, plus the tape options of
   §7.3.1) · Force mono · Region
   (Europe/US/World 87.5–108, Japan 76–95, wide 65–108; de-emphasis follows) ·
@@ -884,9 +1065,14 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dot and the station. Recording settings… is a sub-menu (Buffer offers 2,
   5, 10, 15, 20, 30, 45, 60 min; Settings › Radio every minute). Keys
   `0x0704`–`0x070B`, all but Buffer packed in `0x0D51` (default 646:
-  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder or a USB personality
-  stop the radio and the tape with it, **without** asking (not built:
-  the question).
+  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder, a USB personality, a
+  jack tool or reading aloud ask "Stop recording?" first (UI-7,
+  `screens::end_capture`; the same before a recording of the Recorder
+  ends for them). Cancel leaves the tape running; Stop ends it and then
+  does what was asked for (`UiRequests::ask`: the shell delivers the event
+  again). The question says that the song in progress is not kept when
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer
+  asks when a project is made or opened (§7.16).
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
@@ -897,8 +1083,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and
-  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
-  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
+  stage (the rest with the stream ring's memory: 48 KiB, which
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
@@ -927,6 +1115,49 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dropped at once); the splitter's queue holds 8 and, full, lets talk go
   before a song. Log: `tape: piece …` for each piece the deck looks at,
   `tape: end …` and `tape: times …` when it ends.
+* **Slow cards (TAPE-2, 2026-12-30; host-tested, not yet run on a player).**
+  An old card that stands still for 1.1 s lost 74.7 s of a 20-minute tape, half
+  of it while a song was extracted. The recording comes before the songs:
+  * `orpheus_tape::gate` times every card step in frames captured. One longer
+    than the stage bridges (240 ms) is a strike: songs wait for 10 s, twice as
+    long after each further one (21 minutes at most). 15 s of extraction
+    without one take a strike back. Nothing waits once the tape has stopped or
+    is paused. So on an old card the songs are saved after the tape.
+  * A song that waits until the ring comes round to it is given up before a
+    write and counted ("One song lost"); the recording is never held up for it.
+    More Buffer keeps more of them.
+  * Songs are written in whole sectors, FAT sectors go back one at a time, and
+    clusters are found ahead (`Work::Room`: 512 KiB for a song, 2 MiB for the
+    ring, 4 MiB before the capture). A song's end is steps of their own
+    (`Finish`, `Rename`, `Enter`, `List`). The tape's folder is made before it
+    is needed (`/Recordings/Radio/.next`, renamed at the first song).
+  * After each step thread mode gets its turn (`rest_beside`). While a chunk is
+    due it waits until 0.15 s are owed: a card just slower than the capture has
+    one due after every step, for longer than the watchdog waits. The
+    Recorder's writer does the same.
+  * The losses in the first 35 s and after the ring starts again are the
+    card's own: nothing but the ring's chunks is written there.
+  * After a tape that lost a second or more: "This card is slow: the tape has
+    gaps". It does not name ADPCM: the ring file is PCM whatever the format, so
+    another format leaves as many gaps in a tape.
+  * While the last songs are saved the Radio says "saving songs". OK held asks
+    "Stop saving?" (Cancel focused); what has not been saved is then lost, and
+    so it is at power-off, which waits 3 s at most.
+  * Up to 64 gaps are remembered for the songs (4 before: older ones held what
+    the ring had there an hour ago).
+
+  A model of a tape of 12 minutes, FLAC, songs of 150 s, Buffer 10 minutes
+  (`orpheus-tape/tests/slow_card.rs`; seconds lost, before and after):
+
+  | Card | Lost | Saving after the stop |
+  |---|---|---|
+  | Good | 0.2 / 0.0 | 979 / 731 |
+  | Old, pauses every 768 KB | 251.5 / 126.2 | 5,509 / 1,089 |
+  | Old, pauses for 8 MB after its writes moved | 234.2 / 21.0 | not ended after 8,000 s / 996 |
+
+  The model is harder on the code before than the player was (74.7 s of a
+  20-minute tape).
+
 * **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
   (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
   through the fake tuner's `Scripted`), `set:tapestall=MS`.
@@ -980,7 +1211,8 @@ per role, defined in 06.
 * Files: `/Recordings/REC-YYYYMMDD-HHMMSS.ext` (`-2`… for a second file in
   the same second; `REC-0001.ext`… while the clock is not set). Radio tapes
   go to `/Recordings/Radio/` (§7.3.1); Recordings… lists both, newest first. The header is
-  rewritten every 10 s so a power loss costs at most 10 s.
+  rewritten every 10 s, the directory entry in between, so a power loss costs at
+  most 10 s and what waited for the card.
 * The key click is forced off while the microphone is live. Playback of other
   audio is stopped when recording starts.
 
@@ -1007,6 +1239,18 @@ developer command keeps `rec start fm`); the FM capture is the Radio's
 tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
 activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
 the tapes' folder `Radio` too and deletes their songs.
+**Changed (AU-13c, 2026-12-25; 04 §5.2; simulator, firmware feature `voice-rec`
+off until it has run on a player):** Format has Speex (16 kHz, Quality is its bit rate); the menu
+has Pre-record 2 s before Monitor. Ready with pre-record says "−2 s" beside
+the state, and the time starts at what was kept. Switching Monitor on asks
+"Monitor?" with the reason it is quiet;
+headphones beside MIC while it plays, "Monitor is on" when the app opens with
+it, "Monitor howled" when it switched itself off. Without the feature the
+Monitor row is gone: it did nothing. Not built: split on mark, rename.
+**Changed (2026-12-26):** a recording goes on in a new file, without a gap and
+without a message, after the Auto split time and always before 2 GiB (04 §5.2);
+the time starts at 0:00 with each file. A recording that lost sound says so at
+its end: "Saved · Gaps: 2 · name", counted over all its files (REC-FIX).
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with
@@ -1058,6 +1302,59 @@ has over Files today: the folder start above, only folders and pictures
 listed, and Menu › Slideshow from the list (from the focused picture);
 the viewer, its menu and its keys are the same from both apps.
 
+**As built (AU-14b, 2026-12-25; cargo feature `photos`: on in the simulator
+and, since PG-4, in the firmware; never run on a player).**
+`orpheus_apps::photos`, `screens/{pictures,files,home,system}.rs`,
+`orpheus-img`, `fw/firmware/src/photos.rs`, `sim/src/photos.rs`.
+
+* **Grid**: 3 × 3 cells of 40 × 30 with the name and place in the strip;
+  Prev/Next move by one, Up/Down by a row; roll-around as in lists, never
+  with a held key. Folders have a folder sign, a picture without a usable
+  thumbnail a broken-picture sign, one still to be made a placeholder. The
+  focus works at once whatever has arrived. The rows are the listing's
+  window, so a folder of any size costs no more memory. Menu › Thumbnails
+  (setting 0x0D04, default On) goes to the list and back; the focus stays.
+* **Thumbnails**: from the camera's own (EXIF) if its shape is the picture's
+  and it is large enough, else decoded; turned as EXIF and the remembered
+  rotation say. A page takes those in the cache; the card task makes the
+  others one at a time in its idle loop and drops the work when a key or a
+  request comes, an alert sounds, the player speaks or a book needs the
+  card. Between two pieces of card work it rests as long as the piece took
+  (as a playlist's job does), so the screen and USB keep their time.
+  **While a track is loaded none are made** (the decoder arena is the audio
+  decoder's, 02 §1.3): cached ones still appear, as many a job as its
+  chore's budget allows, also before the DAC has started. 04 §7 has the
+  cache.
+* **Zoom**: OK goes Fit → Fill → full size (one picture pixel is one screen
+  pixel), from the middle. A key moves by half a screen (64 px), held by
+  32 px a repeat; the small map in the corner moves at once and the picture
+  follows when the key is let go. Prev/Next at the edge go to the
+  neighbour. A progressive JPEG is shown at full size from its DC scan (one
+  value per 8 × 8 pixels; the screen reader says "reduced detail").
+* **Rotation** is remembered for each picture (1,024 at most). At full size
+  the direction keys pan, so there the menu rotates.
+* **Slideshow** has Shuffle (every picture once, then another order) and
+  Repeat (off: it ends at the last picture).
+* **Set as wallpaper** stores what the viewer shows as
+  `/.orpheus/wallpaper.ywp`. Settings › Display › Wallpaper (0x0306) is None
+  or Picture. It is drawn behind Home's list and the lock screen, mixed
+  into the theme's background so that text keeps 4.5:1 on the worst pixel
+  any picture can have; high-contrast themes show none. Without the card,
+  or with a damaged file, the background is plain. Under a menu or a toast
+  the player draws no picture: the background is plain until it closes.
+* **Delete…** in both views and the viewer asks with the name, and deletes
+  the file it asked about whatever is current by then. The card task checks
+  that the entry still has that place and is a picture. The viewer goes to
+  the next picture, or back to the folder after the last. A failure is
+  told ("Could not be changed").
+* **Over music** (GAPS-1, 2026-12-30): the arena is the audio decoder's, so
+  nothing is decoded; the viewer keeps what it showed of a whole picture
+  (`thumb::VIEWS`, 32 KiB each, 512 at most, beside the thumbnails) and shows
+  that while a track is loaded. The slideshow passes over the others; if
+  there is none, the viewer says so until the music stops. Filling, full size
+  and another rotation need the decoder.
+* **Not built**: animated GIF; art in the mini-player.
+
 ### 7.7 Steps (pedometer)
 
 ```
@@ -1096,8 +1393,13 @@ Settings keys `0x0D20–0x0D25`. History: today and six days in
 `/.orpheus/steps.bin` (versioned, CRC-checked), written 10 min after the
 first unsaved step, at a day change, at power-off and before a card
 hand-over; not kept while the clock is not valid (the strip says so).
-Not built: the Month tab (needs 30 days of history), "Always" (needs
+Not built: "Always" (needs
 PWR-3c), the Details row with the coefficient, active minutes.
+
+*GAPS-1 (2026-12-30):* the Month tab: thirty bars, Up/Down choose a day, its
+date, count and distance show below. The history keeps thirty days; the file
+(164 bytes) is the old one with the 23 older days and a second CRC behind it,
+so either firmware reads the other's.
 
 ### 7.8 Stopwatch
 
@@ -1137,10 +1439,39 @@ on), Menu › Time… / Repeat…, settings `0x0D30–0x0D3B`; Next on the alert
 snoozes 9 min; a one-time alarm switches itself off. Status bar: bell
 while an alarm is on, a timer runs or an alarm is snoozed; dot while the
 stopwatch runs. Auto-off waits while the stopwatch or the timer runs.
-Not built: the alarm actions resume music / radio preset and the volume
-ramp (beep only), persistence of the stopwatch across a restart, the
-alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
+Beside the Recorder (its meters too) and the radio's tape, which keep the
+card task, the same beeps come from a loop of 88 or 96 frames that the DAC's
+DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
+2026-12-26; silent there before); the recording goes on, and `rec status` says
+`alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
+Not built: the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
 on").
+
+*GAPS-1 (2026-12-30):* the stopwatch goes on over a restart: each start, stop
+and reset writes the clock and the time shown (8 bytes, `orpheus_apps::kept`),
+and a running one is set forward by the clock, right to a second (the clock
+counts whole ones). Its laps are not kept. Setting the clock does not move
+it; without a valid clock it stands at the time of the last key.
+
+*GAPS-1, the alert's sound (2026-12-30):* `tools::ring`, once a UI loop,
+says what sounds and how loud, for the firmware and the simulator. Menu on the
+Alarm tab: Sound (beep, music where it stopped, the radio's last station; one
+each alarm), Alarm volume and Rising volume (also on the Timer tab: they are
+its too). The settings `0x0D45–0x0D4B` are packed into `0x0D3C`.
+
+* Level (`tools::loudness`): "As player" is the player's volume, at least 15 of
+  30; or a step 10 to 30. The volume limit bounds it. Rising begins at 5 and is
+  there after 30 s.
+* `Fw::alert_volume` alone sets it, for both loops that beep and for the music
+  or the radio: the DAC, the tuner's pair, and while it beeps the music's
+  amplifier gain (`orpheus_fm::Req::Alert`; the radio's is 1 of 7 at volume
+  1). After it everything is the user's again.
+* Music or the radio that does not sound within 6 s, or that plays or is being
+  recorded already: it beeps. OK, Back and Next stop what the alarm started.
+  Nobody there: after the minute it plays on, at the alarm's volume, until
+  that playing ends or something else is started; the player's own volume is
+  not changed. A volume key goes on from what is heard, and that is the
+  user's.
 
 ### 7.9 Authenticator
 
@@ -1164,6 +1495,23 @@ threat model in 06-connectivity §"Authenticator".
   the Time zone setting), labelled "UTC" (it showed the local time with
   that label until 2026-11-27, `regress_auth_time_check_shows_utc`);
   offset, synchronisation and drift are not shown.
+* *As built (OTP-2b, 2026-12-25), behind the feature `otp-entry`: off in the
+  firmware until the room plan is done, in the simulator with `set:otpentry=on`.*
+  Menu › **Add by hand…**: site, name, secret (masked; its characters are
+  counted; spaces and case do not matter), then a form with type, digits,
+  period and algorithm, then **the code, before anything is saved**, to
+  compare with another device or the site. Without a clock a time-based
+  account can be saved unchecked. A counter-based one shows the code of
+  counter 0 and is saved at 1 (a code is never shown twice); another start
+  is only possible by import. **Rename…** changes site and name. A twin or a
+  full vault is refused with the text kept.
+  **Passphrase**: set-up asks "PIN or passphrase?" (PIN focused); Menu › Use
+  passphrase… / New passphrase… / Use a PIN…, each after the present one. 12–64 ASCII characters, at
+  least 5 different ones, not digits only; typed twice. Same back-off and
+  relock as the PIN; the text typed is gone after a wrong one. What is typed
+  lives in the service (`orpheus_apps::auth_draft`), survives the quick
+  panel and Home, and is wiped when the vault locks, when the screen goes
+  off, after 60 s without a key and before a reboot into ADFU.
 * Codes depend on correct UTC. The clock can be set from the host tool, from
   RDS clock time, or by hand; the app shows a warning strip if the RTC lost
   power since the last set.
@@ -1176,6 +1524,10 @@ lockout timing; import parser fuzzed; codes roll over on the second.
 Present a file from the card to a computer as a disk or a CD-ROM, for booting
 installers and rescue systems (06-connectivity §"Disk and CD emulation").
 
+* As built (GAPS-1): the last three images are on the first page, with the
+  mode they were presented in (`orpheus_apps::kept`, one record of the
+  settings store). The place on the card is checked against the name: another
+  file there is refused as not found.
 * List of `.iso` and `.img` (and `.bin/.raw/.vhd` fixed) files found under
   `/Images` and the last-used locations, plus "Choose file…".
 * After choosing: Mode (CD-ROM for `.iso`, Removable disk otherwise; user can
@@ -1212,6 +1564,15 @@ settings service (debounced write).
 | Language | English · (packs found on the card) |
 | Storage | Card info · Rebuild library · Clear caches · Check card · Format card… |
 | System | About (version, build id, serial, hardware, licences) · Update firmware… · Diagnostics · Start original firmware (dual-boot layout) · Factory reset… · Recovery mode · Developer (hidden until OK is pressed five times in About: battery logger, PWR-5) |
+
+As built (UI-7, 2026-12-26) many names are shorter, because the value
+beside them cut them until the row had the focus: Auto resume, Show clock,
+Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
+Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
+speech), Auto gain, Tape settings…, Stride, Slide time. *A label
+keeps at least half the row; a longer value beside it is cut, and moves in the
+focused row as titles do (2026-12-30; before, the focused row showed the value
+whole and left the label a quarter: "R…  United Sta…").*
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of
@@ -1253,18 +1614,26 @@ picks the card up again; one at a time ("The card is busy"); a toast
   card that is safe to format; relayed by the lead); no automatic test
   formats the player's card.
 
-**System › Diagnostics** is a read-only page (the spec's full list below
-is not built): Uptime, Processor (the core clock now, MHz), Code loads
-(pager line loads since start-up), Audio underruns, Free stack (bytes
-never used). Read when the page opens and on each service event.
+**System › Diagnostics**: Uptime, Processor (the core clock now, MHz), Code
+loads (pager line loads since start-up), Audio underruns, Free stack (bytes
+never used), read when the page opens and on each service event; below them
+the checks (`screens/checks.rs`, GAPS-1):
 
-Diagnostics (also the bring-up aid for workers): key test (shows raw ladder
-values and decoded keys), display test (colour bars, gradients, pixel grid),
-audio test (1 kHz tone left/right, sweep), sensor live view, card speed test
-(sequential read/write MB/s, random read latency), memory and pager statistics
-(free pool, stack high-water mark, faults/s, resident size), clock and power
-state, event list (the last 32 coded events: boot reasons, card errors,
-underruns, faults survived; 02-architecture §8).
+* **Keys**: each key lit while it is down and marked once it was; the two
+  ladders' raw values. Menu and the volume keys are only shown; a held Back
+  leaves.
+* **Display**, full screen, OK or Next: colour bars, four ramps, a pixel
+  grid with a frame at the edge, then white, black, red, green and blue.
+* **Sound**: a tone (1.4 kHz, −12 dBFS) left, on both sides or right, at the
+  player's volume; music and the radio stop for it. The screen renews it
+  every tick, so it ends 0.7 s after the screen is gone.
+* **Motion**: the sensor's axes live, two g to each side; as in the Steps
+  app, steps count while it is open.
+* **Card speed**: 8 MiB written to `/.orpheus/test/bench.bin`, read back,
+  compared and removed (`crate::bench::pass`, as `card bench`).
+
+Not built: a sweep, random read latency, and the event list of
+02-architecture §8 (a log ring already outlives a restart, `xtask dev log`).
 
 **Acceptance**: every setting round-trips through the store; factory reset
 restores defaults and leaves the card untouched; golden images for each group.
@@ -1329,6 +1698,33 @@ state; the simulator back end shows what the computer receives (key
 names, pointer trail) so the app is testable without hardware; behaviour
 tests for each profile's key sequences; **[HIL]** as 06 §4.3.3.
 
+**As built (UI-6b, 2026-12-25; feature `remote`, off in the firmware until
+PG-4).** `orpheus_apps::remote`, `screens::remote`; screens 95–98, settings
+0x1501–0x1505 and 0x1510–0x1517 in four words from 0x1580, `services::other`
+17.
+
+* **Entry**: the last row of the Bluetooth app. D-10 makes this a Bluetooth
+  remote, the row costs no bit of the full hidden-app mask, and it works over
+  the cable with Bluetooth off.
+* **Connect** offers "USB", and "Bluetooth: not yet", which explains
+  itself and points to the cable (BT-3 is open). Nothing is offered to a
+  computer before OK on the cable's row, so there is **no automatic
+  reconnect**; the list of paired computers and pairing come with BT-3.
+* **Present** as above, without the pointer. Up is the white screen. The
+  connection and what is wrong with it are in words on the first line. The
+  timer's colours have words beside them ("Nearly over", "Over time").
+* **What may send** (`remote::may_send`): Present in front, the link live,
+  keys not locked, the screen lit or a show running. So never from the lock
+  screen, a menu's choice or another app. The shell asks
+  `System::key_rules` before its key gate: with the screen dark in a show
+  every key but Back, Menu and Power passes and the screen stays dark.
+* **Not built**: reduced brightness while presenting (the screen stays on at
+  the set level, or goes dark: 0x1505), the tone in the headphones, copies of
+  profiles (one Custom profile with eight keys and 32 actions instead).
+* OK during a show sends nothing: F5 or F11 again would restart or end it.
+* The profiles' sources are named in `orpheus-hid/src/remote.rs` and the
+  manual (`docs/user/remote.md`), with where macOS differs.
+
 ### 7.13 Games (M14; owner's requirement 2026-11-25)
 
 One **Games** app on Home lists five games. They are original
@@ -1347,8 +1743,8 @@ texts, no names, art, levels or look taken from any existing product.
   (`/.orpheus/games/scores.bin`); a name entered once per player.
 * Sound effects from a tiny synthesiser (square/noise/sweep voices) mixed
   over the music, which keeps playing (setting: effects on/off, volume,
-  music ducking during play). **Not built yet** (2026-11-27): the games
-  are silent; the music keeps playing.
+  music ducking during play). Built (GAME-SND, below); off in the firmware
+  until there is room for it.
 * Every game takes a seed: new games are random, replays and tests are
   deterministic. Golden images per screen; key-sequence fuzzing per game
   with invariants (below); `regress_` tests for every bug (CLAUDE.md).
@@ -1469,8 +1865,44 @@ Home since the GAME-2 integration below).**
   `0x0E24` (0–3, 1), animations `0x0E25` (on). Rule settings apply from
   the next game (a toast says so); ghost, previews, shift, repeat and
   animations at once.
-* Not built yet: the effects synthesiser and music ducking, player
-  names, the artillery game.
+* Not built yet: player names.
+
+**As built (GAME-SND, 2026-12-25; host and simulator; the firmware's part
+builds behind its feature `game-sound`, off, and has not run on a player).**
+* The synthesiser (`orpheus_dsp::effects`): 18 effects, each one to four
+  parts of a square, a triangle or pitched noise whose pitch slides under a
+  1.5 ms rise and a square-law fall. Three sound at once; one that sounds
+  already starts again in place, another takes the oldest voice. A voice is
+  at −15 dBFS, all together at most −12 dBFS, smoothed at 7 kHz. What a cut
+  voice leaves dies away with a time constant of 128 frames. Integers only.
+* What sounds (`orpheus-apps` `games::sound`, from what the games already
+  report): 4096 a slide, a join, the goal; Blocks a piece landing or
+  dropped, rows, four rows, a level; Solitaire cards moved, refused; Salvo a
+  shot, an explosion; Bricks the paddle, a knock, a brick, a capsule, a ball
+  lost, a level cleared; the end of every game, won or not. Moving and
+  turning have no effect of their own: that is Key click's.
+* Settings, one set for all games, in every pause menu under **Sounds**
+  (after How to play, so that the rows above it keep their places): Sound
+  effects `0x0EC1` (on), Volume `0x0EC2` (Low −12, Medium −6, High 0 dB;
+  Medium), Lower music `0x0EC3` (off; −12 dB over about 250 ms), packed into
+  the word `0x0ED0`. At once, also in a game in progress.
+* Mixed after the DSP chain where the key click and the speech are (`Out`,
+  the time stretch's `Pieces`), before the volume, with saturation: never
+  louder than the music path's full scale at the player's volume. With
+  neither an effect nor lowered music the samples are not touched.
+* Nothing where a key click does not sound (the microphone live, the radio,
+  the jack tools, the sound card), and nothing under speech: what sounds
+  then ends. An alarm covers the game, which pauses; effects alone give the
+  output up to it.
+* Alone (nothing playing, or paused): the output starts for the first
+  effect, which is heard about 70 ms after its key (the ring's two halves),
+  stays on for 1 s of silence, so that a game does not start and stop it
+  with every effect, and ends as a track does. The player idles again about
+  1.1 s after the last effect. Card work, speech and an alarm end it early.
+* A request that waited more than 200 ms (a slow card) is dropped.
+* The music's lowering is held by the game's ticks (1 s), in 4096 by its
+  keys (10 s), and let go by the pause menu: nothing has to remember to
+  bring the music back.
 
 **As built (GAME-2 Solitaire and the firmware integration, 2026-11-25;
 built, not yet run on the player).**
@@ -1833,16 +2265,19 @@ click.
   (14 px), big numerals, games, pictures, the reader (its own font size),
   Steps, the Authenticator, the Equaliser, lock and charging screens, and
   lists a screen draws itself (Up next, the Authenticator's codes, alarms).
-* **High contrast** (Theme `0x0304` values 3 and 4: "White on black",
-  "Black on white"; `Theme::ContrastDark/ContrastLight`, the accent
+* **High contrast** (Theme `0x0304` values 3 and 4: "White/black",
+  "Black/white"; `Theme::ContrastDark/ContrastLight`, the accent
   setting ignored). Every pairing the toolkit draws text in (text, dim
   text, on-accent, warning, good, a focused row's value, section
   headers, dialog button labels; blends as drawn in RGB565) is at least
   7:1 (WCAG AAA), lowest 7.3:1 and 7.8:1 (`theme::tests::
-  high_contrast_themes_reach_7_to_1`; `contrast_table` prints every
-  theme). Found on the way: in Dark and Light a focused row's value
-  (3.6 / 4.3:1) and a destructive dialog button's unfocused label
-  (3.7:1) are below 4.5:1 (not changed here).
+  high_contrast_themes_reach_7_to_1`; `regress_contrast_table` prints every
+  theme). *The other themes (UI-7):* 4.5:1 for every pairing and accent.
+  Text in the accent colour is `Palette::accent_text` (lifted on dark
+  backgrounds), a focused row's value is as bright as its name, a button
+  that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
+  golden scenes are measured as drawn (`regress_texts_too_faint`), the
+  Sequencer's too.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -1850,7 +2285,7 @@ click.
   and no blinking text cursor; the screen saver's clock still moves once
   a minute (05 §6.3: against burn-in; a jump, not an animation). Games
   keep their own motion (4096 has its own Animations).
-* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key repeat**
+* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key rate**
   (`0x1003`: Normal 8 → 30/s, Slow 4 → 10/s, Slower 2/s without
   acceleration): `input::Timing::accessible`, set on the key mapper by the
   firmware's UI loop (`apply_settings`) and the simulator at each key
@@ -2053,8 +2488,12 @@ firmware's default feature `books`).**
   `0x08 | flags` sets bold/italic; single spaces, no empty paragraphs) in
   `/.orpheus/cache/books/<id>.txt` with a 32-byte header (source size and
   time, encoding, length, contents count; made again when the book
-  changes). Offsets in that stream are the book's positions: they do not
-  change with the layout.
+  changes or `files::NORM_VERSION` does: 2 since 2026-12-30, so every book
+  is converted once more at its next opening). Offsets in that stream are
+  the book's positions: they do not change with the layout. The position
+  file says how long the text was (`files::STATE_BYTES`); when the text made
+  anew has another length, the place and the bookmarks go to the same share
+  of the book (`BookState::moved`), at the start of a paragraph or word.
 * **Encodings** (`enc`): byte-order marks (UTF-8, UTF-16 LE/BE), UTF-16
   without a mark (zero/0x04 bytes on one side), the XML declaration (FB2),
   valid UTF-8, else Windows-1251 or KOI8-R when most letters are high
@@ -2116,8 +2555,8 @@ firmware's default feature `books`).**
   Next/Prev the next/previous heading, Down one line, Up one line (the
   index page before laid out to the line before the top), OK the reader
   menu (page "n / total · %", Contents, Bookmarks, Add bookmark, Go to,
-  Font size, Margins, Spacing, Justify, Palette, Auto page turn, Read aloud
-  greyed for BOOK-3), Menu a quick menu (bookmark, contents, bookmarks, go
+  Font size, Margins, Spacing, Justify, Palette, Auto page turn, Read
+  aloud: BOOK-3 below), Menu a quick menu (bookmark, contents, bookmarks, go
   to), Back closes (position kept). A position bar at the right edge.
   Contents (`BookContents`: titles indented by level, per cent),
   Bookmarks (`BookBookmarks`: first words, per cent; Menu deletes; 12 per
@@ -2213,6 +2652,12 @@ BOOK-1 since 2026-11-27).** EPUB 2 and 3 convert into the same normalised stream
   spine fail to open. The library search reads an EPUB's title and author
   from its package document when the scratch is lent (else the file name,
   replaced by the package's title when the book is first converted).
+  (VER-2, 2026-12-30: a read of the book that fails is made up to three
+  times more; then the part has its note, also if the zip's directory
+  cannot be read as far as the part, and at the book's end if the package
+  document broke off. A table record that the card does not take or give
+  back ends the conversion, `Fail::Card`: nothing is kept as complete, the
+  next opening converts again.)
 * **The scratch**: `Shelf::needs_scratch()` says when; `step_with(…,
   Some(scratch))` lends it, unchanged, for every step while it says so. A
   deflated entry without it waits (`Book::waiting`, the reader shows
@@ -2258,19 +2703,34 @@ checked in a linked image (see STATUS), not run on the player.
   which turns it into `other::BOOKS`.
 * **Card work while a track plays**: chores after the listing pieces, one
   kind per `orpheus_books::shelf::Kind` (`job:bwrite`, `bscan`, `bread`,
-  `bconv`, `blay`: each its own measured need), steps while the chore's
+  `bconv`, `blay`, `bindex`: each its own measured need; `bindex`, a sector
+  of the layout's index written, is set aside for ten minutes when one took
+  longer than the PCM ring can hide), steps while the chore's
   budget lasts; no folder made (`Desk::mkdir` off: a folder that exists is
   looked up, a missing one waits for the idle card task — making one zeroes
   a cluster, 256 sectors on the owner's card); no scratch. **Paused**: steps
   between the paused loop's requests (≤ 150 ms a pass), folders made, no
-  scratch (the decoder stays loaded). **No track loaded** (the idle loop):
+  scratch; when nothing is left that can be done without it
+  (`Desk::wants_scratch_now`), the paused track's decoder is let go and the
+  idle loop goes on (next point). **No track loaded** (the idle loop):
   steps until other work waits, paced (a rest as long as the step), with
   the decoder arena's first 35,072 B lent while `Desk::needs_scratch`; the
   idle loop counts every pass that may give the arena to something else,
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
-* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop).
+* **A paused track gives its memory to a book** (2026-12-30; before, the
+  song that comes back paused at start-up kept every new EPUB at 0 %):
+  `audio::lets_go` ends the file's playback, `Player::let_go` keeps the
+  player paused with its queue, position, A–B section and all that is shown;
+  a seek meanwhile only moves the position, and Play opens the file at its
+  place, as after a restart (the speed is a sound setting, applied at every
+  start of a track). Stop, Next, a new queue: as with the decoder loaded.
+  Music that plays keeps its memory. Host test: `orpheus-codec-conformance`
+  `tests/let_go.rs` (MP3, FLAC, Opus, MIDI beside a real EPUB).
+* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`),
+  only while music plays. `waiting` is set
+  by the second step in a row without the scratch (the idle loop takes one
+  after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
   and the files jobs left are written and the cache flushed before the
   card goes; afterwards the desk starts afresh and the open book opens
@@ -2289,13 +2749,114 @@ checked in a linked image (see STATUS), not run on the player.
 * **Card work while music plays** (BOOK-1/2b, 2026-11-27): an open is a
   step per file operation (the record, the book's entry, its state, the
   cache's header, then the contents file or the book for conversion; a
-  conversion makes its text and contents files in steps of their own);
+  conversion makes its text file, writes that file's empty head, makes the
+  contents file and sets up its converter in steps of their own);
   the clock floor is High while Books has card work and a track plays
   (`audio::books_boost`); a chore piece runs only steps of the kind it was
   admitted for, without card rests (`Urgent`). Measured on the player
   with a 48 kHz, 256 kbit/s MP3: open steps 4–37 ms, 0 underruns over
   four opens, an open in 6–9 s (each step waits for headroom: the chore
   rule's starvation path, `orpheus_audio::chore`).
+* **What one step may cost** (BOOK-GAP, 2026-12-26; counted on the host by
+  `orpheus-books/tests/steps.rs`, not yet measured on the player):
+  * at most `STEP_WRITES` = 2 card write commands (a sector, and for the
+    FAT its second copy), a folder made apart. Files are written over in
+    place, not truncated (their head says "not complete" on the card
+    first); a step that finds more than three changed sectors in the
+    volume's cache writes one back and does nothing else; text is written
+    in whole sectors. `bread` and `blay` never write.
+  * an EPUB without the scratch (35 KB, lent only when no track is loaded)
+    does nothing: music started into its conversion makes it write out what
+    it has, a sector a step (4-6 writes), and wait. This holds for EPUBs
+    whose entries are all stored too.
+  * a reading position (`/.orpheus/books/<id>.pos`) is saved whole or not
+    at all (`Volume::save_step`): written over in place when the file
+    exists, otherwise the new file is on the card before its entry counts.
+  * the layout asks the fonts once per character and style
+    (`layout::Widths`, 256 entries in the job) and ends a step after 16 new
+    ones; its loop is one function (`Liner::run`, 2.1 KB) that calls nothing
+    per character. Paged code is cached direct-mapped (02 §3): two
+    functions called for every character can share a line in one image and
+    not in the next, about 0.36 ms a character.
+  * **When the card fails** (2026-12-30): a read is tried four times. A
+    conversion whose read or write still fails ends in "The book could not
+    be read", with no file whose head says that it is whole; the next
+    opening converts anew. A layout index with a failed write is used for
+    this reading and never marked whole.
+  * **A page open for long**: the volume refuses a handle after 12 other
+    files were saved since its last use, so each step says that the open
+    book's files are still in use (`Volume::keep`) and opens a refused one
+    again; a refused search or conversion starts again.
+  * `books::chore` asks for the kind of the step as it is now
+    (`Desk::kind_now`), not as the last step left it, and logs a step of
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read
+    and written, busy polls, code lines loaded).
+
+**As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its
+feature `read-aloud`, on by default; not yet run on the player).**
+* **Spoken text** (`orpheus_books::say`): the book's stream itself, byte
+  for byte as long, with the paragraph and style bytes and what is not
+  spoken (rules, note marks, list bullets) turned into the engine's
+  control bytes: `SKIPPED` (0x00), `LINE` (0x0B), `PARAGRAPH` (0x0C). So a
+  spoken word's `pos` is a book position, and no table maps one to the
+  other. Headings and list items end in a pause. The whole
+  book from the position on is **one utterance**: a page's or a chapter's
+  end is no event for the engine, so there is no join to gap at.
+* **Sentences** are found in the stream, not on the page: `. ! ? …` with
+  closing quotes, not after abbreviations, initials, numbers or in the
+  middle of "…"; a paragraph's end always ends one.
+* **The controller** (`orpheus_books::aloud::Aloud`, UI task) feeds the
+  utterance queue from the reader's 2 KiB window (asked for ahead of the
+  voice), follows the last word spoken with the marked sentence and the
+  page, and restarts at a sentence after a pause, a skip or another
+  voice. It runs when woken: at a sentence's or a page's first word, when
+  half of the queue is free, when the reading was cut off or is over.
+* **Keys** while a book is read (design of BOOK-3; the spec names none):
+
+  | Key | Press | Hold |
+  |---|---|---|
+  | OK | Pause / go on (from the sentence's start) | Reader menu |
+  | Next / Prev | Next / this or the last sentence | Next / previous chapter |
+  | Down / Up | Next / this or the last paragraph | |
+  | Back | Stop; the page stays | Home (stops) |
+  | Menu | Quick menu, "Stop reading" last | Quick settings |
+
+  Prev and Up go to the start of the sentence or paragraph being read,
+  and one further back within its first moments. With the keys locked or
+  the screen off, Keys when locked = Volume and playback lets OK, Next and
+  Prev drive the reading. Started from the reader menu or the quick menu.
+* **The sentence** is marked with the accent blended into the page's
+  background (90/255), in every palette; the screen's name
+  for the screen reader is "Reading aloud" or "Paused" (the reader shows
+  no title). Auto page turn rests while a book is read.
+* **Settings**: Speech rate 0x0F08 (Default: the screen reader's, else 0.25×–10×) and Voice
+  0x0F09 (Default, Neutral, Low, Bright) in the reader menu, stored in
+  0x0F81; pitch, Speech volume and Music while speaking are the screen
+  reader's (0x1007, 0x100C, 0x100D).
+* **Other sound**: the radio stops when reading starts; music follows
+  Music while speaking (lowered, paused, unchanged). An alarm, a recording
+  or the radio hold the reading; it goes on after them. The screen reader
+  and the clock speak over it: the text is cut off and its sentence begun
+  again after them; the screen reader does not say the pages.
+* **Sleep timer** (0x0402) as for music; End of track is the end of the
+  chapter. When it fires the reading pauses, music with it.
+* **Position**: the sentence being read is the reading position (BOOK-1's
+  saving rules), so pause, stop, switching off and opening the book again
+  all resume at the sentence.
+* **Language** (D-14): a book whose `dc:language` or FB2 `<lang>` is not
+  English is not read ("Reads English only"). No language given: read if
+  the page's text is mostly Latin letters.
+* **Gaps** (host model, `sim/tests/read_aloud_gaps.rs`, with the measured
+  costs of 04 §8; the page's drawing assumed 40 ms, not measured): whole
+  books of 2, 6 and 12 chapters at 1×, 4× and 10×, alone and over music,
+  43–259 pages: no gap, the text never late, at least 736 of the ring's
+  2,048 samples left when a batch begins. The UI task's drawing holds the
+  speech task up (one executor), so the ring is filled before a page is
+  drawn (`speech::read::top_up`): a page may then take 95 ms alone and
+  50 ms over music before there is a gap (60 and 40 ms without).
+* Not done: Markdown and TXT lists whose lines have no blank line between
+  them are one paragraph in BOOK-1's conversion and are read as one;
+  tables; a voice for quotations; reading on into the next book.
 
 ### 7.16 Sequencer (drum machine and synth; M17; owner's requirement 2026-11-25)
 
@@ -2337,8 +2898,8 @@ patterns, chained into songs.
 **As built (SEQ-1, 2026-11-26): drum tracks, host and simulator.** New
 crate `crates/orpheus-seq` (`no_std`, no `alloc`, no `unsafe`, no
 floating point outside the synth); feature `seq` of `orpheus-apps` (on in
-the simulator and the browser build; not in the firmware yet: no package
-has wired it there, though SYN-3 put the synthesiser on the player).
+the simulator and the browser build; in the firmware since SEQ-FW, off by
+default, see the end of this section).
 Module docs are the reference; in short:
 
 * **Model** (`model`): a `Project` of 16 patterns × 1–64 steps × **8 drum
@@ -2411,7 +2972,7 @@ Module docs are the reference; in short:
   list above; no new setting was added.
 
 **As built (SEQ-2, 2026-11-26): synth tracks, locks, song, export;
-host and simulator.** Not in the firmware yet (as SEQ-1). Module docs of
+host and simulator.** In the firmware as SEQ-1. Module docs of
 `orpheus-seq` are the reference; in short:
 
 * **Synth tracks**: tracks 8 and 9 (bass, lead) after the 8 drum tracks.
@@ -2468,7 +3029,8 @@ host and simulator.** Not in the firmware yet (as SEQ-1). Module docs of
   and `SEQnn.MID` next to the project (CLAUDE.md rule 5).
 * **Screens** (`screens::seq`): the grid shows 8 of the 10 tracks (the
   synth tracks scroll in below; their cells as drums', chords dotted,
-  locked steps with a green corner; the footer adds a synth step's note);
+  locked steps with a green corner; the footer adds a synth step's note;
+  the name of a track that is not heard is grey and struck through);
   its menu adds Sound, Keys and More › Live, Song, Export WAV, Export
   MIDI (a menu holds 12 items). *Step* adds note, length and chord for
   synth tracks and the three lock rows (◀▶ lock from the track's own
@@ -2534,6 +3096,77 @@ silent, the simplest design was chosen:
   `Realtime::usb_packet` gives the USB MIDI 1.0 event packet (code index
   0xF, one byte). Player 3,784 → 4,056 B.
 
+**As built (SEQ-FW, 2026-12-25): on the player.** Firmware feature `seq`
+(`fw/firmware/src/audio/seq.rs`), off by default: it has not run on a player.
+Both apps, SEQ-1 and SEQ-2, but for what is listed at the end.
+
+*Why it was not wired before*: the engine with its delay line (62 KB), the
+project (36 KB) and the player (4 KB) are 102 KB, and the largest memory of
+the player that is ever free is the mode pool (02 §1.3; 78,488 B with
+playlists in); there was no room for its code before the banks (PG-4); saving
+and the MIDI export needed the whole file in one buffer; nothing said how
+the screens and the card task share a project that is being edited and
+played.
+
+* **Memory.** An open project takes the whole pool: engine 38,056 B (the
+  player's build has no delay line), project and player 39,872 B, governor
+  and a render piece. So there is **no project without the pool**
+  (`SeqService::studio` is `None`): New and Open ask for it, and the screens
+  wait for the answer; Close, or whatever else needs the pool, gives it
+  back. What passes to and from the card and through the DSP uses the
+  chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
+  the chorus.
+* **Who ends whom.** New and Open stop music (its place is kept), the
+  radio, the Jack tools and the USB sound card, and a tape or a recording
+  after "Stop recording?" (`screens::end_capture`; Play and the exports need
+  no question, as no project is open beside a recording). Play, a
+  recording, the cable's card reader, storage care, a firmware update and
+  the power-off end the Sequencer: it stops, saves the project if it changed
+  and closes it; its screens go back to the list. The radio only stops the
+  playing. An alert stops the playing and sounds; the project stays. Speech,
+  the key click and the games' effects are mixed as over music.
+* **Screens and card task.** The screens read and edit the project in
+  place. From a screen's first look until the UI's loop has done with the
+  event or the picture the card task waits (for a signal; it never polls the
+  UI). 35–70 ms of sound are in the PCM ring meanwhile; `seq status` reports
+  the longest wait (`held_us=`).
+* **Playing** goes on with the screen off and whatever screen is shown, at
+  44.1 kHz through the DSP chain, in pieces of 96 frames (2.2 ms) at most.
+  When nothing has sounded for 2 s the DAC stops and the clock is let down.
+* **When the CPU is late**: the load governor of MIDI playback (04 §9)
+  raises the clock up to 288 MHz, then drops the reverb, then voices (dying
+  ones first, never below two), and stops the project when nothing helps for
+  5 s. In Battery saver it sheds at the clock it has. Nothing shed changes
+  the project or an export. By the costs measured for MIDI
+  (`orpheus-seq/tests/load.rs`; not measured on a player): the drum demo
+  plays whole (most 109 % of 144 MHz); the demo song too since it was
+  rearranged for it (2026-12-26: 57 % of 288 MHz at its fullest; no reverb,
+  a two-operator piano, no hat under another), even if the player needs a
+  tenth more than the table says; the densest project there can be needs
+  131 % and keeps at least 7 voices.
+  What is left out is said on the project's screens ("Busy: reverb off", "Busy: fewer notes"), once each in a play
+  (`SeqService::seq_thinned`).
+* **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
+  project by project) and `seq::card` (the files) are host-tested on FAT32
+  and exFAT and used by the simulator too. A project is written in pieces
+  of at most 1,543 B, one each time the PCM ring has been filled, into free
+  clusters (`Volume::replace`); the last piece gives them the name in one
+  sector write. A reset can cost the last change, never the project: tested
+  with the writes ending at every sector of a save. An export is written as
+  `NEW.TMP` and renamed. The list and Delete work beside music.
+* **Exports** run on the project's own player and engine, so the project is
+  silent and cannot be played meanwhile: Play, an edit, music or an alert
+  ends the export, without a file. They rest for the UI as often as they
+  render, at 144 MHz. The header shows the progress. This is the one
+  deviation from "exports as background work beside music": there is no
+  memory for it.
+* **Differences from the simulator**: no delay effect (the sends are kept in
+  the file; WAV exports made on the player have none). A picture file says
+  "busy" while a project is open, as while music plays.
+* **Not built** (here and in the simulator): MIDI clock out over USB with
+  its setting (no FIFO is left, 06 §2.7), early (negative) micro-timing,
+  the choice of the project folder.
+
 ### 7.17 Signal generator (M18; owner's requirement 2026-11-25)
 
 Configurable reference signals on the headphone output (and, if chosen,
@@ -2563,6 +3196,31 @@ over Bluetooth), built on `orpheus-synth`'s band-limited oscillators
 * **Tests**: generated buffers checked on the host (frequency, THD,
   level, phase) and through the M13 capture on the player; golden images
   of the screens; VER-13 entries for every parameter.
+
+**As built (JACK-0/JACK-1, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus-jack` (no_std, no `unsafe`, host-tested): `engine` (one source at
+  a time, 10 ms ramps, `stop` with the ramp, `kill` at once), `generator`,
+  `guard` (a contact that stands still for 50 ms, or whose average leaves a
+  quarter of full scale, ends the output), `limits`. The waveforms come
+  from `orpheus-synth`'s `Osc`.
+* One app, **Jack tools** (Home, before Settings), a list of tools
+  (`screens::jack::TOOLS`; the IR remote adds a row). Screens 73–78,
+  settings `0x1201–0x121D` in the words `0x1280–0x1286` and four keys.
+* **Limits until U-AUD-15/16 are measured** (`Limits::UNMEASURED`): no
+  constant level, no 96 kHz, nothing above the level of music at volume step
+  30 (DAC code 183, amplifier gain 7: values the drivers already use). No
+  DC offset and no dBV readout are offered.
+* **Not built**: the generator over Bluetooth (the module takes its audio
+  after the amplifier; the mode turns Bluetooth audio off).
+* Music: the simulator pauses it; the firmware stops it with its place kept,
+  because a paused track's decoder holds the arena. Play goes on there.
+* A computer or a charger plugged in ends the output; starting while one is
+  connected is allowed, after a note shown once.
+* Measured on the host at 48 kHz: 440 Hz to 20 kHz within 0.0005 Hz, level
+  within 0.01 dB, phase within 0.01°, THD −110 dB or better, noise about
+  −93 dBFS (16-bit dither).
 
 ### 7.18 IR remote (M18; owner's requirement 2026-11-25)
 
@@ -2596,6 +3254,57 @@ signals on the two channels light one LED or the other).
   on the player the jack output captured through the line input (USB
   disconnected) and decoded by a host IR decoder; the owner checks a real
   TV with the adapter.
+
+**As built (JACK-2, 2026-12-25; simulator only, nothing tried on the
+player, with an adapter or on a device).**
+
+* `crates/orpheus-ir` (`no_std`, no allocation, no `unsafe`): the encoders
+  (`proto`), files (`own`, `pronto`, `lirc`, `csv` → `remote`), built-in
+  remotes (`layouts`), the search (`search`) and `Deck`, which holds the
+  open remote, what is being sent, a macro and the search. The carrier is
+  `orpheus_jack::keyed`; `carrier` only turns microseconds into its
+  segments. `crates/orpheus-apps`: `ir` (service, card work, settings) and
+  `screens::ir`, feature `ir`, which needs `jack`. Not an app on Home: a
+  row of the Jack tools (screen ids 80–82).
+* **Output**: the deck renders nothing. It says what the output is to do
+  (`Order`), and `ir::pump` does it through `JackService::jack_code` and
+  `jack_release`: one owner of the output, at its limits (the volume limit
+  counts for codes too, "Line level" lifts it). `CODE_SEGMENTS` is 640,
+  the most a file's code can have.
+* **The output is kept while the app is open** (`JackRequest::Keep`). Its
+  state (22 KB) has no other place on the player than the arena the music
+  decodes in, so opening the app stops the music, with its place kept.
+  Whatever ends the jack's mode (music, an alert, a cable) ends the app's
+  work and its state; the screen says so and OK starts again. Nothing takes
+  the output back by itself. Kept with nothing going on, it does not hold
+  off the auto-off. The screen reader is silent while the Jack tools have
+  the output, so in this app too.
+* **Carrier**: at 48 kHz up to 43.2 kHz, at 44.1 kHz up to 39.69 kHz (so
+  always 48 kHz: Sony needs 40). Its step is a 32-bit fraction: the
+  frequency error is under 0.0001 Hz at either rate and the DAC's clock
+  decides. 56 and 455 kHz remotes are refused with a message until 96 kHz
+  is measured (U-AUD-16). Edges are at the nearest sample (10.4 µs).
+* **Protocol sources**: sbprojects.net for the encoders, the JP1 wiki's IRP
+  notations for the decoder that checks them; Samsung and Kaseikyo, only in
+  the second, are checked against captures published by others.
+* **LIRC**: space-encoded and raw remotes. RC5, RC6, RC-MM and the other
+  encodings are left out and counted, and so are keys with several codes.
+  `toggle_bit_mask` works; with the older `toggle_bit` the code is sent as
+  written, without toggling.
+* **Files**: at most 16 KiB and 96 buttons each, 24 files listed from
+  `/IR/` (`.txt .ir .conf .csv .hex`; the format is found from the text).
+  The own format is described in `orpheus_ir::own` and the manual.
+  Favourites are such a file, `/.orpheus/ir/Favourites.txt`; a favourite
+  keeps the code, not a link to its remote.
+* **Built in**: TV (Samsung, LG, Sony, Panasonic, RC5), amplifier and CD
+  player (RC5), projector (InFocus). No air conditioner: no code we may
+  bundle; the manual shows how to write one.
+* **Screens**: OK sends while held. Vol keys (player / this remote), View
+  (from file / list / grid) and Per code (1, 0.5, 2, 4 s) are in
+  the menus, packed in the word `0x1380`.
+* **For the player**: `fw/firmware/src/ir.rs`, cargo feature `ir`, off; it
+  builds but does not fit the code window, and has not run on a player.
+  Sizes are in the package's STATUS entry.
 
 ### 7.19 Peripheral control (M18; owner's requirement 2026-11-25)
 
@@ -2633,6 +3342,24 @@ small adapters, using the two output channels as control signals.
   the sample, levels, servo pulse widths, serial frames decoded); on the
   player through the line-input capture; adapter schematics documented in
   `docs/hardware/` (owner-built), each checked once by the owner.
+
+**As built (JACK-0/JACK-3, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus_jack::{control, profile, rig}`: tones, pulses, servo, PWM, UART
+  frames at 300–9600 baud, FSK at 1200 baud, timed sequences to the sample.
+  A level is a tone whose size is the level (an adapter rectifies it): a
+  steady level is refused until U-AUD-15 is measured, so CV and gate need
+  the adapter too.
+* Profile format: [the user page](../user/peripherals.md) and the crate's
+  `profile` module. At most 4,096 bytes, 16 controls, 48 steps, 512 bytes of
+  text; refused at the first wrong line, with its number. Fuzz target
+  `jack_profile`.
+* **All off**: held Back from any screen (the shell goes Home, Home closes
+  the engine), Back, Menu; and at once for music, the radio, a recording, an
+  alarm, a cable, the card going to USB, the power-off.
+* The adapters in [docs/hardware](../hardware/README.md) are designs on
+  paper: **not built, not verified by anyone.**
 
 ## 8. Non-goals for v1 (recorded so nobody builds them by accident)
 

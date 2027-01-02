@@ -6,22 +6,27 @@
 use orpheus_ui::event::{Event, Instant, Key, KeyPhase, ServiceEvent, Source, UiEvent};
 use orpheus_ui::font::{FontId, TextSize};
 use orpheus_ui::geom::Rect;
-use orpheus_ui::gfx::{Align, Gfx};
+use orpheus_ui::gfx::{Align, Gfx, SCREEN_W};
 use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
-use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
+use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
-use orpheus_ui::widgets::list::{Item, ListAction, ListSource, ListView, Row, marquee_offset};
+use orpheus_ui::widgets::list::{Item, ListAction, ListSource, ListView, Row};
+use orpheus_ui::widgets::marquee::Marquee;
+pub(super) use orpheus_ui::widgets::marquee::text_id as hash;
 use orpheus_ui::widgets::misc::draw_progress;
 
 use super::files::push_size;
+use super::lists::QUEUED;
 use super::rows::Rows;
-use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
+use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen, PROPERTIES};
 use crate::icons;
+use crate::lyrics;
 use crate::services::{
-    ArtSize, FileOp, LibList, PicReq, PicState, PlayerCmd, PlayerService, Services, TrackInfo, data,
+    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, PlayerState, Services,
+    TrackInfo, data, playlist,
 };
 use crate::settings::{self, EQ_BANDS_HZ, NP_VIEWS, SettingId, id};
 use crate::strings::{Lang, Str};
@@ -38,8 +43,9 @@ const OVERLAY_MS: u64 = 3000;
 /// Levels redraw at most this often (≤ 15 fps).
 const LEVELS_MS: u64 = 66;
 const LIST_ROWS: u32 = 6;
-/// Standard view (UI-NP): the baseline of the first line right of the art
-/// and the pitch of the lines below it (four in the art's 52 px).
+/// Standard view (UI-NP): the column right of the art, the baseline of its
+/// first line and the pitch of the lines below it (four in the art's 52 px).
+const NP_COL_X: i16 = 62;
 const NP_COL_Y: i16 = 15;
 const NP_COL_PITCH: i16 = 13;
 /// Standard view: the baseline of the names line above the progress bar.
@@ -70,8 +76,148 @@ fn push_time<const N: usize>(b: &mut StrBuf<N>, ms: u32) {
     b.push_duration(ms / 1000);
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+/// Which file a track is, for redraws (its art belongs to it).
+fn file_key(t: &TrackInfo<'_>) -> u32 {
+    hash(t.path) ^ t.file.dir.rotate_left(16) ^ t.file.index
+}
+
+/// The names shown of a track. Apart from the file: on the player they
+/// arrive after it (the file name until the library answers).
+fn names_key(title: &str, artist: &str) -> u32 {
+    hash(title) ^ hash(artist).rotate_left(11)
+}
+
+/// The format shown of a track. Apart from the file as well: it is known
+/// once the decoder is open, after the title was drawn.
+fn format_key(t: &TrackInfo<'_>) -> u32 {
+    let small = u32::from(t.bitrate_kbps) << 16 | u32::from(t.channels) << 8 | u32::from(t.bits);
+    hash(t.codec) ^ t.sample_rate.rotate_left(13) ^ small
+}
+
+impl Snap {
+    /// Same track, art and view as `was`: only the clock, the bar, the play
+    /// state, the format, Big art's overlay or the names changed, and the art
+    /// in the frame buffer is still valid (it is not asked for again: a card
+    /// read of up to 80 ms while playing). New names need everything drawn again
+    /// under Big art's overlay (it dims the art) and in `large` text (they
+    /// are the whole view). Big art without its overlay shows the art and
+    /// nothing else: another track with the same `art` (an album's next)
+    /// changes nothing on the screen.
+    fn minor(&self, was: &Snap, large: bool) -> bool {
+        let names_apart = match self.view {
+            V_STANDARD => !large,
+            V_BIG_ART => !self.overlay && !was.overlay,
+            _ => return false,
+        };
+        // (Track 0: none, the idle screen.)
+        let art_only = self.view == V_BIG_ART && names_apart && self.track != 0 && was.track != 0;
+        Snap {
+            second: self.second,
+            length: self.length,
+            format: self.format,
+            bar: self.bar,
+            source: self.source,
+            overlay: self.overlay,
+            scroll: self.scroll,
+            names: if names_apart { self.names } else { was.names },
+            track: if art_only { self.track } else { was.track },
+            qpos: if art_only { self.qpos } else { was.qpos },
+            ..*was
+        } == *self
+    }
+}
+
+/// What lies over the cover in the frame buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Over {
+    #[default]
+    Clean,
+    /// Big art's band, drawn once over a clean cover (which it dims).
+    Band,
+    /// Text that no longer holds, or parts of a cover being loaded.
+    Stale,
+}
+
+/// The band to draw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Band {
+    Keep,
+    /// Its progress line only.
+    Progress,
+    /// Over the clean cover.
+    Dim,
+    /// Over a stale one: opaque (dimming twice shows the old text).
+    Flat,
+}
+
+/// The cover in the frame buffer. It is the only copy, so a cover stays on
+/// the panel until another one is there to replace it: the placeholder is
+/// for tracks without art and for a frame buffer that holds no cover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Cover {
+    /// The art in the frame buffer; 0: none.
+    held: u32,
+    over: Over,
+    /// The art asked for and not there yet; 0: none.
+    asked: u32,
+    /// Art that could not be shown: not asked for again.
+    failed: u32,
+}
+
+impl Cover {
+    /// `art` must be (re)loaded; `overlay`: the band is shown. A stale band
+    /// over the right art waits until it goes: after a skip the last
+    /// track's art stays published while the next one's is made, and a load
+    /// of it would only hold the frame buffer.
+    fn wants(&self, art: u32, overlay: bool) -> bool {
+        art != 0
+            && art != self.failed
+            && art != self.asked
+            && (self.held != art || (self.over != Over::Clean && !overlay))
+    }
+
+    /// `show_picture` answered `st` for `art`.
+    fn answer(&mut self, art: u32, st: PicState) {
+        self.asked = art;
+        if st == PicState::Pending {
+            // Written over from here on.
+            self.over = Over::Stale;
+        } else {
+            self.finish(st);
+        }
+    }
+
+    /// The load asked for ended with `st` (`Pending`: dropped, to be asked
+    /// for again); true: the cover is in the frame buffer.
+    fn finish(&mut self, st: PicState) -> bool {
+        let art = core::mem::take(&mut self.asked);
+        match st {
+            PicState::Pending => false,
+            PicState::Shown(_) => {
+                *self = Cover { held: art, ..Cover::default() };
+                true
+            }
+            _ => {
+                *self = Cover { failed: art, ..Cover::default() };
+                false
+            }
+        }
+    }
+
+    /// The band for this draw; `fresh`: its text is new, or it was hidden.
+    fn band(&mut self, overlay: bool, fresh: bool) -> Band {
+        if !overlay {
+            Band::Keep
+        } else if self.over == Over::Clean {
+            self.over = Over::Band;
+            Band::Dim
+        } else if fresh {
+            self.over = Over::Stale;
+            Band::Flat
+        } else {
+            Band::Progress
+        }
+    }
 }
 
 /// Up next as a list source (rows from the current track on).
@@ -101,9 +247,17 @@ impl<S: PlayerService + ?Sized> ListSource for QueueSource<'_, S> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct Snap {
     view: u8,
+    /// The file ([`file_key`]).
     track: u32,
+    /// Its title and artist ([`names_key`]).
+    names: u32,
+    /// Its format ([`format_key`]); 0 in a view that does not show it.
+    format: u32,
     source: Source,
     second: u32,
+    /// The track's length (s): an estimate changes, and that of a track
+    /// opened paused comes after its title.
+    length: u32,
     bar: i16,
     overlay: bool,
     lyric: u32,
@@ -124,15 +278,14 @@ pub struct NowPlayingScreen {
     seek_repeats: u16,
     levels_at: Instant,
     now: Instant,
-    /// Album art asked for and not there yet; arrived (mark it).
-    art_pending: bool,
+    /// The cover in the frame buffer; one arrived (mark it).
+    cover: Cover,
     art_arrived: bool,
-    /// The names line (Standard view): the track it was measured for, when
-    /// that track was first shown (the marquee's start) and by how many
-    /// pixels it is wider than the screen.
-    names_track: u32,
-    names_since: Instant,
-    names_over: i16,
+    /// The names line (Standard view).
+    names: Marquee,
+    /// The file Delete file…'s question is about: the player may move on
+    /// before the answer.
+    asked: crate::browse::FileRef,
 }
 
 // Menu ids.
@@ -151,14 +304,24 @@ const M_SLEEP: u16 = 8;
 const M_FOLDER: u16 = 10;
 const M_DELETE: u16 = 11;
 const M_DETAILS: u16 = 12;
+const M_PLAYLIST: u16 = 18;
 const M_REMOVE: u16 = 13;
 const M_UP: u16 = 14;
 const M_DOWN: u16 = 15;
 const M_ALBUM: u16 = 16;
 const M_ARTIST: u16 = 17;
+const M_FILE: u16 = 19;
 const DLG_DELETE: u16 = 11;
 
+/// The position as the progress bars draw it: thousandths of the track.
+fn permille(p: &PlayerState) -> u16 {
+    u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0)
+}
+
 impl NowPlayingScreen {
+    /// Open on Up next (Playlists › Queue).
+    pub const UP_NEXT: Arg = Arg(1);
+
     fn set_view<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, v: u8) {
         self.view = v % VIEWS;
         cx.svc.set_setting(id::NP_VIEW, i16::from(self.view));
@@ -168,35 +331,51 @@ impl NowPlayingScreen {
             let p = cx.svc.player();
             cx.svc.want_queue(p.queue_pos, LIST_ROWS + 2);
         }
+        if self.view == V_LYRICS {
+            cx.svc.want_lyrics();
+        }
         cx.ui.invalidate_all();
     }
 
-    fn lyric_index<S: PlayerService + ?Sized>(svc: &S, pos: u32) -> u32 {
-        let n = svc.lyrics_count();
-        let mut cur = 0;
-        for i in 0..n {
-            match svc.lyric(i).and_then(|l| l.time_ms) {
-                Some(t) if t <= pos => cur = i,
-                Some(_) => break,
-                None => return 0,
-            }
+    /// The row of the lyrics' page that is heard.
+    fn lyric_index<S: PlayerService + ?Sized>(svc: &S, p: &PlayerState) -> u32 {
+        svc.lyrics().map_or(0, |v| v.current(p.position_ms, p.duration_ms))
+    }
+
+    /// Something on the screen moves by itself, more often than the clock's
+    /// seconds: a long title, the lyrics (their lines follow the voice),
+    /// the levels, Big art's overlay about to go, a list's long row.
+    fn moves(&self) -> bool {
+        match self.view {
+            V_STANDARD => self.names.runs(),
+            V_BIG_ART => self.drawn.is_some_and(|d| d.overlay),
+            V_UP_NEXT | V_DETAILS => self.list.wants_ticks(),
+            _ => true,
         }
-        cur
     }
 
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
         let p = svc.player();
-        let track = svc.track().map_or(0, |t| hash(t.title) ^ hash(t.path));
-        let bar =
-            i16::try_from(u64::from(p.position_ms) * 116 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let (track, names, format) = svc.track().map_or((0, 0, 0), |t| {
+            let shown = matches!(self.view, V_STANDARD | V_DETAILS);
+            (file_key(&t), names_key(t.title, t.artist), if shown { format_key(&t) } else { 0 })
+        });
+        // The bar's length in pixels exactly as it is drawn (F-UI-4: rounded
+        // another way here, a longer bar was not redrawn until the second
+        // changed).
+        let w = if self.view == V_BIG_ART { SCREEN_W } else { SCREEN_W - 12 };
+        let bar = i16::try_from(i32::from(w) * i32::from(permille(&p).min(1000)) / 1000).unwrap_or(0);
         Snap {
             view: self.view,
             track,
+            names,
+            format,
             source: p.source,
             second: p.position_ms / 1000,
+            length: p.duration_ms / 1000,
             bar,
             overlay: self.now < self.overlay_until,
-            lyric: if self.view == V_LYRICS { Self::lyric_index(svc, p.position_ms) } else { 0 },
+            lyric: if self.view == V_LYRICS { Self::lyric_index(svc, &p) } else { 0 },
             qpos: p.queue_pos,
             qlen: p.queue_len,
             art: p.art,
@@ -211,7 +390,6 @@ impl NowPlayingScreen {
         let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
             if let Some(r) = rows.push(lang.get(label), 0) {
                 f(&mut r.value);
-                r.wide_value = true;
             }
         };
         add(Str::Codec, &|v| {
@@ -265,8 +443,15 @@ impl NowPlayingScreen {
         self.view == V_UP_NEXT || self.view == V_DETAILS
     }
 
-    /// Album art in `r`, or the placeholder (also while it is on its way:
-    /// it replaces the placeholder in the frame buffer, see `art_arrived`).
+    /// Ask for the art `art` in `r`. The cover there stays on the panel
+    /// until the new one is in the frame buffer.
+    fn ask_art<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, size: ArtSize, r: Rect, art: u32) {
+        let st = svc.show_picture(g, r, PicReq::art(size));
+        self.cover.answer(art, st);
+    }
+
+    /// Album art in `r`: the cover there while it holds or its successor is
+    /// on its way, else the placeholder.
     fn draw_art<S: Services + ?Sized>(
         &mut self,
         svc: &S,
@@ -275,10 +460,13 @@ impl NowPlayingScreen {
         r: Rect,
         radius: i16,
     ) {
-        let st =
-            if svc.player().art == 0 { PicState::Nothing } else { svc.show_picture(g, r, PicReq::art(size)) };
-        self.art_pending = st == PicState::Pending;
-        if !matches!(st, PicState::Shown(_)) {
+        let art = svc.player().art;
+        if art == 0 {
+            self.cover = Cover::default();
+        } else if self.cover.wants(art, false) {
+            self.ask_art(svc, g, size, r, art);
+        }
+        if self.cover.held == 0 {
             let surf = g.c(Role::Surface);
             g.fill_round(r, radius, surf);
             let dim = g.c(Role::TextDim);
@@ -329,8 +517,7 @@ impl NowPlayingScreen {
         let (w, _) = g.size();
         let p = svc.player();
         g.fill_role(Rect::new(0, 76, w, 38), Role::Bg);
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let bar = Rect::new(6, 80, w - 12, 4);
         draw_progress(g, bar, prog, None, Role::Bg);
         for at in [p.a_ms, p.b_ms].into_iter().flatten() {
@@ -368,7 +555,6 @@ impl NowPlayingScreen {
         let (w, _) = g.size();
         let Some(t) = svc.track() else { return };
         let p = svc.player();
-        self.art_pending = false;
         let xl = g.text == TextSize::ExtraLarge;
         let tw = w - 12;
         // Bold unless a word would have to be broken; then regular.
@@ -419,16 +605,57 @@ impl NowPlayingScreen {
         self.draw_progress_rows(svc, g);
     }
 
-    fn draw_standard<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, off: i16) {
+    fn draw_standard<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        snap: &mut Snap,
+        now: Instant,
+    ) {
         if g.text != TextSize::Normal {
             self.draw_standard_large(svc, g);
             return;
         }
+        self.draw_art(svc, g, ArtSize::Small, Rect::new(4, 4, 52, 52), 6);
+        self.draw_format(svc, g);
+        self.show_names(svc, g, snap, now);
+        self.draw_progress_rows(svc, g);
+    }
+
+    /// Only what differs from `was` (Standard view). Not part of `draw`: each
+    /// step of the names line and each second come here, and this lies beside
+    /// what it calls.
+    #[inline(never)]
+    fn draw_minor<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        snap: &mut Snap,
+        was: &Snap,
+        now: Instant,
+    ) {
+        if snap.format != was.format {
+            self.draw_format(svc, g);
+        }
+        if snap.names != was.names {
+            self.show_names(svc, g, snap, now);
+        } else if snap.scroll != was.scroll {
+            Self::draw_names(svc, g, snap.scroll);
+        }
+        if (snap.second, snap.length, snap.bar, snap.source) != (was.second, was.length, was.bar, was.source)
+        {
+            self.draw_progress_rows(svc, g);
+        }
+    }
+
+    /// The column right of the art (Standard view): the codec, the queue
+    /// place, the rate, the bits, the bit rate. Down to the names line.
+    fn draw_format<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
         let (w, _) = g.size();
         let Some(t) = svc.track() else { return };
         let p = svc.player();
-        self.draw_art(svc, g, ArtSize::Small, Rect::new(4, 4, 52, 52), 6);
-        let tx = 62;
+        let tx = NP_COL_X;
+        g.fill_role(Rect::new(tx, 0, w - tx, NP_NAMES_Y - 15), Role::Bg);
         let tw = w - tx - 4;
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
@@ -473,9 +700,15 @@ impl NowPlayingScreen {
             y += NP_COL_PITCH;
             g.text_in(tx, y, tw, v.as_str(), FontId::Ui, dim, Align::Left);
         }
-        self.names_over = (Self::names_width(&t, g) - (w - 12)).max(0);
-        Self::draw_names(svc, g, off.min(self.names_over));
-        self.draw_progress_rows(svc, g);
+    }
+
+    /// The names line of a new track, or a track's new names: from its start.
+    fn show_names<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, snap: &mut Snap, now: Instant) {
+        let Some(t) = svc.track() else { return };
+        let (w, _) = g.size();
+        let over = (Self::names_width(&t, g) - (w - 12)).max(0);
+        snap.scroll = self.names.show(g, snap.track ^ snap.names, over, now);
+        Self::draw_names(svc, g, snap.scroll);
     }
 
     /// The names line's pieces: the artist (dim) and a dash when there is
@@ -522,33 +755,88 @@ impl NowPlayingScreen {
         g.clear(Role::Bg);
         self.draw_art(svc, g, ArtSize::Full, Rect::new(0, 0, w, h), 0);
         if overlay {
-            Self::draw_overlay(svc, g);
+            self.cover.band(true, true);
+            Self::draw_overlay(svc, g, false);
         }
     }
 
-    /// Everything of the current view, from a cleared screen.
-    fn repaint<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, snap: Snap, idle: bool) {
-        g.clear(Role::Bg);
-        self.art_pending = false;
+    /// Big art with a cover in the frame buffer: only what changed.
+    fn update_big_art<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, snap: &Snap, now: Instant) {
+        let fresh = self.drawn.is_none_or(|d| !d.overlay || (d.track, d.names) != (snap.track, snap.names));
+        match self.cover.band(snap.overlay, fresh) {
+            Band::Keep => {}
+            Band::Progress if self.drawn == Some(*snap) => {}
+            Band::Progress => Self::draw_overlay_progress(svc, g),
+            b @ (Band::Dim | Band::Flat) => Self::draw_overlay(svc, g, b == Band::Flat),
+        }
+        if self.cover.wants(snap.art, snap.overlay) {
+            let r = self.art_rect(g);
+            self.ask_art(svc, g, ArtSize::Full, r, snap.art);
+            if self.cover.held == 0 {
+                // It cannot be shown.
+                self.repaint(svc, g, *snap, false, now);
+            } else if self.cover.over == Over::Clean && snap.overlay {
+                // It is there at once.
+                self.cover.band(true, true);
+                Self::draw_overlay(svc, g, false);
+            }
+        }
+    }
+
+    /// Clear the screen, but not the cover at `keep`.
+    fn clear_around(g: &mut Gfx<'_>, keep: Rect) {
+        let (w, h) = g.size();
+        let bg = g.c(Role::Bg);
+        let (right, bottom) = (keep.x + keep.w, keep.y + keep.h);
+        for r in [
+            Rect::new(0, 0, w, keep.y),
+            Rect::new(0, keep.y, keep.x, keep.h),
+            Rect::new(right, keep.y, w - right, keep.h),
+            Rect::new(0, bottom, w, h - bottom),
+        ] {
+            g.fill(r, bg);
+        }
+    }
+
+    /// Everything of the current view, from a cleared screen (Standard's
+    /// cover stays while the track has art).
+    fn repaint<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        mut snap: Snap,
+        idle: bool,
+        now: Instant,
+    ) {
+        if self.view == V_STANDARD && !idle && snap.art != 0 && self.cover.held != 0 {
+            Self::clear_around(g, self.art_rect(g));
+        } else {
+            g.clear(Role::Bg);
+            self.cover = Cover { failed: self.cover.failed, ..Cover::default() };
+        }
         if idle {
             self.draw_idle(g);
         } else {
             match self.view {
                 V_BIG_ART => self.draw_big_art(svc, g, snap.overlay),
                 V_LYRICS => self.draw_lyrics(svc, g),
-                _ => self.draw_standard(svc, g, snap.scroll),
+                _ => self.draw_standard(svc, g, &mut snap, now),
             }
         }
         self.drawn = Some(snap);
     }
 
-    /// Big art's title band (over the art).
-    fn draw_overlay<S: Services + ?Sized>(svc: &S, g: &mut Gfx<'_>) {
+    /// Big art's title band over the art; `flat`: opaque ([`Band::Flat`]).
+    fn draw_overlay<S: Services + ?Sized>(svc: &S, g: &mut Gfx<'_>, flat: bool) {
         let (w, h) = g.size();
         let Some(t) = svc.track() else { return };
         let band = Rect::new(0, h - 40, w, 40);
         let bg = g.c(Role::Bg);
-        g.dim(band, bg, 210);
+        if flat {
+            g.fill(band, bg);
+        } else {
+            g.dim(band, bg, 210);
+        }
         Self::draw_overlay_progress(svc, g);
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
@@ -562,8 +850,7 @@ impl NowPlayingScreen {
         let (w, h) = g.size();
         let p = svc.player();
         let y = h - 40;
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let acc = g.c(Role::Accent);
         let track = g.pal.mix(Role::Bg, Role::TextDim, 90);
         g.fill(Rect::new(0, y, w, 2), track);
@@ -573,39 +860,38 @@ impl NowPlayingScreen {
 
     fn draw_lyrics<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
         let (w, h) = g.size();
-        let n = svc.lyrics_count();
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        if n == 0 {
-            g.text_in(4, h / 2, w - 8, self.lang.get(Str::NoLyrics), FontId::Ui, dim, Align::Center);
+        let page = svc.lyrics();
+        let kind = page.map(|v| v.head.kind);
+        let note = match kind {
+            None => Some(Str::PicLoading),
+            Some(lyrics::Kind::None) => Some(Str::NoLyrics),
+            _ => None,
+        };
+        let (None, Some(page)) = (note, page) else {
+            let s = self.lang.get(note.unwrap_or(Str::NoLyrics));
+            g.text_in(4, h / 2, w - 8, s, FontId::Ui, dim, Align::Center);
             return;
-        }
+        };
         let p = svc.player();
-        let cur = Self::lyric_index(svc, p.position_ms);
-        let synced = svc.lyric(0).is_some_and(|l| l.time_ms.is_some());
-        if !synced {
-            let mut y = 14;
-            for i in 0..n {
-                let Some(l) = svc.lyric(i) else { break };
-                if y > h - 2 {
-                    break;
-                }
-                g.text_in(6, y, w - 12, l.text, FontId::Ui, text, Align::Center);
-                y += g.line_pitch(l.text, FontId::Ui);
-            }
+        let cur = page.current(p.position_ms, p.duration_ms);
+        if kind == Some(lyrics::Kind::Plain) {
+            Self::draw_plain_lyrics(&page, cur, g);
             return;
         }
+        let line = |i: u32| page.iter().nth(i as usize).map(|r| r.1);
         // Current line centred and highlighted, neighbours dim.
         let centre = h / 2 + 4;
-        if let Some(l) = svc.lyric(cur) {
-            let pitch = g.line_pitch(l.text, FontId::UiBold);
-            let nl = i16::try_from(g.wrap(l.text, FontId::UiBold, w - 12, |_, _| {}).min(2)).unwrap_or(1);
+        if let Some(l) = line(cur) {
+            let pitch = g.line_pitch(l, FontId::UiBold);
+            let nl = i16::try_from(g.wrap(l, FontId::UiBold, w - 12, |_, _| {}).min(2)).unwrap_or(1);
             let mut y = centre - (nl - 1) * pitch / 2;
             let mut k = 0;
             let acc = g.c(Role::Accent);
             let bar = Rect::new(2, y - 12 - 1, 3, pitch * nl);
             g.fill_round(bar, 1, acc);
-            g.wrap(l.text, FontId::UiBold, w - 12, |g, line| {
+            g.wrap(l, FontId::UiBold, w - 12, |g, line| {
                 if k < 2 {
                     g.text_in(8, y, w - 14, line, FontId::UiBold, text, Align::Left);
                     y += pitch;
@@ -616,19 +902,64 @@ impl NowPlayingScreen {
             let mut i = cur;
             while above > 8 && i > 0 {
                 i -= 1;
-                if let Some(l) = svc.lyric(i) {
-                    g.text_in(8, above, w - 14, l.text, FontId::Ui, dim, Align::Left);
+                if let Some(l) = line(i) {
+                    g.text_in(8, above, w - 14, l, FontId::Ui, dim, Align::Left);
                 }
                 above -= 18;
             }
             let mut below = y + 6;
             let mut j = cur + 1;
-            while below < h + 2 && j < n {
-                if let Some(l) = svc.lyric(j) {
-                    g.text_in(8, below, w - 14, l.text, FontId::Ui, dim, Align::Left);
-                }
+            while below < h + 2
+                && let Some(l) = line(j)
+            {
+                g.text_in(8, below, w - 14, l, FontId::Ui, dim, Align::Left);
                 below += 18;
                 j += 1;
+            }
+        }
+    }
+
+    /// Lyrics without times: whole lines, wrapped, the rows moving evenly
+    /// with the track. A text that fits stands still.
+    fn draw_plain_lyrics(page: &lyrics::View<'_>, cur: u32, g: &mut Gfx<'_>) {
+        let (w, h) = g.size();
+        let text = g.c(Role::Text);
+        let height = |s: &str, g: &mut Gfx<'_>| {
+            let n = g.wrap(s, FontId::Ui, w - 12, |_, _| {}).max(1);
+            g.line_pitch(s, FontId::Ui) * i16::try_from(n).unwrap_or(1)
+        };
+        // From the row heard backwards while half the screen has room.
+        let (mut above, mut all, mut start) = (0, 0i16, 0);
+        for (i, (_, s)) in page.iter().enumerate() {
+            let hh = height(s, g);
+            all = all.saturating_add(hh);
+            if (i as u32) < cur {
+                above += hh;
+            }
+        }
+        if page.head.before || page.head.after || all > h - 4 {
+            for (i, (_, s)) in page.iter().enumerate().take(cur as usize) {
+                if above <= h / 2 {
+                    break;
+                }
+                above -= height(s, g);
+                start = i + 1;
+            }
+        }
+        let mut y = 14;
+        for (_, s) in page.iter().skip(start) {
+            let pitch = g.line_pitch(s, FontId::Ui);
+            let y0 = y;
+            g.wrap(s, FontId::Ui, w - 12, |g, line| {
+                if y < h + 2 {
+                    g.text_in(6, y, w - 12, line, FontId::Ui, text, Align::Center);
+                }
+                y += pitch;
+            });
+            // An empty line between the verses.
+            y = y.max(y0 + pitch);
+            if y >= h + 2 {
+                break;
             }
         }
     }
@@ -686,14 +1017,21 @@ impl NowPlayingScreen {
 }
 
 impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
-    fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
+    fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
         self.lang = cx.svc.lang();
         self.view = u8::try_from(cx.svc.setting(id::NP_VIEW)).unwrap_or(0) % VIEWS;
+        if arg == Self::UP_NEXT {
+            // Playlists › Queue; the view last used stays the setting's.
+            self.view = V_UP_NEXT;
+        }
         self.now = cx.now;
         self.overlay_until = cx.now.add_ms(OVERLAY_MS);
         if self.view == V_UP_NEXT {
             let p = cx.svc.player();
             cx.svc.want_queue(p.queue_pos, LIST_ROWS + 2);
+        }
+        if self.view == V_LYRICS {
+            cx.svc.want_lyrics();
         }
     }
 
@@ -704,9 +1042,17 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         }
         let p = cx.svc.player();
         match *ev {
-            Event::Tick(_) => return Nav::Stay,
+            Event::Tick(_) => {
+                if self.view == V_LYRICS {
+                    cx.svc.want_lyrics();
+                }
+                return Nav::Stay;
+            }
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => return Nav::Pop,
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 if self.view == V_UP_NEXT {
                     cx.svc.command(PlayerCmd::Jump(p.queue_pos + self.list.focus));
                     self.list = ListView::new();
@@ -743,30 +1089,30 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 return Nav::Stay;
             }
             Event::Data(d) if d.tag == data::PICTURE => {
-                if self.art_pending {
-                    self.art_pending = false;
-                    match cx.svc.picture_state() {
-                        PicState::Shown(_) => self.art_arrived = true,
-                        // Dropped: draw (and ask) again.
-                        PicState::Pending => self.drawn = None,
-                        _ => {}
+                if self.cover.asked != 0 {
+                    self.art_arrived = self.cover.finish(cx.svc.picture_state());
+                    // Dropped, or not to be had: draw (and ask) again. Big
+                    // art asks again without that.
+                    if !self.art_arrived && (self.cover.held == 0 || self.view == V_STANDARD) {
+                        self.drawn = None;
                     }
                 }
                 return Nav::Stay;
             }
             Event::Data(d) if d.tag == data::QUEUE || d.tag == data::LYRICS => {
                 self.list.invalidate();
-                self.drawn = None;
+                // Neither is on these views: their art stays.
+                if !matches!(self.view, V_STANDARD | V_BIG_ART) {
+                    self.drawn = None;
+                }
                 return Nav::Stay;
             }
             Event::Ui(UiEvent::Menu { id, value }) => return self.menu_pick(cx, id, value),
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => {
-                if let Some(t) = cx.svc.track() {
-                    let f = t.file;
-                    cx.svc.command(PlayerCmd::Next);
-                    if cx.svc.file_op(FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::Deleted));
-                    }
+                // The service goes to the next track if it plays;
+                // `other::PLAYLIST` says when it is gone.
+                if !cx.svc.file_op(FileOp::Delete(self.asked)) {
+                    cx.ui.toast(self.lang.get(Str::CouldNotChange));
                 }
                 return Nav::Stay;
             }
@@ -779,7 +1125,10 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 | ServiceEvent::Usb { .. },
             ) => return Nav::Stay,
             Event::Service(_) => {
-                self.drawn = None;
+                // Big art shows none of it but what its snapshot has.
+                if self.view != V_BIG_ART {
+                    self.drawn = None;
+                }
                 return Nav::Stay;
             }
             _ => {}
@@ -831,19 +1180,18 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         let mut snap = self.snap(svc);
         let p = svc.player();
         let idle = p.queue_len == 0 || svc.track().is_none();
-        // The names line's marquee starts again with each new track; it
+        // The names line goes round again with each new track; it
         // stands still with Animations off (reduced motion).
-        if snap.track != self.names_track {
-            self.names_track = snap.track;
-            self.names_since = cx.now;
-            self.names_over = 0;
-        }
-        if g.motion && self.view == V_STANDARD && g.text == TextSize::Normal {
-            snap.scroll = marquee_offset(cx.now.since(self.names_since), self.names_over);
+        if !idle && self.view == V_STANDARD && g.text == TextSize::Normal {
+            snap.scroll = self.names.step(g, cx.now);
+        } else {
+            self.names = Marquee::new();
         }
         if self.list_view() && !idle {
             // Lists track their own changes; redraw fully on track change.
-            let d = if self.drawn.is_some_and(|s| s.track == snap.track && s.qpos == snap.qpos) {
+            let d = if self.drawn.is_some_and(|s| {
+                (s.track, s.names, s.format, s.qpos) == (snap.track, snap.names, snap.format, snap.qpos)
+            }) {
                 dirty
             } else {
                 self.list.invalidate();
@@ -866,56 +1214,47 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             self.drawn = Some(snap);
             return;
         }
-        let same = self.drawn == Some(snap);
-        // Same track, art and view since the last full draw: only the clock,
-        // the bar, the play state or Big art's overlay changed. The art in
-        // the frame buffer is still valid then (it is not asked for again).
-        let minor = !idle
-            && matches!(self.view, V_STANDARD | V_BIG_ART)
-            && self.drawn.is_some_and(|d| {
-                Snap {
-                    second: snap.second,
-                    bar: snap.bar,
-                    source: snap.source,
-                    overlay: snap.overlay,
-                    scroll: snap.scroll,
-                    ..d
-                } == snap
-            });
         let arrived = core::mem::take(&mut self.art_arrived);
-        if dirty == Dirty::Changed && minor && arrived {
-            // The art is in the frame buffer now, over the placeholder (and
-            // over Big art's overlay if that was drawn).
-            g.mark(self.art_rect(g));
-            if self.view == V_BIG_ART && self.drawn.is_some_and(|d| d.overlay) {
-                Self::draw_overlay(svc, g);
+        if dirty == Dirty::All {
+            // The frame buffer holds nothing of this screen.
+            self.cover = Cover::default();
+        } else if self.cover.held != 0 {
+            if arrived {
+                g.mark(self.art_rect(g));
+            }
+            if self.view == V_BIG_ART && !idle && snap.art != 0 {
+                self.update_big_art(svc, g, &snap, cx.now);
+                self.drawn = Some(snap);
+                return;
             }
         }
+        let large = g.text != TextSize::Normal;
+        if large {
+            // Its Standard view has no format.
+            snap.format = 0;
+        }
+        let same = self.drawn == Some(snap);
+        let minor = !idle && self.drawn.is_some_and(|d| snap.minor(&d, large));
         if dirty == Dirty::Changed && same {
             return;
         }
         if dirty == Dirty::Changed && minor {
             let was = self.drawn.unwrap_or(snap);
             if self.view == V_STANDARD {
-                if snap.scroll != was.scroll {
-                    Self::draw_names(svc, g, snap.scroll);
-                }
-                if (snap.second, snap.bar, snap.source) != (was.second, was.bar, was.source) {
-                    self.draw_progress_rows(svc, g);
-                }
+                self.draw_minor(svc, g, &mut snap, &was, cx.now);
             } else if snap.overlay && !was.overlay {
-                Self::draw_overlay(svc, g);
+                Self::draw_overlay(svc, g, false);
             } else if snap.overlay {
                 Self::draw_overlay_progress(svc, g);
             } else if was.overlay {
                 // The art under the overlay is needed again.
-                self.repaint(svc, g, snap, idle);
+                self.repaint(svc, g, snap, idle, cx.now);
                 return;
             }
             self.drawn = Some(snap);
             return;
         }
-        self.repaint(svc, g, snap, idle);
+        self.repaint(svc, g, snap, idle, cx.now);
     }
 
     fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
@@ -923,6 +1262,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         let svc = &*cx.svc;
         match out.parent() {
             None => {
+                if self.view == V_UP_NEXT {
+                    out.action(M_FILE, l.get(Str::Properties));
+                }
                 if self.view == V_UP_NEXT && self.list.focus > 0 {
                     out.action(M_REMOVE, l.get(Str::RemoveFromQueue));
                     out.action(M_UP, l.get(Str::MoveUp));
@@ -930,13 +1272,25 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 }
                 out.toggle(M_SHUFFLE, l.get(Str::Shuffle), svc.setting(id::SHUFFLE) != 0);
                 out.sub(M_REPEAT, l.get(Str::Repeat));
-                out.action(M_FAV, l.get(Str::AddFavourites));
+                if playlist::ON {
+                    out.action(M_FAV, l.get(Str::AddFavourites));
+                    out.action(M_PLAYLIST, l.get(Str::AddToPlaylist));
+                }
                 out.action(M_BOOKMARK, l.get(Str::BookmarkHere));
                 out.sub(M_AB, l.get(Str::AbRepeat));
                 if !settings::hidden(id::SPEED) {
                     let mut v = StrBuf::<40>::new();
                     if let Some(d) = settings::def(id::SPEED) {
-                        settings::format_value(d, svc.setting(id::SPEED), l, &mut v);
+                        // What is heard: 1× for a track that cannot be
+                        // stretched, less than asked for where the player
+                        // does not keep up.
+                        let p = svc.player();
+                        let s = if p.fixed_speed {
+                            d.default
+                        } else {
+                            settings::speed_heard(svc.setting(id::SPEED), p.max_speed)
+                        };
+                        settings::format_value(d, s, l, &mut v);
                     }
                     out.value(M_SPEED, l.get(Str::Speed), v.as_str());
                 }
@@ -949,6 +1303,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                     }
                     out.action(M_FOLDER, l.get(Str::GoToFolder));
                     out.action(M_DELETE, l.get(Str::DeleteFile));
+                }
+                if self.view != V_DETAILS {
+                    out.action(M_DETAILS, l.get(Str::ViewDetails));
                 }
             }
             Some(M_REPEAT) => {
@@ -967,7 +1324,31 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             }
             Some(_) => {}
         }
-        let _ = M_DETAILS;
+    }
+
+    fn save(&self) -> Resume {
+        Resume {
+            focus: self.list.focus,
+            top: self.list.top,
+            handle: u32::from(self.view),
+            ..Resume::default()
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
+        // (The Up next opened by Playlists may have been left for another
+        // view, whose rows are other ones.)
+        if r.handle != u32::from(self.view) {
+            return;
+        }
+        let p = cx.svc.player();
+        let last = p.queue_len.saturating_sub(p.queue_pos).saturating_sub(1);
+        if self.view != V_UP_NEXT || r.focus <= last {
+            (self.list.focus, self.list.top) = (r.focus, r.top);
+        }
+        if self.view == V_UP_NEXT {
+            cx.svc.want_queue(p.queue_pos + self.list.top, LIST_ROWS + 2);
+        }
     }
 
     fn wants(&self) -> Wants {
@@ -976,12 +1357,12 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             _ => None,
         });
         Wants {
-            ticks: true,
+            ticks: self.moves(),
             full_screen: self.view == V_BIG_ART,
             strip: StripUse::Content,
             title,
             is_player: true,
-            menu_key: false,
+            ..Wants::default()
         }
     }
 
@@ -1036,6 +1417,7 @@ impl NowPlayingScreen {
         let sel = p.queue_pos + self.list.focus;
         match mid {
             M_REMOVE => cx.svc.command(PlayerCmd::Remove(sel)),
+            M_FILE => return Nav::Push(PROPERTIES, Arg(QUEUED | sel)),
             M_UP => {
                 cx.svc.command(PlayerCmd::MoveUp(sel));
                 self.list.focus = self.list.focus.saturating_sub(1).max(1);
@@ -1046,9 +1428,18 @@ impl NowPlayingScreen {
             }
             M_SHUFFLE => cx.svc.set_setting(id::SHUFFLE, i16::try_from(value).unwrap_or(0)),
             20..=22 => cx.svc.set_setting(id::REPEAT, i16::try_from(mid - M_REPEAT_0).unwrap_or(0)),
+            // The toast comes when it is on the card (`other::PLAYLIST`).
             M_FAV => {
-                cx.svc.command(PlayerCmd::Favourite);
-                cx.ui.toast(lang.get(Str::AddedFavourites));
+                if let Some(f) = cx.svc.track().map(|t| t.file) {
+                    cx.svc.command(PlayerCmd::Hold(Pick::File(f)));
+                    cx.svc.command(PlayerCmd::AddTo(playlist::FAVOURITES));
+                }
+            }
+            M_PLAYLIST => {
+                if let Some(f) = cx.svc.track().map(|t| t.file) {
+                    cx.svc.command(PlayerCmd::Hold(Pick::File(f)));
+                    return Nav::Push(LIBRARY, LibraryScreen::CHOOSE);
+                }
             }
             M_BOOKMARK => {
                 cx.svc.command(PlayerCmd::Bookmark);
@@ -1076,7 +1467,12 @@ impl NowPlayingScreen {
                 }
             }
             M_DELETE => {
-                let name = cx.svc.track().map_or("", |t| t.path.rsplit('/').next().unwrap_or(t.path));
+                let Some(t) = cx.svc.track() else { return Nav::Stay };
+                self.asked = t.file;
+                let name = {
+                    let n = t.path.rsplit('/').next().unwrap_or(t.path);
+                    if n.is_empty() { t.title } else { n }
+                };
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),
@@ -1223,6 +1619,14 @@ impl<S: Services + ?Sized> Screen<S> for EqualiserScreen {
         self.drawn = Some(state);
     }
 
+    fn save(&self) -> Resume {
+        Resume { focus: u32::from(self.band), ..Resume::default() }
+    }
+
+    fn restore(&mut self, _cx: &mut Cx<'_, S>, r: &Resume) {
+        self.band = r.focus as u8 % 5;
+    }
+
     fn wants(&self) -> Wants {
         Wants {
             strip: StripUse::Content,
@@ -1271,7 +1675,113 @@ impl<S: Services + ?Sized> Screen<S> for EqualiserScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::seek_step_ms;
+    use super::*;
+
+    /// Regression (2026-12-24, with the library's names on the player): the
+    /// artist arrives after the title; when the file is named like its
+    /// title tag nothing else changes, and the names line was not redrawn.
+    #[test]
+    fn regress_now_playing_redraws_for_the_artist() {
+        assert_ne!(names_key("Song", ""), names_key("Song", "Artist"));
+        assert_ne!(names_key("Same", "Same"), names_key("Other", "Other"));
+    }
+
+    /// Regression (2026-12-24, seen in the player's log): the names arriving
+    /// about 2 s into a gapless track counted as a new track, and Big art
+    /// read its cover from the card again (80 ms while playing).
+    #[test]
+    fn regress_now_playing_names_keep_the_art() {
+        let was = |view, overlay| Snap {
+            view,
+            track: 1,
+            names: names_key("01 - Song", ""),
+            format: 5,
+            source: Source::Playing,
+            second: 1,
+            length: 200,
+            bar: 0,
+            overlay,
+            lyric: 0,
+            qpos: 0,
+            qlen: 2,
+            art: 7,
+            scroll: 0,
+        };
+        let names = names_key("Song", "Artist");
+        for view in [V_STANDARD, V_BIG_ART] {
+            let w = was(view, false);
+            assert!(Snap { names, second: 2, ..w }.minor(&w, false), "view {view}: the art stays");
+            assert!(!Snap { names, art: 8, ..w }.minor(&w, false), "view {view}: other art");
+        }
+        // An album's next track (2026-12-24, on the player: three loads of
+        // the same cover at each song change, with the placeholder between
+        // them): Standard shows its names and place, Big art only the art.
+        let next = |w: Snap| Snap { names, track: 2, qpos: 1, second: 0, ..w };
+        let w = was(V_STANDARD, false);
+        assert!(!next(w).minor(&w, false));
+        let w = was(V_BIG_ART, false);
+        assert!(next(w).minor(&w, false));
+        assert!(!Snap { art: 8, ..next(w) }.minor(&w, false));
+        assert!(!Snap { overlay: true, ..next(w) }.minor(&w, false));
+        // From and to the idle screen.
+        assert!(!Snap { track: 0, ..w }.minor(&w, false));
+        assert!(!w.minor(&Snap { track: 0, ..w }, false));
+        // Drawn over the art, or the whole view: all again.
+        let w = was(V_BIG_ART, true);
+        assert!(!Snap { names, ..w }.minor(&w, false));
+        assert!(!Snap { names, overlay: false, ..w }.minor(&w, false));
+        assert!(Snap { second: 2, ..w }.minor(&w, false));
+        let w = was(V_STANDARD, false);
+        assert!(!Snap { names, ..w }.minor(&w, true));
+        assert!(Snap { second: 2, ..w }.minor(&w, true));
+    }
+
+    /// Regression (2026-12-24, seen on the player): a skip in Big art
+    /// showed the placeholder, the cover under the title band, the
+    /// placeholder again when the band went, and the cover again.
+    #[test]
+    fn regress_big_art_skip_shows_no_placeholder() {
+        let shown = PicState::Shown(crate::services::PicInfo { width: 1, height: 1, ..Default::default() });
+        let mut c = Cover::default();
+        assert!(c.wants(1, false));
+        c.answer(1, PicState::Pending);
+        assert!(!c.wants(1, false), "asked for once");
+        assert!(c.finish(shown) && !c.wants(1, false));
+        // A key: the band over the cover; then only its progress line.
+        assert_eq!(c.band(true, true), Band::Dim);
+        assert_eq!(c.band(true, false), Band::Progress);
+        assert!(!c.wants(1, true));
+        // The next track: its names on an opaque band, the old cover held
+        // until the new one is there.
+        assert_eq!(c.band(true, true), Band::Flat);
+        assert!(c.wants(2, true));
+        c.answer(2, PicState::Pending);
+        assert_eq!(c.held, 1);
+        // Another key drops the load: asked for again, still no placeholder.
+        assert!(!c.finish(PicState::Pending));
+        assert!(c.held == 1 && c.wants(2, true));
+        c.answer(2, PicState::Pending);
+        assert!(c.finish(shown));
+        assert_eq!((c.held, c.band(true, false)), (2, Band::Dim));
+        // The band goes: loaded again under it, held throughout.
+        assert_eq!(c.band(false, false), Band::Keep);
+        assert!(c.wants(2, false));
+        c.answer(2, PicState::Pending);
+        assert_eq!(c.held, 2);
+        assert!(c.finish(shown) && !c.wants(2, false));
+        // The next track while its cover is made (2026-12-24, on the player:
+        // the placeholder for that time): the last art is still published.
+        // Its cover stays, and is not loaded again under the new names.
+        c.band(true, true);
+        assert_eq!(c.band(true, true), Band::Flat);
+        assert!(c.held == 2 && !c.wants(2, true));
+        // An album's next track with the same art: once the band goes.
+        assert!(c.wants(2, false));
+        // Art that cannot be shown: the placeholder, not asked for forever.
+        c.answer(3, PicState::Pending);
+        assert!(!c.finish(PicState::Nothing));
+        assert!(c.held == 0 && !c.wants(3, false) && c.wants(4, false));
+    }
 
     /// Settings › Playback › Seek step (VER-13): the first steps of a held
     /// Prev/Next are the setting's; the ladder goes up from there to 30 s.

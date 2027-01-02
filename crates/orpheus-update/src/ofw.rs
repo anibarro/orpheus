@@ -168,11 +168,7 @@ pub fn check(ofw: &[u8], slot_hdr: &[u8]) -> Result<(Header, SlotHeader), Error>
         return Err(Error::BuildId);
     }
     let end = |off: u32, len: u32| off.checked_add(len).filter(|&e| e <= h.image_len);
-    let pages = s
-        .code_pages
-        .checked_add(s.rodata_pages)
-        .and_then(|n| n.checked_mul(slot::PAGE_SIZE))
-        .ok_or(Error::Bounds)?;
+    let pages = s.store_pages().and_then(|n| n.checked_mul(slot::PAGE_SIZE)).ok_or(Error::Bounds)?;
     let ok = s.load_addr == LOAD_ADDR
         && s.resident_len > 0
         && s.resident_len <= RESIDENT_MAX
@@ -182,7 +178,10 @@ pub fn check(ofw: &[u8], slot_hdr: &[u8]) -> Result<(Header, SlotHeader), Error>
         && end(s.resident_off, s.resident_len).is_some()
         && s.pages_off >= SLOT_HEADER_SECTOR
         && s.pages_off.is_multiple_of(SLOT_HEADER_SECTOR)
-        && end(s.pages_off, pages).is_some();
+        && end(s.pages_off, pages).is_some()
+        && (s.overlay_len == 0
+            || s.overlay_len <= slot::PAGE_SIZE
+                && s.overlay_off().and_then(|at| end(at, s.overlay_len)).is_some());
     if !ok {
         return Err(Error::Bounds);
     }
@@ -203,6 +202,20 @@ pub(crate) mod tests {
         assert_eq!(o.image_len as usize, img.len());
         assert_eq!(s.resident_len, 0x2345);
         assert_eq!(changes(&h), "Faster start\nUpdate screen");
+    }
+
+    #[test]
+    fn a_long_change_list_is_cut_between_characters() {
+        // The 256 bytes end inside the two bytes of an e acute.
+        let mut text = std::string::String::from("x");
+        while text.len() < 2 * CHANGES_MAX {
+            text.push('\u{e9}');
+        }
+        let img = image(1, 0x1800, 1);
+        let h = ofw_header(&img, "1.0", &text);
+        assert!(check(&h, &img[..128]).is_ok());
+        assert_eq!(changes(&h), &text[..CHANGES_MAX - 1]);
+        assert_eq!(h[HEADER_SIZE - 1], 0);
     }
 
     #[test]
@@ -244,6 +257,9 @@ pub(crate) mod tests {
             SlotHeader { load_addr: 0x0010_2000, ..base },
             SlotHeader { code_pages: 9, ..base },
             SlotHeader { code_pages: u32::MAX, ..base },
+            // An overlay behind the image's end; one of more than a page.
+            SlotHeader { overlay_len: 4, ..base },
+            SlotHeader { code_pages: 0, overlay_len: slot::PAGE_SIZE + 4, ..base },
             SlotHeader { layout: slot::LAYOUT_DUAL, ..base },
         ];
         for (i, s) in bad.iter().enumerate() {
@@ -251,6 +267,9 @@ pub(crate) mod tests {
             assert!(matches!(r, Err(Error::Bounds | Error::Layout)), "case {i}: {r:?}");
         }
         assert_eq!(check(&rebuild(&o), &[0u8; 128]), Err(Error::SlotHeader));
+        // The last page as an overlay's (02 §3.8).
+        let s = SlotHeader { code_pages: base.code_pages - 1, overlay_len: 4_132, ..base };
+        assert!(check(&rebuild(&o), &s.to_bytes()).is_ok());
     }
 
     #[test]

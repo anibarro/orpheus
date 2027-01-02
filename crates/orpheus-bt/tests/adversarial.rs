@@ -3,7 +3,7 @@
 //! committed seed of the crate's fuzz targets swept (`sweep` in
 //! `tests/adversarial.rs`: cut at every byte of its head and at spread
 //! points beyond, every head byte damaged, 16/32-bit fields at
-//! 0/1/max−1/max at every head offset in both byte orders) through the
+//! their edge values at every head offset in both byte orders) through the
 //! fuzz bodies, whose oracles are in `fuzz/src/lib.rs` and
 //! `docs/verification/baseline-2026-11.md` §8.1.
 

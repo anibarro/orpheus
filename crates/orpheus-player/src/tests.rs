@@ -50,6 +50,9 @@ struct Sim {
     cur: Option<(u32, u64, u64)>,
     prefetched: Option<u32>,
     reader_end_sent: bool,
+    /// The next track is asked for when so many frames are left to decode
+    /// (0: when the reader is at the file's end).
+    lead: u64,
     paused: bool,
     stopped: bool,
     /// Played ranges: (item, start, end), merged when contiguous.
@@ -67,6 +70,7 @@ impl Sim {
             cur: None,
             prefetched: None,
             reader_end_sent: false,
+            lead: 0,
             paused: false,
             stopped: true,
             played: Vec::new(),
@@ -178,7 +182,10 @@ impl Sim {
             left -= n;
             self.run(p, st, Event::Position { frame: dec });
             self.run(p, st, Event::Tick { ms: (n * 1000 / u64::from(RATE)) as u32 });
-            if read == len && !self.reader_end_sent && self.cur.is_some_and(|c| c.0 == item) {
+            if (read == len || len - dec <= self.lead)
+                && !self.reader_end_sent
+                && self.cur.is_some_and(|c| c.0 == item)
+            {
                 self.reader_end_sent = true;
                 self.run(p, st, Event::ReaderAtEnd);
             }
@@ -270,6 +277,40 @@ fn next_prev_seek() {
     assert_eq!(p.state(), State::Stopped);
 }
 
+/// 2026-12-26 (by review): a track given up after it was opened ("decoder too
+/// slow", a rate refused in its first second) did not count as a failure in
+/// a row, so a repeated folder of such files was gone through for ever.
+#[test]
+fn regress_refused_tracks_repeated_for_ever() {
+    let lens = [441_000u64; 3];
+    let (mut p, mut st, mut sim) = setup(&lens);
+    sim.run(&mut p, &mut st, cmd(Command::Repeat(Repeat::All)));
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 1, len: 3, start: 0 }));
+    let mut n = 0;
+    while p.state() == State::Playing {
+        sim.play(&mut p, &mut st, 20_000);
+        sim.run(&mut p, &mut st, Event::DecoderFailed);
+        n += 1;
+        assert!(n <= 3, "goes on");
+    }
+    assert_eq!((n, p.state()), (3, State::Stopped));
+    // One that plays in between: never stopped.
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 1, len: 3, start: 0 }));
+    for _ in 0..10 {
+        for refused in [true, true, false] {
+            assert_eq!(p.state(), State::Playing);
+            let item = p.current().unwrap().item;
+            if refused {
+                sim.play(&mut p, &mut st, 20_000);
+                sim.run(&mut p, &mut st, Event::DecoderFailed);
+            } else {
+                sim.play(&mut p, &mut st, 441_000);
+            }
+            assert_ne!(p.current().unwrap().item, item);
+        }
+    }
+}
+
 #[test]
 fn broken_tracks_are_skipped_and_all_broken_stops() {
     let lens = [2000u64; 5];
@@ -284,6 +325,88 @@ fn broken_tracks_are_skipped_and_all_broken_stops() {
     sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 1, len: 5, start: 0 }));
     assert_eq!(p.state(), State::Stopped);
     assert!(sim.opens.len() <= 5);
+}
+
+/// 2026-12-26 (owner's use, seen on the player): the last song came back
+/// paused and its decoder kept the memory an EPUB is prepared in: "Stop the
+/// music to prepare this book." with nothing sounding. The decoder goes
+/// ([`Player::let_go`]); the player shows the same and plays on from there.
+#[test]
+fn regress_a_paused_song_kept_a_book_from_being_prepared() {
+    let lens = [2_000_000u64, 90 * 60 * 44_100, 700_000];
+    let (mut p, mut st, mut sim) = setup(&lens);
+    assert!(!p.let_go(), "nothing is loaded");
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 5, len: 3, start: 0 }));
+    sim.play(&mut p, &mut st, 100_000);
+    assert!(!p.let_go(), "it plays");
+    sim.run(&mut p, &mut st, cmd(Command::AbPoint));
+    sim.play(&mut p, &mut st, 300_000);
+    sim.run(&mut p, &mut st, cmd(Command::AbPoint));
+    sim.run(&mut p, &mut st, cmd(Command::SeekMs(5_000)));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    let before = (p.current(), p.ab(), p.state(), p.len(), p.queue_id());
+    // The firmware ends the file: nothing is open.
+    let go = |p: &mut Player, sim: &mut Sim| {
+        assert!(p.let_go() && p.parked());
+        sim.cur = None;
+        sim.prefetched = None;
+    };
+    go(&mut p, &mut sim);
+    assert_eq!((p.current(), p.ab(), p.state(), p.len(), p.queue_id()), before);
+    // A seek meanwhile moves the place, nothing is to be done for it.
+    let mut out = Actions::default();
+    p.handle(cmd(Command::SeekByMs(1_000)), &mut st, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(p.current().unwrap().frame, 6 * 44_100);
+    let opens = sim.opens.len();
+    sim.run(&mut p, &mut st, cmd(Command::Toggle));
+    assert_eq!((p.state(), p.parked()), (State::Playing, false));
+    assert_eq!((sim.opens.len(), sim.cur), (opens + 1, Some((0, 264_600, 264_600))));
+    // The section goes on: from its end back to its start.
+    assert_eq!(p.ab(), (Some(100_000), Some(400_000)));
+    sim.play(&mut p, &mut st, 135_400);
+    assert_eq!(sim.cur.unwrap().1, 100_000);
+    sim.run(&mut p, &mut st, cmd(Command::AbClear));
+    // Next while it is let go: the next track, paused as before.
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::Next));
+    assert_eq!((p.state(), p.parked(), sim.cur), (State::Paused, false, Some((1, 0, 0))));
+    // A long file taken back to its start stays there (its automatic
+    // bookmark does not count: nobody opened it anew).
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    sim.play(&mut p, &mut st, 60 * 44_100);
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::SeekMs(0)));
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    assert_eq!(sim.cur, Some((1, 0, 0)));
+    // Stop, a new queue, a failed open: as ever.
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::Stop));
+    assert_eq!((p.state(), p.parked()), (State::Stopped, false));
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 5, len: 3, start: 0 }));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.broken = std::vec![0];
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    assert_eq!((p.state(), p.current().unwrap().item), (State::Playing, 1));
+    // A track outside the queue comes back as such.
+    sim.broken.clear();
+    let t = p.current().unwrap().track.unwrap();
+    sim.run(&mut p, &mut st, cmd(Command::AddBookmark));
+    sim.run(&mut p, &mut st, cmd(Command::JumpTo(2)));
+    sim.run(&mut p, &mut st, cmd(Command::GotoBookmark(0)));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    let mut out = Actions::default();
+    p.handle(cmd(Command::Play), &mut st, &mut out);
+    let frame = p.current().unwrap().frame;
+    assert_eq!(
+        out.iter().collect::<Vec<_>>(),
+        [Action::OpenTrack { track: t, start_frame: frame, paused: false }]
+    );
 }
 
 #[test]
@@ -625,4 +748,129 @@ fn auto_bookmark_continues_long_files() {
     sim.run(&mut p, &mut st, cmd(Command::Play));
     sim.play(&mut p, &mut st, 3 * u64::from(RATE));
     assert_eq!(p.auto_marks().get(t3), None, "played to its end");
+}
+
+/// A track of a CUE sheet starts at its place in the file
+/// ([`Command::StartAt`]). 2026-12-25, found while merging WavPack and
+/// APE: the place was a `SeekMs` sent after the queue, so when the file
+/// could not be played ("APE level too high") the *next* track started
+/// there; and a sheet's first track (place 0) of a long disc image began
+/// where the image had been left.
+#[test]
+fn regress_a_cue_tracks_place_is_only_its_own() {
+    let long = 60 * 60 * u64::from(RATE);
+    let start = |broken: bool, kept: bool, ms: u32| {
+        let (mut p, mut st, mut sim) = setup(&[long, 300_000]);
+        if kept {
+            sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 1, len: 2, start: 0 }));
+            sim.play(&mut p, &mut st, 120 * u64::from(RATE));
+            sim.run(&mut p, &mut st, cmd(Command::Pause));
+            assert_eq!(p.auto_marks().get(track(0)), Some(120 * RATE));
+        }
+        if broken {
+            sim.broken.push(0);
+        }
+        // The firmware's order: both before the file is opened.
+        let mut out = Actions::default();
+        p.handle(cmd(Command::PlayQueue { id: 2, len: 2, start: 0 }), &mut st, &mut out);
+        p.handle(cmd(Command::StartAt(ms)), &mut st, &mut out);
+        sim.played.clear();
+        for a in out.iter() {
+            if let Some(e) = sim.act(a) {
+                sim.run(&mut p, &mut st, e);
+            }
+        }
+        sim.play(&mut p, &mut st, 1000);
+        sim.played[0]
+    };
+    let at = 60 * u64::from(RATE);
+    for kept in [false, true] {
+        assert_eq!(start(false, kept, 60_000), (0, at, at + 1000), "kept: {kept}");
+        assert_eq!(start(false, kept, 0), (0, 0, 1000), "kept: {kept}");
+        assert_eq!(start(true, kept, 60_000), (1, 0, 1000), "skipped, kept: {kept}");
+    }
+}
+
+/// The next track is asked for 40 s before the join (`chore::AHEAD_MS`), so
+/// everything a user does falls between the two: a random walk over all of
+/// it. What is read ahead is always the track the player goes on with
+/// (`Sim::act` and `Sim::play` compare them at every gapless join), a resume
+/// record is always of the track that plays, and a restart opens that one.
+#[test]
+fn anything_may_happen_between_the_asking_and_the_join() {
+    let lens: Vec<u64> = [90, 20, 200, 41, 3, 60, 130].map(|s| s * u64::from(RATE)).to_vec();
+    let n = lens.len() as u32;
+    let (mut joins, mut dropped) = (0, 0);
+    for seed in 1..=60u32 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9);
+        let mut rnd = move |n: u32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x % n
+        };
+        let (mut p, mut st, mut sim) = setup(&lens);
+        sim.lead = 40 * u64::from(RATE);
+        sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 7, len: n, start: 0 }));
+        for _ in 0..300 {
+            let had = sim.prefetched;
+            let c = match rnd(18) {
+                0 => Command::Next,
+                1 => Command::Prev,
+                2 => Command::JumpTo(rnd(n)),
+                3 => Command::SeekMs(0),
+                4 => Command::SeekMs(rnd(200_000)),
+                5 => Command::SeekByMs(-10_000),
+                6 => Command::Shuffle(rnd(2) == 0),
+                7 | 8 => Command::Repeat([Repeat::Off, Repeat::One, Repeat::All][rnd(3) as usize]),
+                9 => Command::SleepAfterTrack,
+                10 => Command::Gapless(rnd(4) > 0),
+                11 => Command::Pause,
+                // A file on the card changed (`next_check` in the firmware).
+                12 => {
+                    if sim.prefetched.is_some() {
+                        sim.run(&mut p, &mut st, cmd(Command::Gapless(false)));
+                        assert_eq!(sim.prefetched, None);
+                    }
+                    Command::Gapless(true)
+                }
+                // The player starts anew, and goes on where it was.
+                13 => {
+                    sim.run(&mut p, &mut st, Event::Shutdown);
+                    let was = p.current();
+                    let state = p.state();
+                    p = Player::new(Config::default(), &mut st);
+                    sim.cur = None;
+                    sim.prefetched = None;
+                    let mut out = Actions::default();
+                    let r = p.saved();
+                    if matches!(state, State::Playing | State::Paused) {
+                        let (r, was) = (r.expect("a resume record"), was.expect("a track"));
+                        assert_eq!((r.track, r.frame), (was.track, was.frame), "seed {seed}");
+                        p.resume(7, n, true, &mut out);
+                        for a in out.iter() {
+                            if let Some(e) = sim.act(a) {
+                                sim.run(&mut p, &mut st, e);
+                            }
+                        }
+                        assert_eq!(sim.cur.map(|c| c.0), Some(was.item), "seed {seed}");
+                    }
+                    Command::Play
+                }
+                _ => Command::Play,
+            };
+            sim.run(&mut p, &mut st, cmd(c));
+            dropped += u32::from(had.is_some() && sim.prefetched.is_none());
+            if sim.stopped {
+                sim.run(&mut p, &mut st, cmd(Command::JumpTo(rnd(n))));
+            }
+            let before = sim.opens.len();
+            sim.play(&mut p, &mut st, u64::from(rnd(30)) * u64::from(RATE));
+            joins += sim.opens[before..].iter().filter(|o| o.1).count();
+            if let (Some(c), Some(s)) = (p.current(), sim.cur) {
+                assert_eq!(c.item, s.0, "seed {seed}: the player and the decoder at different tracks");
+            }
+        }
+    }
+    assert!(joins > 500 && dropped > 500, "{joins} joins, {dropped} dropped");
 }

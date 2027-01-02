@@ -1,0 +1,26 @@
+# Camera shutter release through docs/hardware/shutter-release.md.
+# NOT BUILT OR TRIED BY ANYONE YET.
+name Camera shutter
+adapter shutter-release.md (tone detector + transistor)
+level -6
+
+# Left: shutter. Right: focus (half-pressed).
+toggle "Focus" right tone 10kHz
+button "Shoot" left pulse 200ms tone 10kHz
+
+sequence "Focus, shoot"
+  on "Focus"
+  wait 800ms
+  press "Shoot"
+  wait 300ms
+end
+
+sequence "Every 10 s, 100x" repeat 100
+  press "Shoot"
+  wait 10s
+end
+
+sequence "Every minute" repeat forever
+  press "Shoot"
+  wait 1min
+end

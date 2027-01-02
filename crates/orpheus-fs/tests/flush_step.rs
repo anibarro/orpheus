@@ -49,7 +49,7 @@ fn scenario(fmt: Fmt) {
         let mut c = cache();
         let disk = RamDisk::load(img).unwrap();
         let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).expect("mount");
-        vol.set_walk_cache(Box::leak(Box::new(orpheus_fs::WalkCache::EMPTY)));
+        vol.set_walk_cache(keep(Box::new(orpheus_fs::WalkCache::EMPTY)));
         vol.set_time(orpheus_fs::DateTime::from_fat(0x5B79, 0x6000, 0));
         block_on(vol.create_dir("/.orpheus")).unwrap();
         block_on(vol.create_dir("/.orpheus/games")).unwrap();

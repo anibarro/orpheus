@@ -11,7 +11,7 @@ use orpheus_books::files::{BookState, LibRecord};
 use orpheus_books::inflate::{Inflate, SCRATCH};
 use orpheus_books::layout::{Liner, Pager, Paginator};
 use orpheus_books::opf::Doc;
-use orpheus_books::shelf::{Book, Books, Desk, Library, Shelf, WINDOW};
+use orpheus_books::shelf::{Book, Books, Desk, Library, Shelf, StepMem, WINDOW};
 use orpheus_books::xhtml::Xhtml;
 use orpheus_books::zip::{CdWalk, Name};
 
@@ -23,7 +23,8 @@ fn ram_figures() {
         ("  Book (text window, contents window, index cache, state)", size_of::<Book>()),
         ("  Library (sort order, row window)", size_of::<Library>()),
         ("  BookState (position, 12 bookmarks)", size_of::<BookState>()),
-        ("Desk (the card side: the work, files, I/O buffer)", size_of::<Desk>()),
+        ("Desk (the card side: the work, files)", size_of::<Desk>()),
+        ("StepMem (lent for a step)", size_of::<StepMem>()),
         ("Converter (decoder, parser, writer)", size_of::<Converter>()),
         ("MetaReader (library search)", size_of::<MetaReader>()),
         ("Paginator", size_of::<Paginator>()),
@@ -60,9 +61,16 @@ fn ram_figures() {
     // buffer and a directory entry, which were the step future's: 5,464
     // -> 2,600 B, `tests/shelf.rs`); the search's directory entry is the
     // desk's (-840 B in all).
-    assert!(size_of::<Books>() <= 13_248, "{} B", size_of::<Books>());
-    assert!(size_of::<Shelf>() <= 5_504, "{} B", size_of::<Shelf>());
-    assert!(size_of::<Desk>() <= 7_744, "{} B", size_of::<Desk>());
+    // BOOK-3 (2026-12-25): the reading state is no longer held twice (a
+    // state to write stays in the book): the model 5,476 -> 5,056 B.
+    // 2026-12-30: 12,800 -> 12,808 B. The place in a book is saved whole or
+    // not at all, in steps (`Volume::save_step`): how far it is stays in the
+    // desk, 8 B more.
+    assert!(size_of::<Books>() <= 12_808, "{} B", size_of::<Books>());
+    assert!(size_of::<Shelf>() <= 5_072, "{} B", size_of::<Shelf>());
+    assert!(size_of::<Desk>() <= 5_840, "{} B", size_of::<Desk>());
+    // It has to fit the 2 KiB beside a decoder (`pool::SPARE`), aligned.
+    assert!(size_of::<StepMem>() + 4 <= 2048, "{} B", size_of::<StepMem>());
     assert!(size_of::<Epub>() <= 2_944, "{} B", size_of::<Epub>());
     assert!(size_of::<Liner>() + size_of::<Pager>() <= 160, "{} B", size_of::<Liner>() + size_of::<Pager>());
 }

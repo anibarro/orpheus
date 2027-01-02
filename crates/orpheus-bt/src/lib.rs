@@ -24,6 +24,7 @@ pub mod driver;
 pub mod frame;
 pub mod link;
 pub mod proto;
+pub mod responder;
 pub mod restricted;
 pub mod transmitter;
 

@@ -9,10 +9,12 @@
 //! window holds, the file is treated as ending there: the parsers finish
 //! with what they have. The stream length (duration) is taken from the
 //! bytes after the leading tags when the format makes that cheap
-//! ([`crate::length::duration_ms`]).
+//! ([`crate::length::duration_ms`]); of an Ogg file only this is read, from its
+//! last page ([`orpheus_ogg::length`]).
 
 use orpheus_audio::probe::id3v2_len;
 use orpheus_audio::{ByteSource, Format, SeekSource, SourceError, View};
+use orpheus_ogg::length::{Found, Length, WINDOW};
 
 use crate::{MetaStep, Opts, TagReader, Tags};
 
@@ -147,6 +149,12 @@ impl Win<'_> {
             let k = (self.len - from) as usize;
             if k <= self.buf.len() && k >= n + (pos - from) as usize {
                 return match r.read(from, &mut self.buf[..k])? {
+                    Some(got) if from + (got as u64) < pos => {
+                        // The file ends before the read position.
+                        (self.start, self.lo, self.hi) = (pos, 0, 0);
+                        self.len = from + got as u64;
+                        Ok(false)
+                    }
                     Some(got) => {
                         self.start = from;
                         self.lo = (pos - from) as usize;
@@ -186,6 +194,26 @@ impl Win<'_> {
     }
 }
 
+/// The playing time of an Ogg file: its start and its last page. The budget is for
+/// tags, of which none are read here: one read each for nearly every file,
+/// more only for a last page of up to 64 KiB (one second at 500 kbit/s).
+#[inline(never)]
+fn ogg_ms<R: ReadAt>(r: &mut Reader<'_, R>, len: u64, buf: &mut [u8]) -> Result<Option<u32>, R::Error> {
+    r.budget.bytes = r.budget.bytes.saturating_mul(6);
+    r.budget.reads = r.budget.reads.saturating_mul(2);
+    let window = buf.len().min(WINDOW);
+    let first = window.min(r.budget.first as usize).min(usize::try_from(len).unwrap_or(WINDOW));
+    let Some(got) = r.read(0, &mut buf[..first])? else { return Ok(None) };
+    let Some(mut l) = Length::new(View::new(&buf[..got], &[]), len, window) else { return Ok(None) };
+    loop {
+        let n = window.min(usize::try_from(len.saturating_sub(l.at())).unwrap_or(window));
+        let Some(got) = r.read(l.at(), &mut buf[..n])? else { return Ok(None) };
+        if let Found::Frames(f) = l.window(&buf[..got], len) {
+            return Ok(f.and_then(|f| crate::length::ms(f, l.rate())));
+        }
+    }
+}
+
 /// Read the tags of a file of `len` bytes into `tags` through `window`
 /// (≥ 4.5 KiB reads every unit the parsers may ask for at once; less
 /// cuts large picture headers short). Errors of `file` abort the read.
@@ -199,6 +227,11 @@ pub fn read_budgeted<R: ReadAt>(
     tags: &mut Tags,
 ) -> Result<ReadInfo, R::Error> {
     let mut r = Reader { file, budget, info: ReadInfo::default() };
+    if matches!(format, Format::Ogg(_)) {
+        // (Its tags are not read yet: nothing of them is cut.)
+        let duration_ms = ogg_ms(&mut r, len, window)?;
+        return Ok(ReadInfo { duration_ms, truncated: false, ..r.info });
+    }
     let mut w = Win { buf: window, start: 0, lo: 0, hi: 0, len, cut: false };
     let first = (budget.first as usize).min(w.buf.len());
     if !w.fill(&mut r, 1.min(len as usize), first)? && len > 0 {
@@ -221,18 +254,28 @@ pub fn read_budgeted<R: ReadAt>(
     let mut reader = TagReader::new(format, opts);
     for _ in 0..4096 {
         match reader.step(&mut w, tags) {
-            Ok(MetaStep::Done) | Err(_) => break,
-            Ok(MetaStep::Continue) => {}
-            Ok(MetaStep::NeedData(n)) => {
+            MetaStep::Done => break,
+            MetaStep::Continue => {}
+            MetaStep::NeedData(n) => {
                 if w.cut || !w.fill(&mut r, n, 0)? {
                     w.cut = true;
                 }
             }
         }
     }
+    duration = duration.or(reader.duration_ms());
     // A long leading tag: one more read just after it.
     if duration.is_none()
-        && matches!(format, Format::Mpeg | Format::Flac | Format::Wav | Format::Aiff)
+        && matches!(
+            format,
+            Format::Mpeg
+                | Format::Flac
+                | Format::Wav
+                | Format::Aiff
+                | Format::Mp4
+                | Format::WavPack
+                | Format::Ape
+        )
         && lead < len
         && first_hi < len
         && first_hi.saturating_sub(lead) < LENGTH_HEAD as u64
@@ -327,5 +370,37 @@ mod tests {
         let mut tags = Tags::default();
         let info = read(&f, Budget { bytes: 4096, reads: 1, first: 4096 }, &mut tags);
         assert!(info.truncated && info.reads == 1 && tags.title.is_empty(), "{info:?}");
+    }
+
+    /// A file shorter than its directory entry says (a cluster chain cut by
+    /// a pulled card): `said` is what the entry says.
+    fn read_short(f: &[u8], said: u64, format: Format, win: usize) -> (Tags, ReadInfo) {
+        let mut tags = Tags::default();
+        let mut w = std::vec![0u8; win];
+        let b = Budget::default();
+        let i = read_budgeted(&mut Mem(f), said, format, Opts::default(), &mut w, b, &mut tags).unwrap();
+        (tags, i)
+    }
+
+    /// VER-2, 2026-12-26: when the end of the file was not where the entry
+    /// says, the read position came to lie behind the bytes read: the next
+    /// look at them took a length below zero.
+    #[test]
+    fn regress_a_file_shorter_than_its_entry() {
+        let f = mp3(1000, false);
+        for cut in [0, 1, 9, 10, 600, 4096, 5000, f.len() - 700, f.len() - 100, f.len() - 1] {
+            for more in [1u64, 127, 128, 200, 511, 512, 900, 1024, 5000, 1 << 31] {
+                for win in [512, 1024, 4608] {
+                    for format in [Format::Mpeg, Format::Flac, Format::Wav, Format::Aiff, Format::Mp4] {
+                        let (_, i) = read_short(&f[..cut], cut as u64 + more, format, win);
+                        assert!(i.bytes <= 16 * 1024 && i.reads <= 8, "{cut} {more} {win}: {i:?}");
+                    }
+                }
+                if cut >= 4096 {
+                    let (t, _) = read_short(&f[..cut], cut as u64 + more, Format::Mpeg, 4608);
+                    assert_eq!((t.title.as_str(), t.album.as_str()), ("Title", "Album"));
+                }
+            }
+        }
     }
 }

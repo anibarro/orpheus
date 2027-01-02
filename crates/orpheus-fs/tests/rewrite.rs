@@ -1,4 +1,4 @@
-//! `Volume::rewrite` (a file's content replaced inside its own clusters),
+//! `Volume::rewrite` (a file's content written over in its one sector),
 //! the next-free hint left by a free, and `Volume::find_free_step` (the
 //! allocation search in bounded stretches). The player's games saves,
 //! 2026-11-25: a truncating open freed the save's cluster and the write
@@ -28,7 +28,7 @@ where
     D::Error: core::fmt::Debug,
 {
     let mut vol = block_on(Volume::mount(disk, c, MountOptions::default())).expect("mount");
-    vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+    vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
     vol.set_time(orpheus_fs::DateTime::from_fat(0x5B79, 0x6000, 0));
     vol
 }
@@ -107,8 +107,8 @@ fn finish(vol: Volume<'_, RamDisk>, img: &std::path::Path, fmt: Fmt) {
 }
 
 /// In place: the same cluster, no data sector read, nothing allocated;
-/// a size that needs another cluster count is refused untouched and
-/// written the usual way.
+/// what a power cut could leave between old and new (another length, more
+/// than a sector) is refused, untouched.
 #[test]
 fn rewrite_in_place() {
     for fmt in FMTS {
@@ -119,9 +119,9 @@ fn rewrite_in_place() {
         let mut c = cache();
         let mut vol = vol_on(disk, &mut c);
         games_dirs(&mut vol);
-        put(&mut vol, SAVE, &bytes(300, 0));
-        let first = first_cluster(&mut vol, SAVE);
         for (i, len) in [487usize, 12, 512, 300, 511].into_iter().enumerate() {
+            put(&mut vol, SAVE, &bytes(len, 0));
+            let first = first_cluster(&mut vol, SAVE);
             let data = bytes(len, i + 1);
             let (done, r, w) = rewrite(&mut vol, SAVE, &data);
             assert!(done, "{}: {len} B not in place", fmt.label());
@@ -136,24 +136,15 @@ fn rewrite_in_place() {
             assert_eq!(read(&mut vol, SAVE), data, "{}: {len} B", fmt.label());
             assert_eq!(first_cluster(&mut vol, SAVE), first, "{}: moved", fmt.label());
         }
-        // 1,200 B: three 512 B clusters (FAT here), still one on exFAT.
-        let big = bytes(1200, 9);
-        let before = read(&mut vol, SAVE);
-        let (done, ..) = rewrite(&mut vol, SAVE, &big);
-        assert_eq!(done, fmt.is_exfat(), "{}", fmt.label());
-        if !done {
-            assert_eq!(read(&mut vol, SAVE), before, "{}: refused, yet changed", fmt.label());
-            put(&mut vol, SAVE, &big);
+        for (old, new) in
+            [(300, 301), (300, 299), (300, 0), (300, 1200), (1200, 300), (1200, 1200), (513, 513)]
+        {
+            let before = bytes(old, 9);
+            put(&mut vol, SAVE, &before);
+            let at = format!("{}: {old} B, then {new}", fmt.label());
+            assert_eq!(rewrite(&mut vol, SAVE, &bytes(new, 10)), (false, 0, 0), "{at}");
+            assert_eq!(read(&mut vol, SAVE), before, "{at}: refused, yet changed");
         }
-        assert_eq!(read(&mut vol, SAVE), big);
-        // Back to one cluster: refused on FAT (three held), done on exFAT.
-        let small = bytes(100, 10);
-        let (done, ..) = rewrite(&mut vol, SAVE, &small);
-        assert_eq!(done, fmt.is_exfat(), "{}", fmt.label());
-        if !done {
-            put(&mut vol, SAVE, &small);
-        }
-        assert_eq!(read(&mut vol, SAVE), small);
         // An empty file has no cluster to write into.
         put(&mut vol, "/.orpheus/games/empty.sav", &[]);
         assert!(!rewrite(&mut vol, "/.orpheus/games/empty.sav", b"x").0);
@@ -251,8 +242,7 @@ fn find_free_in_steps() {
 }
 
 /// Power cut during a rewrite (and its close), after every write count:
-/// the file is the old one, the new one, or the new bytes under the old
-/// length; the volume needs no repair (fsck finds at most the dirty flag).
+/// the file is the old one or the new one; the volume needs no repair (fsck finds at most the dirty flag).
 #[test]
 fn rewrite_power_cut() {
     for fmt in FMTS {
@@ -260,7 +250,7 @@ fn rewrite_power_cut() {
             continue;
         }
         let (img, disk) = fresh(fmt, "cut");
-        let (old, new) = (bytes(300, 1), bytes(480, 2));
+        let (old, new) = (bytes(480, 1), bytes(480, 2));
         let base = {
             let mut c = cache();
             let mut vol = vol_on(disk, &mut c);
@@ -294,9 +284,7 @@ fn rewrite_power_cut() {
             } else if got == new {
                 "new"
             } else {
-                assert_eq!(got.len(), old.len(), "{}: cut at {n}: size", fmt.label());
-                assert_eq!(got, new[..old.len()], "{}: cut at {n}: content", fmt.label());
-                "new bytes, old length"
+                panic!("{}: cut at {n}: neither", fmt.label())
             };
             seen.insert(what);
             let disk = vol.into_device();

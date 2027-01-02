@@ -174,6 +174,10 @@ pub fn active() -> bool {
 /// Something for the card.
 #[must_use]
 pub fn due() -> bool {
+    #[cfg(feature = "meas")]
+    if crate::meas::due() {
+        return true;
+    }
     shared().due.load(Ordering::Acquire)
 }
 
@@ -299,42 +303,47 @@ pub fn test_command(rest: &[u8]) -> bool {
     } else if rest != t!(b"status") {
         return false;
     }
-    critical_section::with(|cs| {
-        if let Ok(l) = shared().log.borrow(cs).try_borrow() {
-            status_text(&l);
-        }
-    });
+    status_text();
     true
 }
 
-fn status_text(l: &Log) {
+fn status_text() {
+    // Only the values in the critical section, not the text (`audio::reply`).
+    let mut label = [0u8; drain::LABEL_MAX];
     let mut path = [0u8; 64];
-    let pl = if l.file == 0 { 0 } else { file_path_of(l, &mut path) };
+    let (on, ending, stay, file, written, pending, lost, ll, pl) = with(|l| {
+        for (o, &c) in label.iter_mut().zip(l.label()) {
+            *o = c;
+        }
+        let pl = if l.file == 0 { 0 } else { file_path_of(l, &mut path) };
+        let (pending, ending) = (l.pending(), l.ending().is_some());
+        (l.on(), ending, l.stay(), l.file, l.written, pending, l.lost, l.label().len(), pl)
+    });
     crate::audio::reply(|w| {
         w.s(t!(b"drain "))
-            .s(if !l.on() {
+            .s(if !on {
                 t!(b"off")
-            } else if l.ending().is_some() {
+            } else if ending {
                 t!(b"ending")
             } else {
                 t!(b"on")
             })
             .s(t!(b" label="))
-            .s(l.label())
+            .s(label.get(..ll).unwrap_or(&[]))
             .s(t!(b" file="));
-        if l.file == 0 {
+        if file == 0 {
             w.s(t!(b"(not yet)"));
         } else {
             w.s(path.get(..pl).unwrap_or(&[]));
         }
         w.s(t!(b" written="))
-            .u(u64::from(l.written))
+            .u(u64::from(written))
             .s(t!(b" pending="))
-            .u(l.pending() as u64)
+            .u(pending as u64)
             .s(t!(b" lost="))
-            .u(u64::from(l.lost))
+            .u(u64::from(lost))
             .s(t!(b" stay="))
-            .u(u64::from(l.stay()));
+            .u(u64::from(stay));
     });
 }
 

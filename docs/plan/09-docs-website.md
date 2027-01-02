@@ -150,6 +150,39 @@ the command-line path and offers the release files for download.
   install/update/restore through Chromium (Playwright with a WebUSB
   permission pre-grant) on the reference player.
 
+*As built (REL-1, owner's decision of 2026-12-30: the published website offers
+first install, update, backup and restore):*
+
+* **Four ways on the page**, the backup first. First install and restore have
+  a box of their own beside the risk in plain words, and then a question of
+  the browser. Every error ends with the next step (`site/install/advice.js`).
+* **The files** are those of the release `site/release.toml` names
+  (docs/dev/how-to/release.md), checked by the workflow and again by the page.
+  Without a release the page works with an `.ofw` file only and says so.
+* **From the original firmware** the first step needs a Linux computer
+  (`orpheus-recovery`, a file of the release): a page may not open the player
+  while it is a disk.
+
+*As built (WEB-3 / T-6, contributor anibarro's fork, reviewed in FORK-2):*
+
+* **Payloads of our own** (`fw/payloads/{monitor,norread,norwrite,norwrite0}`):
+  the ROM starts the monitor, which keeps the USB connection and runs the
+  others. Contracts: `orpheus_proto::{monitor,norread,norwrite,bootrec}`.
+* **Order of a first install**: compare the chip with the backup; stage 2;
+  sector 0; firmware into slot A, its header last; erase the rest. Sector 0 is
+  *not* last, on purpose: under the original boot record a half-overwritten
+  original firmware could hang, and no key forces USB recovery. With our
+  stages in first, every later cut ends in USB recovery. A restore goes the
+  other way: the body, sector 0, stage 2's sector.
+* **Refused before the first write**: a backup not of the original firmware,
+  of another player, or not chosen again from the disk; a damaged file
+  (checksum in its name); another flash chip; a write-protected one; the
+  recovery actions on a player without Orpheus' boot stages.
+* **What no check removes**: a boot record the ROM accepts and that then
+  hangs needs the case opened.
+* **Not built**: the switch from the original firmware to recovery mode in the
+  page (`orpheus-recovery` does it), and the run on the reference player.
+
 ## 6. Branding (Orpheus and the lyre)
 
 One brand source, `docs/brand/`, used by everything:

@@ -31,7 +31,8 @@ use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
-use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row, marquee_offset};
+use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row};
+use orpheus_ui::widgets::marquee::{Marquee, text_id as hash};
 use orpheus_ui::widgets::misc::{draw_big_value, draw_progress, draw_spinner};
 
 use super::RADIO_PRESETS;
@@ -109,6 +110,7 @@ fn note_text<const N: usize, const M: usize>(
         TapeNote::CardFull => (Str::TapeCardFullShort, Str::TapeCardFull),
         TapeNote::CardError => (Str::TapeCardErrorShort, Str::TapeCardError),
         TapeNote::NoCard => (Str::NoCard, Str::TapeNoCard),
+        TapeNote::Gaps => (Str::TapeGapsShort, Str::TapeGaps),
     };
     toast.push_str(l.get(s));
     line.push_str(l.get(long));
@@ -167,17 +169,12 @@ struct Shown {
     tape_s: u32,
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
 #[derive(Default)]
 pub struct RadioScreen {
     lang: Lang,
     shown: Option<Shown>,
-    /// Marquee of the text line: since when it shows this text, its
-    /// overflow, the offset drawn.
-    text_since: Instant,
+    /// The text line, its overflow, the offset drawn.
+    line: Marquee,
     text_over: i16,
     scroll: i16,
     spin: Option<u8>,
@@ -245,7 +242,7 @@ impl RadioScreen {
     fn draw_all<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, info: &RadioInfo, sh: &Shown) {
         let (w, _) = g.size();
         g.clear(Role::Bg);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
         let on = info.phase.is_on();
@@ -307,7 +304,11 @@ impl RadioScreen {
         if self.text_over > 0 || tape {
             let x = left - self.scroll;
             g.with_clip(r, |g| {
-                g.text(x, TEXT_Y, s, FontId::Ui, c);
+                if self.scroll > 0 {
+                    g.text(x, TEXT_Y, s, FontId::Ui, c);
+                } else {
+                    g.text_in(x, TEXT_Y, r.w, s, FontId::Ui, c, Align::Left);
+                }
             });
         } else {
             g.text_in(4, TEXT_Y, w - 8, s, FontId::Ui, c, Align::Center);
@@ -392,15 +393,17 @@ impl RadioScreen {
 
     fn ask_stop<S: Services + ?Sized>(&self, cx: &mut Cx<'_, S>) {
         let l = self.lang;
+        let (question, text, end) = super::tape_stop(cx.svc);
         let mut d = DialogSpec::confirm(
             DLG_TAPE_STOP,
-            l.get(Str::StopRecQ),
-            l.get(Str::TapeStopText),
+            l.get(question),
+            l.get(text),
             l.get(Str::Cancel),
             l.get(Str::StopBtn),
         );
-        // Stop focused (a confirm's default): everything finished is kept.
-        d.focus = 1;
+        // Stop focused (a confirm's default): everything finished is kept. Not
+        // when songs would be lost.
+        d.focus = u8::from(end == TapeRequest::Stop);
         cx.ui.dialog(d);
     }
 
@@ -415,6 +418,8 @@ impl RadioScreen {
             self.tape_line.push_str(n.as_str());
         } else if t.phase == TapePhase::Paused {
             self.tape_line.push_str(l.get(Str::TapePaused));
+        } else if t.phase == TapePhase::Stopping {
+            self.tape_line.push_str(l.get(Str::TapeSaving));
         } else if song.is_empty() {
             self.tape_line.push_str(l.get(Str::TapeRecording));
         } else {
@@ -518,7 +523,8 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 Nav::Stay
             }
             Event::Ui(UiEvent::Dialog { id: DLG_TAPE_STOP, button: 1 }) => {
-                cx.svc.tape_request(TapeRequest::Stop);
+                let (_, _, end) = super::tape_stop(cx.svc);
+                cx.svc.tape_request(end);
                 cx.ui.toast(self.lang.get(Str::TapeStopped));
                 Nav::Stay
             }
@@ -560,16 +566,15 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         };
         let shows_text =
             matches!(info.phase, RadioPhase::Playing | RadioPhase::Off | RadioPhase::NotResponding);
-        // The text line's marquee restarts when the text changes.
         if self.shown.is_none_or(|s| s.text != sh.text) {
-            self.text_since = cx.now;
             let (w, _) = g.size();
             let room = if self.taping { w - 4 - TAPE_TEXT_X } else { w - 8 };
             self.text_over = (g.measure(text, FontId::Ui) - room).max(0);
         }
-        let scroll = if shows_text && g.motion {
-            marquee_offset(cx.now.since(self.text_since), self.text_over)
+        let scroll = if shows_text {
+            self.line.show(g, sh.text, self.text_over, cx.now)
         } else {
+            self.line.rest();
             0
         };
         let spinning = matches!(info.phase, RadioPhase::Starting | RadioPhase::Seeking);
@@ -579,7 +584,7 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         self.scanning = info.phase == RadioPhase::Scanning;
         // Ticks while something moves (the firmware's UI loop also picks
         // up the radio's progress on them).
-        self.ticks = spinning || self.scanning || (shows_text && self.text_over > 0) || self.taping;
+        self.ticks = spinning || self.scanning || self.line.runs() || self.taping;
         if dirty == Dirty::All || self.shown != Some(sh) {
             self.scroll = scroll;
             self.draw_all(svc, g, &info, &sh);
@@ -614,7 +619,12 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 if tape.is_on() {
                     out.action(M_TAPE_STOP, l.get(Str::TapeStop));
                     let paused = tape == TapePhase::Paused;
-                    out.action(M_TAPE_PAUSE, l.get(if paused { Str::TapeResume } else { Str::TapePause }));
+                    if tape != TapePhase::Stopping {
+                        out.action(
+                            M_TAPE_PAUSE,
+                            l.get(if paused { Str::TapeResume } else { Str::TapePause }),
+                        );
+                    }
                 } else if info.phase == RadioPhase::Playing {
                     out.action(M_TAPE_REC, l.get(Str::TapeRecord));
                 }

@@ -46,6 +46,8 @@ const T_RECONNECT: u16 = 104;
 const T_INFO: u16 = 105;
 const T_AGAIN: u16 = 106;
 const T_DEVICE: u16 = 107;
+#[cfg(feature = "remote")]
+const T_REMOTE: u16 = 108;
 
 // Dialogs and menu items.
 const DLG_DISCONNECT: u16 = 0x200;
@@ -193,6 +195,12 @@ impl BluetoothScreen {
                 if let Some(r) = rows.push(l.get(Str::Reconnect), T_RECONNECT) {
                     r.acc = Accessory::Toggle(svc.setting(id::BT_RECONNECT) != 0);
                 }
+                // UI-6b: a Bluetooth remote by D-10; over the cable it
+                // works with Bluetooth off.
+                #[cfg(feature = "remote")]
+                if let Some(r) = rows.push(l.get(Str::Remote), T_REMOTE) {
+                    r.acc = Accessory::Chevron;
+                }
             }
             BtView::Scan | BtView::Paired => {
                 let list = self.list_kind();
@@ -337,6 +345,8 @@ impl BluetoothScreen {
                 Nav::Stay
             }
             T_INFO => Nav::Stay,
+            #[cfg(feature = "remote")]
+            T_REMOTE => Nav::Push(super::REMOTE, Arg(0)),
             _ => {
                 let Some((i, d)) = self.focused_device(cx.svc) else { return Nav::Stay };
                 if d.connected && phase.is_connected() {

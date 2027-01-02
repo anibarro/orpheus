@@ -4,7 +4,7 @@
 //! you came from. Rows not loaded yet draw as placeholders; the service
 //! answers `want` with `Event::Data(BROWSE)`.
 
-use orpheus_ui::event::{Event, Key, KeyPhase, UiEvent};
+use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
 use orpheus_ui::gfx::{Align, Gfx};
 use orpheus_ui::icons::{self as ui_icons, Icon};
@@ -16,12 +16,16 @@ use orpheus_ui::widgets::dialog::DialogSpec;
 use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row};
 
 use super::{
-    DRIVE_FILES, DRIVE_OPTIONS, FILES, INFO, MUSIC_FOLDERS, NOTICE, NOW_PLAYING, Notice, PICTURE_VIEW,
-    PICTURES, PROPERTIES, PictureScreen, RECORDINGS, TEXT_VIEW,
+    DRIVE_FILES, DRIVE_OPTIONS, FILES, INFO, LIBRARY, LibraryScreen, MUSIC_FOLDERS, NOTICE, NOW_PLAYING,
+    Notice, PICTURE_VIEW, PICTURES, PROPERTIES, PictureScreen, RECORDINGS, TEXT_VIEW,
 };
-use crate::App;
 use crate::browse::{DirId, EntryKind, FileRef};
-use crate::services::{BrowseFilter, BrowseService, PlayerCmd, QUEUE_MAX, Services, SortBy, data};
+#[cfg(feature = "photos")]
+use crate::photos::{CELLS, Grid};
+use crate::services::{
+    BrowseFilter, BrowseService, LibList, Pick, PlayerCmd, QUEUE_MAX, Services, SortBy, data, other,
+    playlist, playlist_event,
+};
 use crate::settings::id;
 use crate::strings::{Lang, Str};
 use orpheus_ui::nav::ScreenId;
@@ -151,6 +155,10 @@ pub enum BrowseMode {
     /// USB Drive (05 §7.10): a folder of disk images; OK on one opens its
     /// options, other files are dimmed.
     DiskImages,
+    /// Jack tools › Peripherals (05 §7.19): `/Peripherals`; OK on a text
+    /// file opens it as a device profile.
+    #[cfg(feature = "jack")]
+    Profiles,
 }
 
 /// One folder.
@@ -164,6 +172,16 @@ pub struct FilesScreen {
     sorted: bool,
     complete: bool,
     focus_file: Option<FileRef>,
+    /// The row to go back to while the listing does not reach it yet: a
+    /// folder is read again after another screen, in pieces while music
+    /// plays. Until it is there, or a key moves the focus.
+    back_to: Option<u32>,
+    /// The file Delete…'s question is about: the listing may change before
+    /// the answer.
+    asked: FileRef,
+    /// Pictures as thumbnails; the list's focus and top row are the grid's.
+    #[cfg(feature = "photos")]
+    grid: Option<Grid>,
 }
 
 // Menu ids.
@@ -178,6 +196,14 @@ const M_SORT_BY: u16 = 70;
 const M_HIDDEN: u16 = 8;
 const M_CARD: u16 = 9;
 const M_SLIDESHOW: u16 = 10;
+const M_PLAYLIST: u16 = 11;
+const M_MOUNT: u16 = 12;
+#[cfg(feature = "photos")]
+const M_GRID: u16 = 13;
+#[cfg(feature = "names")]
+const M_RENAME: u16 = 20;
+#[cfg(feature = "names")]
+const M_NEWDIR: u16 = 21;
 const DLG_DELETE: u16 = 6;
 
 impl FilesScreen {
@@ -199,6 +225,8 @@ impl FilesScreen {
             BrowseMode::Pictures => PICTURES,
             BrowseMode::Recordings => RECORDINGS,
             BrowseMode::DiskImages => DRIVE_FILES,
+            #[cfg(feature = "jack")]
+            BrowseMode::Profiles => super::PERIPHERALS,
         }
     }
 
@@ -230,9 +258,20 @@ impl FilesScreen {
         self.sorted = l.sorted;
         self.complete = l.complete;
         self.list.invalidate();
+        #[cfg(feature = "photos")]
+        {
+            let on =
+                self.mode == BrowseMode::Pictures && svc.setting(id::PICTURE_GRID) != 0 && svc.photos_built();
+            self.grid = on.then(Grid::default);
+        }
     }
 
     fn want<S: Services + ?Sized>(&self, svc: &mut S) {
+        #[cfg(feature = "photos")]
+        if self.grid.is_some() {
+            svc.want(self.list.top, CELLS);
+            return;
+        }
         svc.want(self.list.top, ROWS + 1);
     }
 
@@ -247,8 +286,23 @@ impl FilesScreen {
     fn focus_on<S: Services + ?Sized>(&mut self, svc: &S, row: u32, now: orpheus_ui::Instant) {
         let src = DirSource::new(svc, self.count, row).images(self.mode == BrowseMode::DiskImages);
         let mut l = self.list;
+        #[cfg(feature = "photos")]
+        if self.grid.is_some() {
+            l.focus = row.min(self.count.saturating_sub(1));
+            l.top = Grid::top_for(l.focus, l.top);
+            self.list = l;
+            return;
+        }
         l.set_focus(&src, row, ROWS, now);
         self.list = l;
+    }
+
+    /// Back to the remembered file, or to `row` while its row is not known;
+    /// as far as the listing goes for now ([`Self::back_to`]).
+    fn return_to<S: Services + ?Sized>(&mut self, svc: &S, row: u32, now: orpheus_ui::Instant) {
+        let row = self.focus_file.and_then(|f| svc.position(f)).unwrap_or(row);
+        self.focus_on(svc, row, now);
+        self.back_to = (row >= self.count && !self.complete).then_some(row);
     }
 
     fn open<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u32) -> Nav {
@@ -258,13 +312,25 @@ impl FilesScreen {
             EntryKind::Dir => Nav::Push(self.same_screen(), Arg(e.child.0)),
             EntryKind::DiskImage => Nav::Push(DRIVE_OPTIONS, Arg(i)),
             _ if self.mode == BrowseMode::DiskImages => notice(Notice::Unsupported),
+            #[cfg(feature = "jack")]
+            EntryKind::Text if self.mode == BrowseMode::Profiles => Nav::Push(super::PERIPHERAL, Arg(i)),
+            #[cfg(feature = "jack")]
+            _ if self.mode == BrowseMode::Profiles => notice(Notice::Unsupported),
             EntryKind::Audio => {
                 let file = e.file;
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.command(PlayerCmd::PlayDir { dir: self.dir, start: Some(file), shuffle: false });
                 Nav::Push(NOW_PLAYING, Arg(0))
             }
             EntryKind::Text => Nav::Push(TEXT_VIEW, Arg(i)),
-            EntryKind::Playlist => notice(Notice::NotYet(App::Music)),
+            EntryKind::Playlist if !playlist::ON => notice(Notice::NotYet(crate::App::Music)),
+            EntryKind::Playlist => {
+                let file = e.file;
+                cx.svc.command(PlayerCmd::OpenList(file));
+                Nav::Push(LIBRARY, LibraryScreen::arg(LibList::Playlist(playlist::OPENED)))
+            }
             EntryKind::Image => Nav::Push(PICTURE_VIEW, Arg(PictureScreen::arg(i, false))),
             EntryKind::OtpImport => Nav::Push(super::AUTHENTICATOR, Arg(0)),
             // An update file opens Update firmware (UPD-1); a bare slot image
@@ -275,7 +341,8 @@ impl FilesScreen {
             {
                 Nav::Push(super::UPDATE, Arg(0))
             }
-            EntryKind::Firmware => notice(Notice::NotYetSettings),
+            // The Update screen lists the card's files.
+            EntryKind::Firmware => Nav::Push(super::UPDATE, Arg(0)),
             EntryKind::Other => notice(Notice::Unsupported),
         }
     }
@@ -285,30 +352,43 @@ impl FilesScreen {
         let focused = cx.svc.entry(self.list.focus).map(|e| (e.file, e.kind));
         match mid {
             M_PLAY | M_SHUFFLE => {
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.command(PlayerCmd::PlayDir { dir: self.dir, start: None, shuffle: mid == M_SHUFFLE });
                 Nav::Push(NOW_PLAYING, Arg(0))
             }
             M_NEXT | M_QUEUE => {
                 if focused.is_some() && cx.svc.player().queue_len >= QUEUE_MAX {
                     cx.ui.toast(lang.get(Str::QueueFull));
-                } else if let Some((f, _)) = focused {
-                    let (c, t) = if mid == M_NEXT {
-                        (PlayerCmd::PlayNext(f), Str::PlayingNext)
-                    } else {
-                        (PlayerCmd::AddToQueue(f), Str::AddedToQueue)
+                } else if let Some((f, k)) = focused {
+                    let next = mid == M_NEXT;
+                    let c = match Self::pick(cx, f, k) {
+                        Pick::File(f) if next => PlayerCmd::PlayNext(f),
+                        Pick::File(f) => PlayerCmd::AddToQueue(f),
+                        pick => PlayerCmd::Enqueue { pick, next },
                     };
                     cx.svc.command(c);
-                    cx.ui.toast(lang.get(t));
+                    cx.ui.toast(lang.get(if next { Str::PlayingNext } else { Str::AddedToQueue }));
                 }
                 Nav::Stay
             }
+            M_PLAYLIST => {
+                let Some((f, k)) = focused else { return Nav::Stay };
+                let pick = Self::pick(cx, f, k);
+                cx.svc.command(PlayerCmd::Hold(pick));
+                Nav::Push(LIBRARY, LibraryScreen::CHOOSE)
+            }
+            M_MOUNT => Nav::Push(DRIVE_OPTIONS, Arg(self.list.focus)),
             M_SLIDESHOW => Nav::Push(PICTURE_VIEW, Arg(PictureScreen::arg(self.list.focus, true))),
             M_PROPS => Nav::Push(PROPERTIES, Arg(self.list.focus)),
             M_DELETE => {
+                let Some(e) = cx.svc.entry(self.list.focus) else { return Nav::Stay };
+                self.asked = e.file;
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),
-                    cx.svc.entry(self.list.focus).map_or("", |e| e.name),
+                    e.name,
                     lang.get(Str::Cancel),
                     lang.get(Str::DeleteBtn),
                 ));
@@ -326,7 +406,42 @@ impl FilesScreen {
                 Nav::Stay
             }
             M_CARD => Nav::Push(INFO, Arg(1)),
+            #[cfg(feature = "names")]
+            M_RENAME => {
+                use crate::names::NameWhat;
+                let Some((f, k)) = focused else { return Nav::Stay };
+                let what = if k == EntryKind::Dir { NameWhat::Folder } else { NameWhat::File };
+                // Its row may have the focus from the start, not from a key.
+                self.focus_file = Some(f);
+                super::names::begin(cx, what, f);
+                Nav::Stay
+            }
+            #[cfg(feature = "names")]
+            M_NEWDIR => {
+                let at = FileRef { dir: self.dir.0, index: u32::MAX };
+                super::names::begin(cx, crate::names::NameWhat::NewFolder, at);
+                Nav::Stay
+            }
+            #[cfg(feature = "photos")]
+            M_GRID => {
+                let v = cx.svc.setting(id::PICTURE_GRID);
+                cx.svc.set_setting(id::PICTURE_GRID, 1 - v);
+                self.rebrowse(cx);
+                Nav::Stay
+            }
             _ => Nav::Stay,
+        }
+    }
+
+    /// What the queue and playlist entries of the menu take.
+    fn pick<S: Services + ?Sized>(cx: &mut Cx<'_, S>, f: FileRef, kind: EntryKind) -> Pick {
+        match kind {
+            EntryKind::Dir => Pick::Folder(f),
+            EntryKind::Playlist => {
+                cx.svc.command(PlayerCmd::OpenList(f));
+                Pick::List(LibList::Playlist(playlist::OPENED))
+            }
+            _ => Pick::File(f),
         }
     }
 
@@ -334,8 +449,7 @@ impl FilesScreen {
     fn rebrowse<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
         self.remember_focus(cx.svc);
         self.browse(cx.svc);
-        let row = self.focus_file.and_then(|f| cx.svc.position(f)).unwrap_or(self.list.focus);
-        self.focus_on(cx.svc, row.min(self.count.saturating_sub(1)), cx.now);
+        self.return_to(cx.svc, self.list.focus, cx.now);
         self.want(cx.svc);
     }
 }
@@ -355,12 +469,27 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             Event::Data(d) if d.tag == data::BROWSE => {
                 let l = cx.svc.listing();
                 let resorted = l.sorted != self.sorted;
+                #[cfg(feature = "photos")]
+                if let Some(g) = &mut self.grid
+                    && (resorted || l.count != self.count)
+                {
+                    g.invalidate();
+                }
+                let empty = self.count == 0 && self.complete;
                 self.count = l.count;
                 self.sorted = l.sorted;
                 self.complete = l.complete;
+                if empty != (self.count == 0 && self.complete) {
+                    // "Empty folder" or rows: drawn with a full repaint.
+                    cx.ui.invalidate_all();
+                }
                 if resorted && let Some(row) = self.focus_file.and_then(|f| cx.svc.position(f)) {
                     // The index is ready: keep the focused item in place.
+                    self.back_to = None;
                     self.focus_on(cx.svc, row, cx.now);
+                    self.want(cx.svc);
+                } else if let Some(row) = self.back_to {
+                    self.return_to(cx.svc, row, cx.now);
                     self.want(cx.svc);
                 }
                 self.list.invalidate();
@@ -368,17 +497,53 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return self.menu_pick(cx, id),
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => {
-                if let Some(e) = cx.svc.entry(self.list.focus) {
-                    let f = e.file;
-                    if cx.svc.file_op(crate::services::FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::Deleted));
-                    }
+                // `other::PLAYLIST` says when it is gone.
+                if !cx.svc.file_op(crate::services::FileOp::Delete(self.asked)) {
+                    cx.ui.toast(self.lang.get(Str::CouldNotChange));
                 }
                 self.rebrowse(cx);
                 return Nav::Stay;
             }
-            Event::Service(orpheus_ui::event::ServiceEvent::CardRemoved) => return Nav::Home,
+            // The card task has deleted a file: it may have been listed here.
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value: playlist_event::DELETED }) => {
+                self.rebrowse(cx);
+                return Nav::Stay;
+            }
+            #[cfg(feature = "names")]
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value }) => {
+                return super::names::answer(cx, value);
+            }
+            Event::Service(ServiceEvent::CardRemoved) => return Nav::Home,
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == data::THUMBS => {
+                if let Some(g) = &mut self.grid {
+                    g.more();
+                }
+                return Nav::Stay;
+            }
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == data::PICTURE => {
+                let st = cx.svc.picture_state();
+                if self.grid.as_mut().is_some_and(|g| g.answer(st)) {
+                    cx.ui.redraw();
+                }
+                return Nav::Stay;
+            }
             _ => {}
+        }
+        #[cfg(feature = "photos")]
+        if let Some(g) = &mut self.grid {
+            let lc = cx.list();
+            return match g.handle(ev, &mut self.list.focus, &mut self.list.top, self.count, lc) {
+                ListAction::Activated(i) => self.open(cx, i),
+                ListAction::Moved => {
+                    self.back_to = None;
+                    self.remember_focus(cx.svc);
+                    self.want(cx.svc);
+                    Nav::Stay
+                }
+                ListAction::None => Nav::Stay,
+            };
         }
         let act = {
             let src = DirSource::new(&*cx.svc, self.count, self.list.focus)
@@ -391,6 +556,7 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
         match act {
             ListAction::Activated(i) => self.open(cx, i),
             ListAction::Moved => {
+                self.back_to = None;
                 self.remember_focus(cx.svc);
                 self.want(cx.svc);
                 Nav::Stay
@@ -414,6 +580,11 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             }
             return;
         }
+        #[cfg(feature = "photos")]
+        if let Some(grid) = &mut self.grid {
+            grid.draw(&*cx.svc, g, dirty == Dirty::All, self.list.focus, self.list.top, self.count);
+            return;
+        }
         let src =
             DirSource::new(&*cx.svc, self.count, self.list.focus).images(self.mode == BrowseMode::DiskImages);
         let mut l = self.list;
@@ -429,8 +600,17 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 if focused.is_some() {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_PROPS, l.get(Str::Properties));
+                    #[cfg(feature = "names")]
+                    out.action(M_RENAME, l.get(Str::Rename));
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
                 }
+            }
+            #[cfg(feature = "jack")]
+            None if self.mode == BrowseMode::Profiles => {
+                if focused.is_some() {
+                    out.action(M_PROPS, l.get(Str::Properties));
+                }
+                out.sub(M_SORT, l.get(Str::SortBy));
             }
             None if self.mode == BrowseMode::DiskImages => {
                 if focused.is_some() {
@@ -443,19 +623,39 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             None => {
                 if self.mode == BrowseMode::Pictures {
                     out.action(M_SLIDESHOW, l.get(Str::Slideshow));
+                    #[cfg(feature = "photos")]
+                    if cx.svc.photos_built() {
+                        out.toggle(M_GRID, l.get(Str::PicGrid), self.grid.is_some());
+                    }
                 } else {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_SHUFFLE, l.get(Str::ShuffleFolder));
                 }
-                if focused == Some(EntryKind::Audio) {
+                let music = self.mode != BrowseMode::Pictures;
+                let more = playlist::ON && matches!(focused, Some(EntryKind::Dir | EntryKind::Playlist));
+                if music && (more || focused == Some(EntryKind::Audio)) {
                     out.action(M_NEXT, l.get(Str::PlayNext));
                     out.action(M_QUEUE, l.get(Str::AddToQueue));
+                    if playlist::ON {
+                        out.action(M_PLAYLIST, l.get(Str::AddToPlaylist));
+                    }
+                }
+                if focused == Some(EntryKind::DiskImage) {
+                    out.action(M_MOUNT, l.get(Str::MountOnUsb));
                 }
                 if focused.is_some() {
                     out.action(M_PROPS, l.get(Str::Properties));
                 }
+                #[cfg(feature = "names")]
+                if focused.is_some() {
+                    out.action(M_RENAME, l.get(Str::Rename));
+                }
                 if focused.is_some_and(|k| k != EntryKind::Dir) {
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
+                }
+                #[cfg(feature = "names")]
+                if self.mode == BrowseMode::Files {
+                    out.action(M_NEWDIR, l.get(Str::NewFolder));
                 }
                 out.sub(M_SORT, l.get(Str::SortBy));
                 out.toggle(M_HIDDEN, l.get(Str::ShowHidden), cx.svc.setting(id::SHOW_HIDDEN) != 0);
@@ -482,15 +682,24 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 BrowseMode::Pictures => Str::AppPictures,
                 BrowseMode::Recordings => Str::Recordings,
                 BrowseMode::DiskImages => Str::AppUsbDrive,
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => Str::JackPeripherals,
             })),
+            #[cfg(feature = "photos")]
+            strip: if self.grid.is_some() { StripUse::Content } else { StripUse::Auto },
+            #[cfg(not(feature = "photos"))]
             strip: StripUse::Auto,
             ..Wants::default()
         }
     }
 
     fn save(&self) -> Resume {
-        let mut r =
-            Resume { focus: self.list.focus, top: self.list.top, handle: self.dir.0, ..Resume::default() };
+        let mut r = Resume {
+            focus: self.back_to.unwrap_or(self.list.focus),
+            top: self.list.top,
+            handle: self.dir.0,
+            ..Resume::default()
+        };
         if let Some(f) = self.focus_file {
             r.data[..8].copy_from_slice(&f.to_bytes());
             r.data[8] = 1;
@@ -500,13 +709,15 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
 
     fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
         let f = (r.data[8] == 1).then(|| FileRef::from_bytes(&r.data[..8]));
-        let row = f.and_then(|f| cx.svc.position(f)).unwrap_or(r.focus);
+        // Renamed, or a folder made here.
+        #[cfg(feature = "names")]
+        let f = cx.svc.naming_mut().and_then(|n| n.named(self.dir, f)).or(f);
         self.focus_file = f;
         if let Some(f) = f {
             cx.svc.focus_hint(f);
         }
         self.list.top = r.top;
-        self.focus_on(cx.svc, row, cx.now);
+        self.return_to(cx.svc, r.focus, cx.now);
         self.want(cx.svc);
     }
 

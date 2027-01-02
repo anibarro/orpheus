@@ -6,6 +6,7 @@
 use orpheus_power::charger::ChargeState;
 use orpheus_ui::event::{Event, Key, KeyPhase, UiEvent};
 use orpheus_ui::gfx::Gfx;
+use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
@@ -15,13 +16,12 @@ use orpheus_ui::widgets::list::{Accessory, ListAction, ListView};
 use super::rows::Rows;
 use super::{
     BOOKMARKS, CHOICE, DEVELOPER, GOODBYE, GROUP, HOME_APPS, INFO, LIBRARY, LibraryScreen, MUSIC,
-    MUSIC_FOLDERS, NOTICE, NOW_PLAYING, Notice, PICKER, POWER_MENU, PROPERTIES, QUICK_PANEL, SETTINGS,
-    SLIDER, USB_CONNECT,
+    MUSIC_FOLDERS, NOW_PLAYING, PICKER, POWER_MENU, PROPERTIES, QUICK_PANEL, SETTINGS, SLIDER, USB_CONNECT,
 };
 use crate::App;
 use crate::services::{
     BootSlot, FsKind, LibList, LibraryState, PlayerCmd, PowerRequest, Services, StorageRequest, UsbMode,
-    other,
+    data, other, playlist,
 };
 use crate::settings::{self, Action, GROUPS, Info, Kind, SettingId, format_value, id};
 use crate::strings::{Lang, Str};
@@ -46,6 +46,14 @@ pub enum ListKind {
     Developer,
 }
 
+/// [`ListKind::Properties`] of a place in the queue instead of a row of the
+/// listing.
+pub(super) const QUEUED: u32 = 1 << 31;
+
+// Home screen's menu.
+const M_APP_UP: u16 = 1;
+const M_APP_DOWN: u16 = 2;
+
 // Row tags that are not setting keys.
 const T_POWER_OFF: u16 = 1;
 const T_LOCK: u16 = 2;
@@ -58,6 +66,7 @@ const T_NP: u16 = 200;
 const T_RESUME: u16 = 201;
 const T_SHUFFLE_ALL: u16 = 202;
 const T_LIBRARY: u16 = 210;
+const T_PLAYLISTS: u16 = T_LIBRARY + 4;
 const T_FOLDERS: u16 = 220;
 const T_BOOKMARKS: u16 = 221;
 const T_BUILDING: u16 = 222;
@@ -83,7 +92,6 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
         && let Some(r) = rows.push(l.get(Str::ResumeTitle), T_RESUME)
     {
         r.value.push_str_or_ellipsis(t);
-        r.wide_value = true;
     }
     rows.push(l.get(Str::ShuffleAll), T_SHUFFLE_ALL);
     let lib = svc.library();
@@ -95,18 +103,24 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
         r.dim = true;
     }
     let ready = lib == LibraryState::Ready;
-    for (i, s) in [Str::Artists, Str::Albums, Str::Songs, Str::Genres, Str::Playlists, Str::RecentlyAdded]
-        .iter()
-        .enumerate()
-    {
-        if let Some(r) = rows.push(l.get(*s), T_LIBRARY + u16::try_from(i).unwrap_or(0)) {
-            r.dim = !ready;
+    // The library's lists by their number after `T_LIBRARY`; Playlists and
+    // Folders are files and need no library.
+    for (tag, s) in [
+        (T_LIBRARY, Str::Artists),
+        (T_LIBRARY + 1, Str::Albums),
+        (T_LIBRARY + 2, Str::Songs),
+        (T_LIBRARY + 3, Str::Genres),
+        (T_PLAYLISTS, Str::Playlists),
+        (T_FOLDERS, Str::Folders),
+        (T_LIBRARY + 5, Str::RecentlyAdded),
+    ] {
+        if let Some(r) = rows.push(l.get(s), tag) {
+            r.dim = !ready && !(tag == T_FOLDERS || playlist::ON && tag == T_PLAYLISTS);
             r.acc = Accessory::Chevron;
+            if tag == T_FOLDERS {
+                r.icon = Some(&orpheus_ui::icons::FOLDER);
+            }
         }
-    }
-    if let Some(r) = rows.push(l.get(Str::Folders), T_FOLDERS) {
-        r.acc = Accessory::Chevron;
-        r.icon = Some(&orpheus_ui::icons::FOLDER);
     }
     if let Some(r) = rows.push(l.get(Str::Bookmarks), T_BOOKMARKS) {
         r.acc = Accessory::Chevron;
@@ -115,11 +129,12 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
 
 /// Properties of a listing row (05 §7.2).
 fn properties_rows<S: Services + ?Sized>(svc: &S, l: Lang, row: u32, rows: &mut Rows) {
-    let Some(e) = svc.entry(row) else { return };
+    let queued = row & QUEUED != 0;
+    let e = if queued { svc.queue_file(row & !QUEUED) } else { svc.entry(row) };
+    let Some(e) = e else { return };
     let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
         if let Some(r) = rows.push(l.get(label), 0) {
             f(&mut r.value);
-            r.wide_value = true;
         }
     };
     add(Str::Name, &|v| {
@@ -180,6 +195,9 @@ fn rows_visible() -> u32 {
     5
 }
 
+/// Diagnostics › Card speed (the rows before it are the checks').
+const T_SPEED: u16 = 5;
+
 fn info_from(arg: u32) -> Info {
     match arg {
         0 => Info::Battery,
@@ -215,6 +233,8 @@ const fn action_code(a: Action) -> u16 {
         Action::FactoryReset => 8,
         Action::Recovery => 9,
         Action::Developer => 10,
+        #[cfg(feature = "sound-card")]
+        Action::SoundCard => 11,
     }
 }
 
@@ -332,6 +352,10 @@ impl ListScreen {
                     if s.kind == Kind::Action(Action::Developer) && !svc.developer() {
                         continue;
                     }
+                    #[cfg(feature = "sound-card")]
+                    if s.kind == Kind::Action(Action::SoundCard) && !svc.usb_audio_built() {
+                        continue;
+                    }
                     let v = svc.setting(s.id);
                     let Some(r) = rows.push(l.get(s.label), s.id.0) else { break };
                     match s.kind {
@@ -374,6 +398,11 @@ impl ListScreen {
                 match d.kind {
                     Kind::Choice(cs) => {
                         for (i, c) in cs.iter().enumerate() {
+                            // As in the question when a computer is there.
+                            #[cfg(feature = "sound-card")]
+                            if sid == id::USB_WHEN_CONNECTED && i == 5 && !svc.usb_audio_built() {
+                                continue;
+                            }
                             let mut text = StrBuf::<40>::new();
                             settings::format_choice(*c, l, &mut text);
                             // Choices render through the value buffer when
@@ -405,14 +434,13 @@ impl ListScreen {
             ListKind::Info(info) => self.info_rows(svc, info, &mut rows),
             ListKind::HomeApps => {
                 let hidden = svc.setting(id::HOME_HIDDEN);
-                for (i, app) in App::ALL.iter().enumerate() {
-                    if !svc.app_available(*app) {
+                // (Settings is always there and last.)
+                for app in svc.kept().home() {
+                    if app == App::Settings || !svc.app_available(app) {
                         continue;
                     }
-                    let Some(r) = rows.push(l.get(app.label()), u16::try_from(i).unwrap_or(0)) else { break };
-                    let fixed = *app == App::Settings;
-                    r.acc = Accessory::Check(fixed || hidden & (1 << i) == 0);
-                    r.dim = fixed;
+                    let Some(r) = rows.push(l.get(app.label()), app as u16) else { break };
+                    r.acc = Accessory::Check(hidden & (1 << app as u8) == 0);
                 }
             }
             ListKind::PowerMenu => {
@@ -520,7 +548,6 @@ impl ListScreen {
         let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
             if let Some(r) = rows.push(l.get(label), 0) {
                 f(&mut r.value);
-                r.wide_value = true;
             }
         };
         match info {
@@ -588,6 +615,13 @@ impl ListScreen {
                     v.push_u32(d.stack_free);
                     v.push_str(" B");
                 });
+                for (tag, s) in
+                    (1..).zip([Str::CheckKeys, Str::GDisplay, Str::GSound, Str::CheckMotion, Str::CardSpeed])
+                {
+                    if let Some(r) = rows.push(l.get(s), tag) {
+                        r.acc = Accessory::Chevron;
+                    }
+                }
             }
             _ => {
                 add(Str::Version, &|v| {
@@ -699,6 +733,8 @@ impl ListScreen {
                     Kind::Action(Action::SetTime) => Nav::Push(PICKER, Arg(0)),
                     Kind::Action(Action::SetDate) => Nav::Push(PICKER, Arg(1)),
                     Kind::Action(Action::Developer) => Nav::Push(DEVELOPER, Arg(0)),
+                    #[cfg(feature = "sound-card")]
+                    Kind::Action(Action::SoundCard) => Nav::Push(super::SOUND_CARD, Arg(0)),
                     Kind::Action(Action::CheckCard) => {
                         Self::storage(cx, lang, StorageRequest::CheckCard);
                         Nav::Stay
@@ -725,16 +761,22 @@ impl ListScreen {
                 self.about_ok(cx);
                 Nav::Stay
             }
+            ListKind::Info(Info::Diagnostics) => match tag {
+                0 => Nav::Stay,
+                T_SPEED => {
+                    Self::storage(cx, lang, StorageRequest::Speed);
+                    Nav::Stay
+                }
+                _ => Nav::Push(super::CHECKS, Arg(u32::from(tag))),
+            },
             ListKind::Info(_) => Nav::Stay,
             ListKind::Developer => {
                 self.developer_ok(cx, tag);
                 Nav::Stay
             }
             ListKind::HomeApps => {
-                if App::from_index(u8::try_from(tag).unwrap_or(0)) != Some(App::Settings) {
-                    let hidden = cx.svc.setting(id::HOME_HIDDEN) ^ (1 << tag);
-                    self.set(cx, id::HOME_HIDDEN, hidden);
-                }
+                let hidden = cx.svc.setting(id::HOME_HIDDEN) ^ (1 << tag);
+                self.set(cx, id::HOME_HIDDEN, hidden);
                 Nav::Stay
             }
             ListKind::PowerMenu => match tag {
@@ -757,7 +799,7 @@ impl ListScreen {
                 _ => Nav::Push(CHOICE, Arg(u32::from(tag))),
             },
             ListKind::Quick => match tag {
-                T_NOW_PLAYING => Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
+                T_NOW_PLAYING => Nav::Replace(NOW_PLAYING, Arg(0)),
                 T_LOCK => {
                     cx.svc.power(PowerRequest::LockKeys);
                     Nav::Pop
@@ -770,16 +812,23 @@ impl ListScreen {
             ListKind::MusicRoot => match tag {
                 T_NP => Nav::Push(NOW_PLAYING, Arg(0)),
                 T_RESUME => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::Resume);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
                 T_SHUFFLE_ALL => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::ShuffleAll);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
                 T_FOLDERS => Nav::Push(MUSIC_FOLDERS, Arg(0)),
                 T_BOOKMARKS => Nav::Push(BOOKMARKS, Arg(0)),
                 T_BUILDING => Nav::Stay,
+                T_PLAYLISTS if playlist::ON => Nav::Push(LIBRARY, LibraryScreen::arg(LibList::Playlists)),
                 t if cx.svc.library() == LibraryState::Ready && (T_LIBRARY..T_LIBRARY + 6).contains(&t) => {
                     let list = match t - T_LIBRARY {
                         0 => LibList::Artists,
@@ -787,19 +836,21 @@ impl ListScreen {
                         2 => LibList::Songs,
                         3 => LibList::Genres,
                         5 => LibList::Recent,
-                        // Playlists (later package).
-                        _ => return Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
+                        _ => LibList::Playlists,
                     };
                     Nav::Push(LIBRARY, LibraryScreen::arg(list))
                 }
-                T_LIBRARY..T_FOLDERS if matches!(cx.svc.library(), LibraryState::Building { .. }) => {
-                    cx.ui.toast(lang.get(Str::BuildingLibrary));
+                _ => {
+                    let building = matches!(cx.svc.library(), LibraryState::Building { .. });
+                    cx.ui.toast(lang.get(if building { Str::BuildingLibrary } else { Str::NoLibrary }));
                     Nav::Stay
                 }
-                _ => Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
             },
             ListKind::Bookmarks => {
                 if tag == u16::MAX {
+                    return Nav::Stay;
+                }
+                if !super::end_capture(cx) {
                     return Nav::Stay;
                 }
                 cx.svc.command(PlayerCmd::PlayBookmark(u32::from(tag)));
@@ -819,12 +870,23 @@ impl ListScreen {
                     }
                     return Nav::Replace(super::USB_DRIVE, Arg(0));
                 }
+                #[cfg(feature = "sound-card")]
+                if tag == 4 {
+                    // Its screen offers the card (after the notice).
+                    if self.always {
+                        cx.svc.set_setting(id::USB_WHEN_CONNECTED, 5);
+                    }
+                    return Nav::Replace(super::SOUND_CARD, Arg(0));
+                }
                 let mode = match tag {
                     1 => UsbMode::FileTransfer,
                     3 => UsbMode::Keyboard,
                     4 => UsbMode::Audio,
                     _ => UsbMode::ChargeOnly,
                 };
+                if mode == UsbMode::FileTransfer && !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.select_usb(mode);
                 if self.always {
                     let v = match mode {
@@ -864,6 +926,22 @@ impl ListScreen {
             _ => return,
         }
         self.refresh(cx.svc);
+    }
+
+    /// Home screen › Move up, Move down: the focused app changes places with
+    /// the one shown before or after it.
+    fn move_app<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, up: bool) {
+        let to = if up { self.list.focus.checked_sub(1) } else { self.list.focus.checked_add(1) };
+        let app = |i| self.rows.get(i).filter(|r| !r.header).and_then(|r| App::from_index(r.tag as u8));
+        if let Some(i) = to
+            && let (Some(a), Some(b)) = (app(self.list.focus), app(i))
+        {
+            cx.svc.kept_mut().swap_home(a, b);
+            self.refresh(cx.svc);
+            let mut l = self.list;
+            l.set_focus(&self.rows, i, rows_visible(), cx.now);
+            self.list = l;
+        }
     }
 
     /// Card work for Settings › Storage (not while other card work runs).
@@ -912,6 +990,26 @@ impl ListScreen {
                 }
                 cx.ui.dialog(DialogSpec::info(DLG + 0x40, l.get(title), t.as_str(), l.get(Str::Ok)));
             }
+            Some(StorageRequest::Speed) if o.ok => {
+                let mut t = StrBuf::<96>::new();
+                for (s, n) in [(Str::CardWrites, o.dirs), (Str::CardReads, o.files)] {
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    t.push_str(l.get(s));
+                    t.push(' ');
+                    t.push_u32(n / 1000);
+                    t.push('.');
+                    t.push_u32(n / 100 % 10);
+                    t.push_str(" MB/s");
+                }
+                if o.problems > 0 {
+                    t.push('\n');
+                    t.push_str(l.get(Str::CardDiffers));
+                }
+                cx.ui.dialog(DialogSpec::info(DLG + 0x40, l.get(Str::CardSpeed), t.as_str(), l.get(Str::Ok)));
+            }
+            Some(StorageRequest::Speed) => cx.ui.toast(l.get(Str::CheckFailed)),
             Some(StorageRequest::Format) if o.ok => cx.ui.toast(l.get(Str::CardFormatted)),
             Some(StorageRequest::Format) => cx.ui.dialog(DialogSpec::info(
                 DLG + 0x40,
@@ -960,6 +1058,11 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
             ListKind::Properties(_) => ListKind::Properties(arg.0),
             k => k,
         };
+        if let ListKind::Properties(row) = self.kind
+            && row & QUEUED != 0
+        {
+            cx.svc.want_queue_file(row & !QUEUED);
+        }
         self.refresh(cx.svc);
         let mut l = self.list;
         // Choice lists open on the current value.
@@ -988,7 +1091,16 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
                 self.dialog_done(cx, id, button);
                 return Nav::Stay;
             }
-            // The cable was pulled: the question has no answer any more.
+            Event::Ui(UiEvent::Menu { id, .. }) if self.kind == ListKind::HomeApps => {
+                self.move_app(cx, id == M_APP_UP);
+                return Nav::Stay;
+            }
+            Event::Data(d) if d.tag == data::QUEUE && matches!(self.kind, ListKind::Properties(_)) => {
+                self.refresh(cx.svc);
+                cx.ui.redraw();
+                return Nav::Stay;
+            }
+            // The cable is out: nothing to ask any more.
             Event::Service(orpheus_ui::event::ServiceEvent::Usb { host: false })
                 if self.kind == ListKind::Usb =>
             {
@@ -996,7 +1108,7 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
             }
             Event::Service(ref s) => {
                 if let orpheus_ui::event::ServiceEvent::Other { kind: other::STORAGE, .. } = *s
-                    && matches!(self.kind, ListKind::Group(_))
+                    && matches!(self.kind, ListKind::Group(_) | ListKind::Info(Info::Diagnostics))
                 {
                     self.storage_done(cx);
                 }
@@ -1022,6 +1134,13 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
         let mut l = self.list;
         l.draw(&self.rows, g, dirty, cx.now, Role::Bg);
         self.list = l;
+    }
+
+    fn menu(&self, _cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+        if self.kind == ListKind::HomeApps && out.parent().is_none() {
+            out.action(M_APP_UP, self.lang.get(Str::MoveUp));
+            out.action(M_APP_DOWN, self.lang.get(Str::MoveDown));
+        }
     }
 
     fn wants(&self) -> Wants {

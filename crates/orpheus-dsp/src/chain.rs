@@ -7,7 +7,7 @@ use orpheus_audio::{PcmBlock, SampleKind, Unsupported};
 use crate::biquad::{BiquadCascade, SoftCascade};
 use crate::cost::{self, Cost, StageId};
 use crate::crossfeed::{Crossfeed, CrossfeedParams};
-use crate::decimate::Decimator;
+use crate::decimate::{Decimator, Source};
 use crate::dither::{DitherMode, Ditherer, round16};
 use crate::eq::{Band, Equalizer, MAX_BANDS, Preset, Tone};
 use crate::fade::Fade;
@@ -61,6 +61,7 @@ trait Pcm: Copy {
     const WIDE: bool;
     /// To Q4.27.
     fn load(self) -> i32;
+    fn source(s: &[Self]) -> Source<'_>;
     /// From a 16-bit integer.
     fn from16(q: i32) -> Self;
     /// From Q4.27, rounded to 24 bits (wide types only).
@@ -74,6 +75,10 @@ impl Pcm for i16 {
     #[inline(always)]
     fn load(self) -> i32 {
         i32::from(self) << 12
+    }
+    #[inline(always)]
+    fn source(s: &[Self]) -> Source<'_> {
+        Source::I16(s)
     }
     #[inline(always)]
     fn from16(q: i32) -> Self {
@@ -94,6 +99,10 @@ impl Pcm for i32 {
     #[inline(always)]
     fn load(self) -> i32 {
         self >> 4
+    }
+    #[inline(always)]
+    fn source(s: &[Self]) -> Source<'_> {
+        Source::I32(s)
     }
     #[inline(always)]
     fn from16(q: i32) -> Self {
@@ -162,13 +171,34 @@ impl Chain<SoftCascade<MAX_BANDS>> {
     pub fn new(out_width: OutWidth, direct_high: bool) -> Self {
         Self::with_cascade(SoftCascade::new(), out_width, direct_high)
     }
+
+    /// [`new`](Self::new) for a chain that is written to its place first:
+    /// call [`start`](Self::start) on it there, before anything else. A
+    /// chain is 4 KiB, and `new` holds it more than once while it sets the
+    /// rate (RAM-1: 11 KiB of the player's stack at start-up).
+    #[must_use]
+    #[inline(never)]
+    pub fn parts(out_width: OutWidth, direct_high: bool) -> Self {
+        Self::unrated(SoftCascade::new(), out_width, direct_high)
+    }
 }
 
 impl<E: BiquadCascade> Chain<E> {
     /// A chain whose equaliser runs on `cascade`.
     #[must_use]
     pub fn with_cascade(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
-        let mut c = Self {
+        let mut c = Self::unrated(cascade, out_width, direct_high);
+        c.start();
+        c
+    }
+
+    /// The filters set for the default rate ([`parts`](Chain::parts)).
+    pub fn start(&mut self) {
+        self.apply_rate();
+    }
+
+    fn unrated(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
+        Self {
             fmt: Format { rate: 44100, channels: 2, kind: SampleKind::I16, bits: 16 },
             out_rate: 44100,
             out_width,
@@ -189,9 +219,7 @@ impl<E: BiquadCascade> Chain<E> {
             tags: RgTags::default(),
             preamp: EqPreamp::Auto,
             settled: None,
-        };
-        c.apply_rate();
-        c
+        }
     }
 
     // ------------------------------------------------------------ stream
@@ -323,6 +351,16 @@ impl<E: BiquadCascade> Chain<E> {
         self.update_gain(false);
     }
 
+    /// The equaliser, the bass shelf and ReplayGain together (a change of
+    /// the sound settings): the pre-amp is worked out once, not per part.
+    pub fn set_sound(&mut self, bands: &[Band], bass_mb: i16, rg: RgSettings) {
+        self.settled = None;
+        self.eq.set_bands(bands);
+        self.tone.set_bass(bass_mb);
+        self.rg = rg;
+        self.update_gain(false);
+    }
+
     /// Crossfeed on (with these parameters) or off.
     pub fn set_crossfeed(&mut self, p: Option<CrossfeedParams>) {
         self.settled = None;
@@ -350,11 +388,6 @@ impl<E: BiquadCascade> Chain<E> {
     pub fn set_dither(&mut self, m: DitherMode) {
         self.settled = None;
         self.dither.set(m, self.out_rate);
-    }
-
-    /// Restart the dither generator with `seed` (tests).
-    pub fn seed_dither(&mut self, seed: u32) {
-        self.dither.seed(seed);
     }
 
     pub fn set_meter(&mut self, m: MeterMode) {
@@ -424,39 +457,18 @@ impl<E: BiquadCascade> Chain<E> {
         self.gain.mb()
     }
 
-    /// The equaliser (for its response curve in the UI).
-    #[must_use]
-    pub fn equalizer(&self) -> &Equalizer<MAX_BANDS, E> {
-        &self.eq
-    }
-
     /// Largest boost of EQ and tone together, mB.
     fn filter_boost_mb(&self) -> i32 {
+        let mut s = crate::eq::Sections::new();
         let te = self.tone.equalizer();
-        let eq_up = self.eq.bands().any(|b| b.gain_mb > 0);
-        let tone_up = te.bands().any(|b| b.gain_mb > 0);
-        if !eq_up && !tone_up {
-            return 0;
+        // A part that only cuts is left out: the pre-amp never counts on it.
+        if self.eq.bands().any(|b| b.gain_mb > 0) {
+            self.eq.targets(&mut s);
         }
-        if !tone_up {
-            return self.eq.peak_boost_mb();
+        if te.bands().any(|b| b.gain_mb > 0) {
+            te.targets(&mut s);
         }
-        if !eq_up {
-            return te.peak_boost_mb();
-        }
-        // Both: evaluate the product on the same grid.
-        let top = (0.45 * self.out_rate as f32).min(20000.0);
-        let (l0, l1) = (crate::math::log2(20.0), crate::math::log2(top));
-        let mut worst: f32 = 0.0;
-        for k in 0..64 {
-            let f = crate::math::exp2(l0 + (l1 - l0) * k as f32 / 63.0);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        for b in self.eq.bands() {
-            let f = (b.freq_hz as f32).min(top);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        (worst * 100.0 + 0.5) as i32
+        crate::eq::peak_boost_mb(&s, self.out_rate)
     }
 
     fn update_gain(&mut self, immediate: bool) {
@@ -589,9 +601,59 @@ impl<E: BiquadCascade> Chain<E> {
         self.run(s)
     }
 
-    /// [`Chain::process`] for a left-justified `i32` slice.
-    pub fn process_i32(&mut self, s: &mut [i32]) -> usize {
-        self.run(s)
+    /// The way into the time stretch ([`crate::stretch::Tempo`]): `src` from
+    /// sample `from` on at the output rate as 16-bit samples in `dst`, by the
+    /// decimator alone. All other stages work behind the stretch
+    /// ([`Chain::after_stretch`]), once for what is heard and not twice
+    /// for it at 2×. The decoder's block is read, not written. Returns the
+    /// samples of `src` used (whole frames) and those written (at most as
+    /// many).
+    #[inline(never)]
+    pub fn to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
+        let ch = usize::from(self.fmt.channels.clamp(1, 2));
+        let factor = usize::from(self.decim.factor());
+        let len = match src {
+            PcmBlock::I16(s) => s.len(),
+            PcmBlock::I32(s) => s.len(),
+        };
+        let n = len.saturating_sub(from).min(dst.len()) / ch * ch;
+        let part = |a: usize, b: usize| match src {
+            PcmBlock::I16(s) => Source::I16(s.get(from + a..from + b).unwrap_or(&[])),
+            PcmBlock::I32(s) => Source::I32(s.get(from + a..from + b).unwrap_or(&[])),
+        };
+        if factor == 1 {
+            match part(0, n) {
+                Source::I16(s) => dst.iter_mut().zip(s).for_each(|(d, &x)| *d = x),
+                Source::I32(s) => dst.iter_mut().zip(s).for_each(|(d, &x)| *d = round16(x.load()) as i16),
+            }
+            return (n, n);
+        }
+        let (mut at, mut made) = (0, 0);
+        while at < n {
+            let end = (at + CHUNK * factor * ch).min(n);
+            let k = self.decim.process(part(at, end), &mut self.work, ch) * ch;
+            for (d, &x) in dst.iter_mut().skip(made).zip(&self.work[..k]) {
+                *d = round16(x) as i16;
+            }
+            (at, made) = (end, made + k);
+        }
+        (n, made)
+    }
+
+    /// [`Chain::process`] for what comes out of the stretch: the stages
+    /// after the decimator, in place. With none that changes the sound the
+    /// samples stay as they are (no second dither).
+    #[inline(always)]
+    pub fn after_stretch(&mut self, s: &mut [i16]) {
+        const SOUND: u16 = 1 << StageId::Gain as u16
+            | 1 << StageId::Eq as u16
+            | 1 << StageId::Tone as u16
+            | 1 << StageId::Crossfeed as u16
+            | 1 << StageId::Matrix as u16
+            | 1 << StageId::Fade as u16;
+        let act = self.stages_on();
+        let act = if act & SOUND == 0 { 0 } else { act & !(1 << StageId::Decimator as u16) };
+        self.run_stages(s, act);
     }
 
     /// The stages that run on this block: the settled mask, else computed
@@ -619,13 +681,25 @@ impl<E: BiquadCascade> Chain<E> {
             && (self.limiter_boost() || self.limiter.is_idle())
     }
 
+    #[inline(always)]
     fn run<S: Pcm>(&mut self, s: &mut [S]) -> usize {
-        let ch = usize::from(self.fmt.channels.clamp(1, 2));
+        let act = self.stages_on();
+        self.run_stages(s, act)
+    }
+
+    #[inline(always)]
+    fn stages_on(&mut self) -> u16 {
         let act = match self.settled {
             Some(m) => m,
             None => self.refresh(),
         };
         debug_assert_eq!(act, self.active(), "settled stage mask out of date");
+        act
+    }
+
+    /// The stages of `act` over a block.
+    fn run_stages<S: Pcm>(&mut self, s: &mut [S], act: u16) -> usize {
+        let ch = usize::from(self.fmt.channels.clamp(1, 2));
         let on = |id: StageId| act & (1 << id as u16) != 0;
         if !on(StageId::Output) {
             if self.meter.is_active() {
@@ -636,15 +710,22 @@ impl<E: BiquadCascade> Chain<E> {
         let wide24 = S::WIDE && self.out_width == OutWidth::Bits24;
         let stereo = ch == 2;
         let frames = s.len() / ch;
+        let factor = if on(StageId::Decimator) { usize::from(self.decim.factor()) } else { 1 };
+        let per_chunk = CHUNK * factor;
         let (mut rd, mut wr) = (0, 0);
         while rd < frames {
-            let n_in = (frames - rd).min(CHUNK);
+            // As many as give the stages a whole chunk (decimating: up to
+            // four times CHUNK; the decimator reads the block itself).
+            let n_in = (frames - rd).min(per_chunk);
             let src = &s[rd * ch..(rd + n_in) * ch];
-            let work = &mut self.work[..n_in * ch];
-            for (w, &x) in work.iter_mut().zip(src) {
-                *w = x.load();
-            }
-            let n = if on(StageId::Decimator) { self.decim.process(work, ch) } else { n_in };
+            let n = if on(StageId::Decimator) {
+                self.decim.process(S::source(src), &mut self.work, ch)
+            } else {
+                for (w, &x) in self.work.iter_mut().zip(src) {
+                    *w = x.load();
+                }
+                n_in
+            };
             let work = &mut self.work[..n * ch];
             if on(StageId::Gain) {
                 self.gain.process(work, ch);

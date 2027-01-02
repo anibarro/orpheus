@@ -37,17 +37,17 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use core::task::{Context, Poll};
 
 use atj2157_hal::time;
-use embassy_futures::select::{select, select3};
-use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::services::{DirId, FileRef, LibKind, LibList, LibNow, LibraryState, Listing, RECENT_ROWS};
-use orpheus_fs::{DirEntry, Locator};
+use orpheus_fs::DirEntry;
 use orpheus_index::card::{CardIo, Handles, Mode, Place};
 use orpheus_index::{FileName, LetterTable};
 use orpheus_library::card::{CardTags, TagState};
 use orpheus_library::{
-    Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, Suspended,
+    Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, StrRef, Suspended,
+    TrackRef, Wanted,
 };
+use orpheus_player::queue::Item as Queued;
 
 use crate::media::{self, Io, QUEUE, Server, Vol, WINDOW};
 
@@ -68,6 +68,15 @@ const LIST_TAG: u32 = 0xF000_0000;
 /// The Tag code page setting (0x0208: Western, Central, Cyrillic, …), set
 /// by the UI; read when a build starts.
 pub static CODE_PAGE: AtomicU8 = AtomicU8::new(0);
+
+/// That setting for the tag and playlist readers.
+pub fn code_page() -> orpheus_meta::text::CodePage {
+    use orpheus_meta::text::CodePage;
+    match CODE_PAGE.load(Ordering::Relaxed) {
+        2 => CodePage::Windows1251,
+        _ => CodePage::Windows1252,
+    }
+}
 
 /// The listing directory of a library list.
 #[must_use]
@@ -102,9 +111,17 @@ pub const fn kind_of_code(c: u32) -> LibKind {
         2 => LibKind::Genre,
         3 => LibKind::GenreArtist,
         4 => LibKind::GenreAlbum,
+        PLAYLIST => LibKind::Playlist,
         _ => LibKind::Track,
     }
 }
+
+/// `Row::file.dir` of a track, a playlist, a playlist's missing entry.
+#[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+pub const TRACK: u32 = kind_code(ItemKind::Track);
+pub const PLAYLIST: u32 = 6;
+#[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+pub const MISSING: u32 = 7;
 
 fn now_ms() -> u64 {
     time::now_us() / 1000
@@ -119,7 +136,7 @@ pub struct LibState {
     /// The library list the UI shows (its rows are in the browse window).
     pub list: Option<LibList>,
     /// A build is wanted from this time (ms since boot) on.
-    pub due: Option<u64>,
+    pub due: Wanted,
     /// Audio files seen by the build in progress.
     files: u32,
     /// Changes when another library is opened.
@@ -132,13 +149,13 @@ pub struct LibState {
 
 impl LibState {
     pub const fn new() -> LibState {
-        LibState { lib: None, list: None, due: None, files: 0, generation: 0, miss_dir: None }
+        LibState { lib: None, list: None, due: Wanted::new(), files: 0, generation: 0, miss_dir: None }
     }
 
     /// A build is started or suspended.
     fn building(&self) -> bool {
         // SAFETY: the card task's state (see `slot`).
-        self.due.is_some() || slot_ref().is_some_and(|s| s.is_some())
+        self.due.is_wanted() || slot_ref().is_some_and(|s| s.is_some())
     }
 
     /// The state for the UI.
@@ -162,7 +179,7 @@ impl LibState {
         }
         self.miss_dir = None;
         self.generation = self.generation.wrapping_add(1);
-        if l.is_none() {
+        if l.is_none() && self.list.is_none_or(LibList::in_library) {
             self.list = None;
         }
     }
@@ -182,9 +199,18 @@ type Slot = Option<Suspended>;
 /// Bytes at the end of the decoder arena that hold the build's [`Slot`]
 /// and where the library file was found (`place_ref`; the arena the card
 /// task lends to everything else is shorter by this much). No playback
-/// uses that part: the largest decoder need (Opus, 60,008 B) plus the 2 KiB
+/// uses that part: the largest decoder need (Opus, 60,032 B) plus the 2 KiB
 /// kept free while playing leave 3.4 KiB of the 64 KiB unused.
-pub const STATE: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
+pub const STATE: usize = PLACE_END + LISTS_BYTES;
+const PLACE_END: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
+#[cfg(feature = "playlists")]
+pub const LISTS_BYTES: usize = (core::mem::size_of::<Lists>() + 7) & !7;
+#[cfg(not(feature = "playlists"))]
+pub const LISTS_BYTES: usize = 0;
+/// The playlists' state (`crate::playlists`), after the place.
+#[cfg(feature = "playlists")]
+type Lists = Option<crate::playlists::State>;
+const _: () = assert!(crate::pool::ARENA - STATE >= orpheus_codecs::opus_arena(2) + 2048);
 const SLOT_BYTES: usize = (core::mem::size_of::<Slot>() + 7) & !7;
 
 /// Where the [`Slot`] is ([`init`]); only the card task touches it.
@@ -203,6 +229,8 @@ pub fn init(mem: &'static mut [u8]) {
         unsafe {
             p.write(None);
             p.cast::<u8>().add(SLOT_BYTES).cast::<Option<Place>>().write(None);
+            #[cfg(feature = "playlists")]
+            p.cast::<u8>().add(PLACE_END).cast::<Lists>().write(None);
             *(&raw mut SLOT) = p;
         }
     }
@@ -225,6 +253,18 @@ fn place_ref() -> Option<&'static mut Option<Place>> {
     unsafe {
         let p = *(&raw const SLOT);
         if p.is_null() { None } else { p.cast::<u8>().add(SLOT_BYTES).cast::<Option<Place>>().as_mut() }
+    }
+}
+
+/// The playlists' state. `None` before [`init`].
+#[cfg(feature = "playlists")]
+pub fn lists_ref() -> Option<&'static mut Lists> {
+    const { assert!(core::mem::align_of::<Lists>() <= 8) };
+    // SAFETY: as `place_ref`: written by `init`, only the card task calls
+    // this, and no caller keeps the borrow over another call.
+    unsafe {
+        let p = *(&raw const SLOT);
+        if p.is_null() { None } else { p.cast::<u8>().add(PLACE_END).cast::<Lists>().as_mut() }
     }
 }
 
@@ -287,9 +327,12 @@ fn open_into(io: &Io<'_, '_>, st: &mut LibState) -> bool {
 
 /// After a mount: open the library; without one, build it soon.
 pub async fn mounted(vol: &mut Vol, srv: &mut Server) {
+    srv.lyrics.forget();
     let st = &mut srv.lib;
+    #[cfg(feature = "playlists")]
+    crate::playlists::mounted(vol);
     if !with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await {
-        srv.lib.due = Some(now_ms() + START_DELAY_MS);
+        srv.lib.due.ask(now_ms() + START_DELAY_MS);
     }
     srv.lib.publish();
 }
@@ -303,21 +346,24 @@ pub fn card_leaving(srv: &mut Server) {
         *at = None;
     }
     srv.lib.list = None;
-    srv.lib.due = None;
+    srv.lib.due.cancel();
 }
 
 /// The card is back from the USB host: open the library again and update
 /// it soon (the host may have changed the music).
 pub async fn card_back(vol: &mut Vol, srv: &mut Server) {
+    srv.lyrics.forget();
+    #[cfg(feature = "playlists")]
+    crate::playlists::mounted(vol);
     let st = &mut srv.lib;
     with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await;
-    srv.lib.due = Some(now_ms() + UPDATE_DELAY_MS);
+    srv.lib.due.ask(now_ms() + UPDATE_DELAY_MS);
     srv.lib.publish();
 }
 
 /// Settings › Storage › Rebuild library: an update at the next idle moment.
 pub fn rebuild(srv: &mut Server) {
-    srv.lib.due = Some(now_ms());
+    srv.lib.due.ask(now_ms());
     srv.lib.publish();
 }
 
@@ -325,18 +371,13 @@ pub fn rebuild(srv: &mut Server) {
 /// none is wanted.
 #[must_use]
 pub fn wait_ms(srv: &Server) -> Option<u64> {
-    let d = srv.lib.due.or_else(|| slot_ref().and_then(|s| s.is_some().then_some(0)))?;
-    Some(d.saturating_sub(now_ms()))
+    srv.lib.due.wait(now_ms(), slot_ref().is_some_and(|s| s.is_some()))
 }
 
 // ------------------------------------------------------------ building
 
 fn config(vol: &Vol) -> Config {
-    use orpheus_meta::text::CodePage;
-    let code_page = match CODE_PAGE.load(Ordering::Relaxed) {
-        2 => CodePage::Windows1251,
-        _ => CodePage::Windows1252,
-    };
+    let code_page = code_page();
     let t = atj2157_hal::rtc_clock::now();
     let now = if atj2157_hal::rtc_clock::running() && t.year >= 2026 {
         orpheus_index::mtime_of(&orpheus_fs::DateTime {
@@ -356,10 +397,11 @@ fn config(vol: &Vol) -> Config {
 
 /// Start a build unless one is in progress; false if none can run.
 #[inline(never)]
-fn begin(cfg: Config) -> bool {
+fn begin(cfg: Config, due: &mut Wanted) -> bool {
     let Some(s) = slot_ref() else { return false };
     if s.is_none() {
         *s = Suspended::new(SCRATCH, cfg);
+        due.begin();
     }
     s.is_some()
 }
@@ -388,7 +430,6 @@ fn step(
         Ok(Progress::Done(l)) => {
             *s = None;
             st.opened(Some(l));
-            st.due = None;
             Step::Done
         }
         Ok(Progress::Scanning { files, .. }) => {
@@ -398,58 +439,59 @@ fn step(
         Ok(Progress::Indexing { .. }) => Step::Going,
         Err(_) => {
             *s = None;
-            st.due = None;
             Step::Failed
         }
     }
 }
 
 /// Stop the build here: its buffers are written out, the scratch is free
-/// again. A build that cannot be paused is given up.
+/// again. A build that cannot be paused is given up. `false`: more to write,
+/// call it again after a rest.
 #[inline(never)]
-fn pause(io: &Io<'_, '_>, scratch: &mut [u8]) {
-    let Some(s) = slot_ref() else { return };
-    if let Some(b) = s.as_mut()
-        && b.pause_in(scratch, &mut io.store()).is_err()
-    {
+fn pause(io: &Io<'_, '_>, scratch: &mut [u8]) -> bool {
+    let Some(s) = slot_ref() else { return true };
+    let r = s.as_mut().map_or(Ok(true), |b| b.pause_in(scratch, &mut io.store()));
+    if r.is_err() {
         *s = None;
     }
+    r != Ok(false)
 }
 
 /// Build in the idle card task until a request arrives or the build ends.
 pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
     let n = arena.len();
-    if n < SCRATCH || !begin(config(vol)) {
+    if n < SCRATCH || !begin(config(vol), &mut srv.lib.due) {
         if let Some(s) = slot_ref() {
             *s = None;
         }
-        srv.lib.due = None;
+        srv.lib.due.cancel();
         srv.lib.publish();
         return;
     }
     let scratch = &mut arena[n - SCRATCH..];
     srv.lib.publish();
-    let mut h = Handles::new();
+    if let Some(f) = orpheus_index::FileName::new("x") {
+        // (Any name: the folder counts.)
+        orpheus_index::card::make_dirs(vol, f, Some(LIBRARY_DIR)).await;
+    }
+    let mut h = Handles::settled();
+    let mode = Mode::Write { alt: false };
     // In this future, not on the stack.
     let mut e = DirEntry::new();
     let mut tags = TagState::new();
     let mut ended = false;
     let mut last_pub = now_ms();
     while !crate::audio::work_waiting() {
-        let t0 = time::now_us();
         let st = &mut srv.lib;
         let r = poll_fn(|cx| {
             crate::audio::mark(70);
-            let io = CardIo::new_in(vol, cx, &mut h, Mode::Write { alt: false }, LIBRARY_DIR);
+            let io = CardIo::new_in(vol, cx, &mut h, mode, LIBRARY_DIR);
             let r = step(&io, scratch, &mut tags, &mut e, st);
-            if r != Step::Going {
-                let _ = io.close_all();
-            }
             crate::audio::mark(0);
             Poll::Ready(r)
         })
         .await;
-        if r != Step::Going {
+        if !settled(vol, &mut h).await || r != Step::Going {
             ended = true;
             break;
         }
@@ -457,27 +499,29 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
             last_pub = now_ms();
             srv.lib.publish();
         }
-        let dt = time::now_us() - t0;
-        let _ = select(
-            Timer::after_micros(dt.clamp(2_000, 100_000)),
-            select3(
-                crate::audio::CMDS.ready_to_receive(),
-                media::REQS.ready_to_receive(),
-                media::PLAY.ready_to_receive(),
-            ),
-        )
-        .await;
+        crate::audio::rest_or_work().await;
     }
-    if !ended {
-        poll_fn(|cx| {
-            let io = CardIo::new_in(vol, cx, &mut h, Mode::Write { alt: false }, LIBRARY_DIR);
-            pause(&io, scratch);
-            let _ = io.close_all();
-            Poll::Ready(())
+    while !ended {
+        ended = poll_fn(|cx| {
+            let io = CardIo::new_in(vol, cx, &mut h, mode, LIBRARY_DIR);
+            Poll::Ready(pause(&io, scratch))
         })
         .await;
+        ended |= !settled(vol, &mut h).await;
+        crate::audio::rest().await;
     }
+    let _ = orpheus_index::card::close(vol, &mut h, mode, Some(LIBRARY_DIR)).await;
     srv.lib.publish();
+}
+
+/// What a step left to be done between two sessions, done. `false`: it
+/// failed, the build is given up.
+async fn settled(vol: &mut Vol, h: &mut Handles) -> bool {
+    let ok = orpheus_index::card::settle(vol, h, Mode::Write { alt: false }, Some(LIBRARY_DIR)).await.is_ok();
+    if !ok && let Some(s) = slot_ref() {
+        *s = None;
+    }
+    ok
 }
 
 // ------------------------------------------------------------- queries
@@ -557,6 +601,14 @@ fn load_letters(io: &Io<'_, '_>, lib: &Library, l: List, count: u32, lgen: u32) 
 
 /// Make `list` the listing (`Req::LibList`).
 pub async fn open_list(vol: &mut Vol, srv: &mut Server, list: LibList) {
+    #[cfg(feature = "playlists")]
+    {
+        crate::playlists::hide();
+        if !list.in_library() {
+            crate::playlists::open_list(srv, list);
+            return;
+        }
+    }
     let dir = list_dir(list);
     let lgen = srv.start_listing(dir);
     srv.lib.list = Some(list);
@@ -576,6 +628,11 @@ pub async fn open_list(vol: &mut Vol, srv: &mut Server, list: LibList) {
 
 /// The window of the library listing from near `first` (`Req::Want`).
 pub async fn window(vol: &mut Vol, srv: &Server, first: u32) {
+    #[cfg(feature = "playlists")]
+    if srv.lib.list.is_some_and(|l| !l.in_library()) {
+        crate::playlists::window(first);
+        return;
+    }
     let (Some(lib), Some(list)) = (srv.lib.lib.as_ref(), srv.lib.list) else { return };
     let (dir, lgen) = (list_dir(list), srv.listing_gen());
     with_lib(vol, lib, |io| publish_list(io, lib, list, dir, lgen, Some(first))).await;
@@ -589,7 +646,7 @@ fn fill_queue(
     lib: &Library,
     list: LibList,
     start: Option<u32>,
-    queue: &mut [Locator; QUEUE],
+    queue: &mut [Queued; QUEUE],
 ) -> (u32, Option<u32>) {
     let l = List::from(list);
     let mut s = io.store();
@@ -602,7 +659,7 @@ fn fill_queue(
     let first = if n <= q { 0 } else { at.saturating_sub(q / 2).min(n - q) };
     let mut k = 0usize;
     let _ = lib.queue(&mut s, l, first, q.min(n), |t| {
-        queue[k] = t.locator();
+        queue[k] = t.into();
         k += 1;
         k < QUEUE
     });
@@ -631,11 +688,11 @@ fn fill_sample(
     io: &Io<'_, '_>,
     lib: &Library,
     st: &mut SampleStep,
-    queue: &mut [Locator; QUEUE],
+    queue: &mut [Queued; QUEUE],
     k: &mut usize,
 ) -> bool {
     lib.sample_step(&mut io.store(), st, SAMPLE_ROWS, |t| {
-        queue[*k] = t.locator();
+        queue[*k] = t.into();
         *k += 1;
         *k < QUEUE
     })
@@ -650,16 +707,12 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
         return false;
     };
     let mut k = 0usize;
-    loop {
-        let t0 = embassy_time::Instant::now();
-        let Some(lib) = srv.lib.lib.as_ref() else { break };
+    while let Some(lib) = srv.lib.lib.as_ref() {
         let q = &mut srv.queue;
         if with_lib(vol, lib, |io| fill_sample(io, lib, &mut st, q, &mut k)).await {
             break;
         }
-        // At most half the CPU, as the card walk (`build_all_queue`).
-        let took = embassy_time::Instant::now().saturating_duration_since(t0);
-        embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
+        crate::audio::rest().await;
     }
     if k == 0 {
         return false;
@@ -668,43 +721,71 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
     true
 }
 
-/// One step of the search for the track at `st`'s locator; when it is
-/// over, its place is published (and a miss remembered for its folder).
-/// `Some(found)` when over.
-#[inline(never)]
-fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> {
-    let mut s = io.store();
-    let r = match lib.find_step(&mut s, st) {
-        Ok(None) => return None,
-        Ok(Some(r)) => r,
-        Err(_) => None,
-    };
-    let now = r.and_then(|id| {
-        lib.track(&mut s, id).ok().map(|t| LibNow { track: id, album: t.album_id, artist: t.artist_id })
-    });
-    media::player_update(|p| p.lib_now = now);
-    Some(now.is_some())
+enum NowLookup {
+    Locate(FindStep),
+    Tags { strings: [StrRef; 4], next: usize },
 }
 
-/// Start looking for the track at `loc` in the library ("Go to album /
-/// artist"); `None` (and no place published) without a library or when
-/// its folder missed before. The track before is the hint: an album's next
-/// track is usually the next row.
-pub fn find_begin(srv: &Server, loc: Locator) -> Option<FindStep> {
+pub(crate) struct FindNow {
+    track: TrackRef,
+    generation: u32,
+    lookup: NowLookup,
+}
+
+/// One probe for the current track or one read of an indexed tag.
+/// `Some(found)` once there is no more work for this track.
+#[inline(never)]
+fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
+    let mut s = io.store();
+    match &mut st.lookup {
+        NowLookup::Locate(step) => {
+            let r = match lib.find_step(&mut s, step) {
+                Ok(None) => return None,
+                Ok(Some(r)) => r,
+                Err(_) => None,
+            };
+            let row = r.and_then(|id| lib.track(&mut s, id).ok());
+            let now = row.map(|t| LibNow { track: t.id, album: t.album_id, artist: t.artist_id });
+            media::player_update(|p| p.lib_now = now);
+            if let Some(strings) = row.and_then(|t| Library::names_of(&t, &st.track)) {
+                st.lookup = NowLookup::Tags { strings, next: 0 };
+                None
+            } else {
+                Some(now.is_some())
+            }
+        }
+        NowLookup::Tags { strings, next } => {
+            let mut scratch = [0; 128];
+            let text = lib.text(&mut s, strings[*next], &mut scratch).unwrap_or_default();
+            media::track_tag(st.track, *next, text);
+            *next += 1;
+            (*next == strings.len()).then_some(true)
+        }
+    }
+}
+
+/// Start looking for the current track in the library. The previous row is a
+/// hint because the next track of an album usually follows it.
+pub(crate) fn find_begin(srv: &Server, track: TrackRef) -> Option<FindNow> {
+    let loc = track.locator();
     let lib = srv.lib.lib.as_ref().filter(|_| srv.lib.miss_dir != Some(loc.dir));
     let Some(lib) = lib else {
         media::player_update(|p| p.lib_now = None);
         return None;
     };
     let hint = critical_section::with(|cs| media::PLAYER.borrow(cs).borrow().lib_now.map(|n| n.track));
-    Some(lib.find_begin(loc, hint))
+    Some(FindNow {
+        track,
+        generation: srv.lib.generation,
+        lookup: NowLookup::Locate(lib.find_begin(loc, hint)),
+    })
 }
 
 /// Steps of [`find`] in one library session while the chore's budget lasts
 /// (`audio::piece_left` before each; at least one, at most 64 as
 /// [`find_all`]).
 #[inline(never)]
-fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> {
+fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
     for _ in 0..64 {
         if !crate::audio::piece_left() {
             break;
@@ -719,12 +800,16 @@ fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> 
 /// Steps of a search begun with [`find_begin`] (one library session; each
 /// step at most three small reads) while the chore's budget lasts: true
 /// when it is over.
-pub async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindStep, loc: Locator) -> bool {
+pub(crate) async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindNow) -> bool {
+    if st.generation != srv.lib.generation {
+        let Some(next) = find_begin(srv, st.track) else { return true };
+        *st = next;
+    }
     let Some(lib) = srv.lib.lib.as_ref() else { return true };
     match with_lib(vol, lib, |io| find_some(io, lib, st)).await {
         None => false,
         Some(found) => {
-            srv.lib.miss_dir = (!found).then_some(loc.dir);
+            srv.lib.miss_dir = (!found).then_some(st.track.dir);
             true
         }
     }
@@ -732,7 +817,7 @@ pub async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindStep, loc: 
 
 /// The whole search in one session.
 #[inline(never)]
-fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindStep) -> bool {
+fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindNow) -> bool {
     for _ in 0..64 {
         if let Some(found) = find(io, lib, &mut st) {
             return found;
@@ -743,9 +828,9 @@ fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindStep) -> bool {
 
 /// The track that opens, in the library, all at once (no audio is playing
 /// yet).
-pub async fn find_now(vol: &mut Vol, srv: &mut Server, loc: Locator) {
-    let Some(st) = find_begin(srv, loc) else { return };
+pub(crate) async fn find_now(vol: &mut Vol, srv: &mut Server, track: TrackRef) {
+    let Some(st) = find_begin(srv, track) else { return };
     let Some(lib) = srv.lib.lib.as_ref() else { return };
     let found = with_lib(vol, lib, |io| find_all(io, lib, st)).await;
-    srv.lib.miss_dir = (!found).then_some(loc.dir);
+    srv.lib.miss_dir = (!found).then_some(track.dir);
 }

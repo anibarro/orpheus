@@ -10,6 +10,9 @@ USB recovery are breakpoints. For the RAM monitor also the USB controller's
 FIFOs, DMA channels and flags, with a host on the other side. What this cannot show: timing, clocks, and
 whatever the real controller does differently.
 """
+import os
+import random
+import re
 import struct
 import sys
 import time
@@ -18,8 +21,8 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_MODE_MCLASS, UC_MODE_THUMB, Uc, UcError
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R4, UC_ARM_REG_R11, UC_CPU_ARM_CORTEX_M4
+from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB, Uc, UcError
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R4, UC_ARM_REG_R11, UC_ARM_REG_R12, UC_CPU_ARM_CORTEX_M4
 
 SIZE, SECTOR = 8 << 20, 0x1000
 SPI = 0xC00A0000
@@ -48,6 +51,7 @@ class Flash:
         self.cut = None  # tear this operation, then stop
         self.stuck = False  # a cell that does not take its program
         self.silent = False
+        self.any_command = False  # the ROM also tries the chip as a NAND
         self.start()
 
     def start(self):
@@ -104,14 +108,18 @@ class Flash:
             if torn:
                 raise PowerCut
         else:
-            assert op in (0x03, 0x05, 0x35, 0x9F, 0xAB, 0xFF, 0x0B), f"unexpected flash command {op:#x}"
+            assert self.any_command or op in (0x03, 0x05, 0x35, 0x9F, 0xAB, 0xFF, 0x0B), f"unexpected flash command {op:#x}"
 
 
 class Player:
     """RAM, SPI0 and the flash; `run` starts code and says how it ended."""
 
-    def __init__(self, flash, spi_ctl=0x8000_1138, drop_first=True):
+    def __init__(self, flash, spi_ctl=0x8000_1138, drop_first=True, seed=None, rom=False):
+        """`seed`: RAM, core registers and peripheral registers as after a
+        start from power-off: anything. `rom`: SPI0 works already, as the
+        ROM leaves it when it has just read the record."""
         self.f = flash
+        self.rnd = random.Random(seed) if seed is not None else None
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M4)
         u.mem_map(0, 0x10000)
@@ -120,6 +128,12 @@ class Player:
         u.mem_map(0xE0000000, 0x100000)
         u.mem_write(0x100000, b"\xa5" * 0x38000)
         self.regs = {}
+        if self.rnd:
+            u.mem_write(0x100000, self.rnd.randbytes(0x38000))
+            for r in range(UC_ARM_REG_R0, UC_ARM_REG_R12 + 1):
+                u.reg_write(r, self.rnd.getrandbits(32))
+        if rom:
+            self.regs.update({0: 0x40, 0x1008: 0x40, **{0x1C0034 + 4 * i: 0x3027 for i in range(4)}})
         u.mmio_map(0xC0000000, 0x9F000, self.rd, None, self.wr, None)
         u.mmio_map(0xC00A0000, 0x1000, self.spi_rd, None, self.spi_wr, None)
         u.mmio_map(0xC00A1000, 0x200000 - 0xA1000, self.rd2, None, self.wr2, None)
@@ -127,6 +141,7 @@ class Player:
         self.rx_left = 0
         self.drop_first = self.drop = drop_first
         self.dead_spi = False
+        self.polls = 0
         self.exc = None
         self.usb = None
         self.rom = []
@@ -159,8 +174,15 @@ class Player:
         hw = [0xBF00 if h == 0xBF10 else h for h in struct.unpack("<512H", b)]
         self.write(S2_RAM, struct.pack("<512H", *hw))
 
-    def rd(self, u, off, size, _):
+    def reg(self, off):
+        if off == 0x10050:
+            return 0x2E7  # key ADC (stage 2): no key held
+        if self.rnd and off not in self.regs:
+            self.regs[off] = self.rnd.getrandbits(32)
         return self.regs.get(off, 0)
+
+    def rd(self, u, off, size, _):
+        return self.reg(off)
 
     def wr(self, u, off, size, v, _):
         # An SPI0 reset clears its registers and the chip select state.
@@ -171,8 +193,7 @@ class Player:
     def rd2(self, u, off, size, _):
         if self.usb and 0 <= off - 0x9F000 < 0x400:
             return self.usb.rd(off - 0x9F000)
-        # Key ADCs (stage 2): no key held.
-        return 0x2E7 if off + 0xC00A1000 == 0xC0010050 else self.regs.get(off + 0xA1000, 0)
+        return self.reg(off + 0xA1000)
 
     def wr2(self, u, off, size, v, _):
         if self.usb and 0 <= off - 0x9F000 < 0x400:
@@ -192,6 +213,7 @@ class Player:
         if off == 0:
             return self.ctl
         if off == 4:
+            self.polls += 1
             if not self.ready():
                 return 0x44  # busy, nothing received, TX never empty
             return 0x10 | (0 if self.ctl & 3 == 1 and self.rx_left else 4)
@@ -224,11 +246,11 @@ class Player:
         except (PowerCut, AssertionError) as e:
             self.fail(e)
 
-    def run(self, at, sp, stop_at=None, seconds=50):
+    def run(self, at, sp, stop_at=None):
         self.rom, self.exc = [], None
         self.u.reg_write(UC_ARM_REG_MSP, sp)
         try:
-            self.u.emu_start(at | 1, stop_at or 0xFFFFFFFE, timeout=seconds * 1_000_000)
+            self.u.emu_start(at | 1, stop_at or 0xFFFFFFFE, timeout=LIMIT * 1_000_000)
         except UcError as e:
             self.exc = self.exc or e
         if self.exc:
@@ -240,7 +262,7 @@ class Player:
             return "recovery"
         if stop_at is not None and pc == stop_at & ~1:
             return "reached"
-        raise AssertionError(f"hangs at {pc:#x}")
+        raise AssertionError(f"hangs at {pc:#x} after {self.polls:,} polls")
 
     def write(self, a, b):
         self.u.mem_write(a, bytes(b))
@@ -489,14 +511,40 @@ def slot():
     return bytes(h).ljust(0x1000, b"\xff") + body
 
 
-def start(f, **kw):
-    """What the ROM does with a plain record in sector 0, then ours."""
+INFO, SEEN = 0x137FFC, 0x137CFC  # orpheus_proto::mailbox, ::bootrec
+HUNG, NO_STAGE2_INFO = 0x4209, 0x420A  # upper half: why stage 1 went to recovery
+
+
+def start(f, ram=None, hang_at=None, **kw):
+    """What the ROM does with a plain record in sector 0, then ours. `ram`:
+    the player before a watchdog reset; SRAM0 keeps its content. `hang_at`:
+    the code gets no further than this address."""
     rec = bytes(f.d[:512])
     hw = struct.unpack("<256H", rec)
     if rec[2] != 0xA5 or rec[3] != 1 or hw[0] != (sum(hw[1:]) + 0x1234) & 0xFFFF:
         return "no record", None
     p = Player(f, **kw)
+    if ram:
+        p.write(0x100000, ram.read(0x100000, 0x38000))
     p.write(0x101000, rec)
+    if hang_at is not None:
+        p.hung = False
+
+        def stop(u, *_):
+            p.hung = True
+            u.emu_stop()
+
+        p.u.hook_add(UC_HOOK_CODE, stop, begin=hang_at, end=hang_at)
+        try:
+            how = p.run(0x101010, 0x101B18, stop_at=0x100100)
+        except AssertionError:
+            if not p.hung:
+                raise
+        if p.hung:
+            # The emulator does not stop inside an IT block.
+            assert p.u.reg_read(UC_ARM_REG_PC) == hang_at, "IT block"
+            return "hangs", p
+        return how, p
     return p.run(0x101010, 0x101B18, stop_at=0x100100), p
 
 
@@ -643,6 +691,130 @@ def t_boot():
     assert how == "recovery" and p.read(0x137FFC, 4) != b"\xa5" * 4, "stage 2 decided"
 
 
+LIMIT = 50  # seconds before a run counts as a hang
+COLD = 40  # starts from power-off, each with other contents
+
+
+def damaged_stage2s():
+    """Stage 2 as a fault could leave it: name, bytes."""
+    good = FILES["stage2"]
+    yield "blank", b"\xff" * 0x400
+    yield "zero", bytes(0x400)
+    yield "magic", bytes([good[0] ^ 1]) + good[1:]
+    yield "second half blank", good[:0x200] + b"\xff" * 0x200
+    yield "one bit of the code", good[:0x40] + bytes([good[0x40] ^ 4]) + good[0x41:]
+
+
+def t_cold_start():
+    """From power-off RAM, core and peripheral registers hold anything: the
+    result is the same each time."""
+    for seed in range(COLD):
+        ctl = random.Random(seed).getrandbits(32)
+        f = stock(x0=FILES["stage1"], x7df400=FILES["stage2"], x1000=slot())
+        how, p = start(f, seed=seed, rom=seed % 2 == 0, spi_ctl=ctl)
+        assert how == "reached" and p.read(0x100000, 0x900) == noise(0x900, 9) and not f.ops, seed
+        for name, s2 in damaged_stage2s():
+            f = stock(x0=FILES["stage1"], x7df400=s2, x1000=slot())
+            how, p = start(f, seed=seed, spi_ctl=ctl)
+            assert how == "recovery" and not hasattr(p, "stage2_bytes"), (seed, name)
+        f = stock(x0=FILES["stage1"], x7df400=FILES["stage2"])
+        f.silent = True
+        assert start(f, seed=seed, spi_ctl=ctl)[0] == "recovery"
+
+
+def executed(f):
+    """The addresses a good start runs, in order: stage 1, stage 2."""
+    seen = {}
+    orig = Player.run
+
+    def run(self, *a, **kw):
+        self.u.hook_add(UC_HOOK_CODE, lambda u, at, *_: seen.setdefault(at), begin=0x101000, end=0x15FFFF)
+        return orig(self, *a, **kw)
+
+    Player.run = run
+    try:
+        assert start(f)[0] == "reached"
+    finally:
+        Player.run = orig
+    return [a for a in seen if a != 0x100100]
+
+
+def in_it_block(a):
+    """Whether an IT instruction makes the one at `a` conditional."""
+    code, base = (FILES["stage2"], S2_RAM) if a >= S2_RAM else (FILES["stage1"], a & ~0xFFF)
+    if a >= 0x103000:
+        return False
+    for back in (2, 4, 6, 8):
+        o = a - base - back
+        h = struct.unpack_from("<H", code, o)[0] if o >= 0 else 0
+        if h >> 8 == 0xBF and h & 0xF and 4 - (h & -h & 0xF).bit_length() + 1 >= back // 4 + (back % 4 > 0):
+            return True
+    return False
+
+
+def t_hang_guard():
+    """The boot code hangs at any one of its instructions, at every start.
+    The watchdog the ROM has armed resets the player; from the mark on, the
+    second start goes to USB recovery, and a hang while the firmware is
+    loaded ends there through stage 2's counter."""
+    good = dict(x0=FILES["stage1"], x7df400=FILES["stage2"], x1000=slot())
+    at = executed(stock(**good))
+    assert len(at) > 300 and at[0] == 0x101010
+    unguarded, skipped = [], 0
+    for a in at:
+        if in_it_block(a):
+            skipped += 1
+            continue
+        f, p, ways = stock(**good), None, []
+        while len(ways) < 5 and ways[-1:] != ["recovery"]:
+            how, p = start(f, ram=p, hang_at=a)
+            ways.append(how)
+        if ways[-1] != "recovery":
+            unguarded.append(a)
+            continue
+        info = struct.unpack("<I", p.read(INFO, 4))[0]
+        assert (len(ways), info >> 16) == (2, HUNG) or (info >> 16 == 0x4205 and len(ways) == 4), (hex(a), ways, hex(info))
+        # Once out of recovery the player starts as ever.
+        assert start(f, ram=p)[0] == "reached" and not f.ops
+    # What is left: moving the record, and the instructions up to the mark.
+    i = [at.index(a) for a in unguarded]
+    assert i == list(range(len(i))) and len(i) < 30, [hex(a) for a in unguarded]
+    # Where `xtask dev stage1-ramtest --hang` puts its loop: after the mark.
+    loop = [o for o in range(16, 512, 2) if FILES["stage1"][o : o + 2] == b"\x03\x27"]
+    assert len(loop) == 1 and at.index(0x102000 + loop[0]) >= len(i), loop
+    print(f"    {len(at)} instructions, {len(i)} before the mark, {skipped} in IT blocks not tried")
+
+
+def t_hang_guard_leaves_other_starts_alone():
+    f = stock(x0=FILES["stage1"], x7df400=FILES["stage2"], x1000=slot())
+    # Restart after restart, with the RAM as the start before left it.
+    p = None
+    for _ in range(4):
+        how, p = start(f, ram=p)
+        assert how == "reached"
+        p.write(0x137FF8, le(0))  # a healthy firmware clears the counter
+    # Asked for recovery: stage 2 still tells which start came before.
+    p.write(0x137FF4, b"ADFU")
+    how, p = start(f, ram=p)
+    assert how == "recovery" and p.read(INFO, 4) == le(0x42040100)
+    # The mark alone, without a start since power-on, means nothing.
+    p.write(SEEN, le(0))
+    p.write(INFO, le(0x42080000))
+    assert start(f, ram=p)[0] == "reached"
+    # Power-on content never looks like a hang.
+    for seed in range(COLD):
+        assert start(f, seed=seed)[0] == "reached"
+    # A stage 2 that hangs by itself (whole, with a good sum).
+    s2 = bytearray(FILES["stage2"])
+    s2[0x10:0x12] = b"\xfe\xe7"
+    s2[4:8] = bytes(4)
+    s2[4:8] = le(-sum(struct.unpack("<256I", s2)))
+    f = stock(x0=FILES["stage1"], x7df400=bytes(s2), x1000=slot())
+    how, p = start(f, hang_at=0x102410)
+    assert how == "hangs"
+    assert start(f, ram=p, hang_at=0x102410)[0] == "recovery"
+
+
 def t_boot_record_on_stock():
     """`orpheus_host::writetest`'s boot test: the record in sector 0 before
     the original's own bytes, stage 2, no Orpheus: recovery, with traces."""
@@ -665,13 +837,14 @@ def t_boot_without_stage2():
     for s2 in [b"\xff" * 0x400, bytes(0x400), *map(bytes, bad)]:
         f = stock(x0=FILES["stage1"], x7df400=s2, x1000=slot())
         how, p = start(f)
-        assert how == "recovery" and p.read(0x137FFC, 4) == b"\xa5" * 4, "stage 2 must not have run"
+        assert how == "recovery" and p.read(INFO, 4) == b"\xa5\xa5" + struct.pack("<H", NO_STAGE2_INFO)
+        assert not hasattr(p, "stage2_bytes"), "stage 2 must not have run"
     # The flash or the controller does not answer: no hang.
     f = stock(x0=FILES["stage1"], x7df400=FILES["stage2"])
     p = Player(f)
     p.dead_spi = True
     p.write(0x101000, FILES["stage1"])
-    assert p.run(0x101010, 0x101B18) == "recovery"
+    assert p.run(0x101010, 0x101B18) == "recovery" and p.polls < 5_000_000
     f.silent = True
     assert start(f)[0] == "recovery"
 
@@ -904,6 +1077,166 @@ def t_monitor_faults():
     assert r[1] == 0
 
 
+class Rom(Player):
+    """The mask ROM's own code (a dump in $ORPHEUS_ROM; not part of this
+    repository) from reset on. Stand-ins: the NAND, eFuse and SD parts find
+    nothing, USB does not start, the SPI NOR is found, and its read copies from the simulated
+    chip, descrambled when the ROM asks for that. Delays take no time."""
+
+    NAND, EFUSE, NOR_FOUND, SD, DELAY, NOR_READ = 0x17EC, 0x82C, 0x31AC, 0x1F90, 0x4B28, 0x2224
+    USB_START, ENTER, FEED = 0x2D34, 0x198, 0x28D8
+
+    def __init__(self, flash, seed=1, ram=None):
+        super().__init__(flash, seed=seed)
+        rom = Path(os.environ["ORPHEUS_ROM"]).read_bytes()
+        self.u.mem_write(0, rom)
+        if ram:
+            self.write(0x100000, ram.read(0x100000, 0x38000))
+        self.reads, self.feeds, self.end, self.low = [], 0, None, 0x138000
+        flash.any_command = True
+        stubs = {self.NAND: 1, self.EFUSE: 0, self.NOR_FOUND: 0, self.SD: 1, self.DELAY: 0, self.NOR_READ: 0}
+        stubs[self.USB_START] = 0
+        word = lambda a: struct.unpack("<I", self.read(a, 4))[0]
+
+        def ret(u, at, *_):
+            r0 = stubs[at]
+            if at == self.NOR_FOUND:
+                r0 = int(word(0x100098) != 0)  # the chip is on the first pins
+            if at == self.NOR_READ:
+                addr, n, to, nand = (u.reg_read(UC_ARM_REG_R0 + i) for i in range(4))
+                plain = not word(0x10009C)
+                self.reads.append((addr, plain, nand))
+                sent = [addr >> 8, addr, 0]
+                if not nand or word(0x1000A8) == 1:
+                    sent.insert(0, addr >> 16)
+                # As a NOR understands it: three address bytes, one empty.
+                a = int.from_bytes(bytes(b & 0xFF for b in sent[:3]), "big")
+                d = (b"\xff" * (4 - len(sent)) + bytes(self.f.d[a : a + n]))[:n]
+                u.mem_write(to, d if plain else bytes(b ^ 0x5A for b in d))
+            u.reg_write(UC_ARM_REG_R0, r0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        for a in stubs:
+            self.u.hook_add(UC_HOOK_CODE, ret, begin=a, end=a)
+        self.u.hook_add(UC_HOOK_CODE, self.enter, begin=self.ENTER, end=self.ENTER)
+        self.u.hook_add(UC_HOOK_CODE, self.recovery, begin=ROM_ADFU, end=ROM_ADFU)
+        self.u.hook_add(UC_HOOK_CODE, self.feed, begin=self.FEED, end=self.FEED)
+        self.u.hook_add(UC_HOOK_MEM_WRITE, self.wrote, begin=0x100000, end=0x137FFF)
+
+    def code(self, *_):
+        pass
+
+    def ready(self):
+        return True  # a controller that does not run only makes its waits longer
+
+    def wrote(self, u, kind, addr, *_):
+        if self.end is None:
+            self.touched = getattr(self, "touched", set())
+            self.touched.add(addr & ~0xFF)
+
+    def enter(self, u, *_):
+        self.end = "record", u.reg_read(UC_ARM_REG_R0)
+        u.emu_stop()
+
+    def recovery(self, u, *_):
+        self.end, self.feeds = ("recovery", None), 0
+        if not self.go_on:
+            u.emu_stop()
+
+    def feed(self, u, *_):
+        self.feeds += 1
+        if self.end and self.feeds > 20:
+            u.emu_stop()
+
+    def boot(self, go_on=False):
+        self.go_on = go_on
+        self.u.reg_write(UC_ARM_REG_MSP, struct.unpack("<I", self.read(0, 4))[0])
+        self.u.emu_start(struct.unpack("<I", self.read(4, 4))[0], 0xFFFFFFFE, timeout=20_000_000)
+        assert self.end, f"the ROM hangs at {self.u.reg_read(UC_ARM_REG_PC):#x}"
+        return self.end[0]
+
+
+def t_rom():
+    """What the mask ROM does with sector 0, and in what state it starts it."""
+    if "ORPHEUS_ROM" not in os.environ:
+        print("    NOT RUN: no ROM dump")
+        return
+    good = dict(x0=FILES["stage1"] + STOCK[0x200:0x1000], x7df400=FILES["stage2"], x1000=slot())
+    # RAM from before a reset: the mark is still there when stage 1 starts.
+    f = stock(**good)
+    before = Player(f, seed=5)
+    r = Rom(f, ram=before)
+    assert r.boot() == "record" and r.end[1] == 0x101011 and r.reads[::2] == [(0, False, 0), (0, True, 0)]
+    assert r.regs[0x3001C] == 0x1D, "the watchdog is on: reset after 11.2 s"
+    assert r.read(0x101000, 0x200) == FILES["stage1"]
+    for a, n in ((0x108000, 0x30000),):
+        assert r.read(a, n) == before.read(a, n), "the ROM keeps the upper RAM"
+    print(f"    RAM the ROM writes before it starts stage 1: {min(r.touched):#x}..{max(r.touched) + 0x100:#x}")
+    # Sector 0 as every cut of the power leaves it, from both sides.
+    ends = {}
+    ours, original = bytes(good["x0"]), STOCK[:0x1000]
+    for what, args in (("install", (WRITE, ours)), ("way back", (RESTORE, original))):
+        for cut in range(17):
+            f = stock(**(good | dict(x0=original if what == "install" else ours)))
+            f.cut = cut
+            try:
+                writer(Player(f), "norwrite0", args[0], 0, 0x1000, args[1])
+                raise AssertionError("not cut")
+            except PowerCut:
+                pass
+            r = Rom(f)
+            ends[what, cut] = r.boot()
+            assert ends[what, cut] == "recovery" and {a & ~0x200 for a, _, nand in r.reads if not nand} == {0, 0x1000, 0x10000}
+    for bad in (b"\xff" * 0x1000, bytes(0x1000), noise(0x1000, 3)):
+        r = Rom(stock(**(good | dict(x0=bad))))
+        assert r.boot() == "recovery"
+    # In recovery the ROM feeds the watchdog itself, for as long as it waits.
+    r = Rom(stock(**(good | dict(x0=b"\xff" * 0x1000))))
+    assert r.boot(go_on=True) == "recovery" and r.feeds > 20 and r.regs[0x3001C] == 0x1D
+    print(f"    {len(ends)} cuts: USB recovery each time")
+
+
+def compare(path):
+    """What another stage 1 (`path`, a linked image or a record) does beside
+    ours, from the states the ROM can leave. Prints; decides nothing."""
+    global LIMIT
+    LIMIT = 5
+    raw = Path(path).read_bytes()
+    rec = bytearray(raw.ljust(0x200, b"\0"))
+    rec[2:4] = b"\xa5\x01"
+    rec[:2] = struct.pack("<H", (sum(struct.unpack("<255H", rec[2:])) + 0x1234) & 0xFFFF)
+    both = {"ours": FILES["stage1"], Path(path).name: bytes(rec)}
+
+    def result(s1, s2, silent=False, **kw):
+        seen = set()
+        for seed in range(6):
+            f = stock(x0=s1, x7df400=s2, x1000=slot())
+            f.silent = silent
+            try:
+                how, p = start(f, seed=seed, **kw)
+                ran = "" if not hasattr(p, "stage2_bytes") or s2 == FILES["stage2"] else "starts the damaged stage 2: "
+            except (AssertionError, UcError) as e:
+                how, ran = re.sub(r" at 0x.*after [\d,]+ polls", ": still waiting", str(e)), ""
+                if "waiting" in how:
+                    seen.add(how)
+                    break
+            assert not f.ops
+            seen.add(ran + {"reached": "Orpheus starts"}.get(how, how))
+        return " / ".join(sorted(seen))
+
+    rom = dict(rom=True, drop_first=False)
+    rows = [("whole, SPI0 as the ROM leaves it", FILES["stage2"], dict(spi_ctl=0x138, **rom))]
+    rows.append(("whole, descrambler left on", FILES["stage2"], dict(spi_ctl=0x1138, **rom)))
+    rows.append(("whole, first transfer dropped", FILES["stage2"], dict(spi_ctl=0x138, rom=True)))
+    rows.append(("whole, SPI0 in reset", FILES["stage2"], dict(spi_ctl=0)))
+    rows.append(("whole, the flash is silent", FILES["stage2"], dict(silent=True, spi_ctl=0x138, **rom)))
+    rows += [(f"damaged: {n}", d, dict(spi_ctl=0x138, **rom)) for n, d in damaged_stage2s()]
+    for title, s2, kw in rows:
+        print(title)
+        for name, s1 in both.items():
+            print(f"    {name:16} {result(s1, s2, **kw)}")
+
+
 def one(name):
     t0 = time.time()
     try:
@@ -916,6 +1249,9 @@ def one(name):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2:  # DIR OTHER_STAGE1
+        compare(sys.argv[2])
+        sys.exit(0)
     names = [n for n in globals() if n.startswith("t_")]
     bad = 0
     with ProcessPoolExecutor() as ex:

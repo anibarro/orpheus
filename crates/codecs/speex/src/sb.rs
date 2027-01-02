@@ -10,19 +10,19 @@ use bytemuck::{Pod, Zeroable};
 use crate::bits::Bits;
 use crate::dsp::{self, QMF_M2};
 use crate::math;
-use crate::modes::{Innov, SbMode};
+use crate::modes::SbMode;
 use crate::nb::Ret;
 use crate::tables;
 
 pub const ORDER: usize = 8;
 const MAX_SUBFRAME: usize = 80;
 const MAX_SUBFRAMES: usize = 4;
-const LSP_MARGIN: f32 = 0.05;
+pub const LSP_MARGIN: f32 = 0.05;
 /// `π − 0.05` in double precision, stored as `float`.
-const LSP_TOP: f32 = 3.091_592_6;
+pub const LSP_TOP: f32 = 3.091_592_6;
 
 /// `0.87360 · gc_quant_bound[q]` (double product stored as `float`).
-static GC_QUANT: [f32; 16] = [
+pub static GC_QUANT: [f32; 16] = [
     8.559445e-1,
     1.1215626e0,
     1.4695961e0,
@@ -104,7 +104,7 @@ pub fn skim(st: &mut SbState, mode: &SbMode, dtx: bool, buf: &[u8], bits: &mut B
     if mode.submodes[st.submode as usize & 7].is_none() {
         return -2;
     }
-    bits.advance(crate::modes::WB_SKIP[st.submode as usize & 7] - 4);
+    bits.advance(crate::modes::WB_SKIP[st.submode as usize]);
     0
 }
 
@@ -139,6 +139,9 @@ pub fn decode(
         return -2;
     }
     let Some(sm) = sm else {
+        if let Some(save) = innov_save {
+            save.fill(0.0);
+        }
         if low.dtx {
             // `sb_decode_lost` in DTX mode: comfort noise at the last energy.
             st.first = 1;
@@ -183,7 +186,7 @@ pub fn decode(
         let mut exc = [0.0f32; MAX_SUBFRAME];
         let exc = &mut exc[..sfs];
         match sm.innov {
-            Innov::None => {
+            None => {
                 // Spectral folding of the low band's innovation.
                 let g = tables::FOLD_GAIN[bits.unpack(buf, 5) as usize & 31] / filter_ratio;
                 let fg = mode.folding_gain;
@@ -194,15 +197,12 @@ pub fn decode(
                     i += 2;
                 }
             }
-            Innov::Noise => {}
-            Innov::Split(p) => {
+            Some(p) => {
                 let qgc = bits.unpack(buf, 4) as usize & 15;
                 let el = low.exc_rms[sub];
-                let mut gc = GC_QUANT[qgc];
-                if sfs == 80 {
-                    gc *= 1.4142;
-                }
-                let scale = gc * el / filter_ratio;
+                // (The third layer, for which libspeex has another gain, only
+                // folds.)
+                let scale = GC_QUANT[qgc] * el / filter_ratio;
                 dsp::split_cb_unquant(exc, &p, buf, bits);
                 for v in exc.iter_mut() {
                     *v *= scale;

@@ -48,7 +48,10 @@ pub fn measure(elf: &PathBuf) -> Result<Sizes> {
         }
         let r = region(sec.address());
         let nobits = matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls);
-        if r == "sram0" {
+        if sec.name() == Ok(".ovl_uac") {
+            // In memory the pool has anyway (02 §3.8).
+            *s.other.entry("overlay").or_default() += size;
+        } else if r == "sram0" {
             if nobits {
                 // The stack has its own budget (and fills the rest of SRAM0).
                 if sec.name() != Ok(".stack") {
@@ -103,6 +106,32 @@ struct CrateSizes {
 impl CrateSizes {
     fn total(&self) -> u64 {
         self.resident_code + self.resident_rodata + self.paged_code + self.paged_rodata + self.ram
+    }
+}
+
+/// Whole pages of the code window beside the banks that new common code can
+/// take: those free, and those with `[cold]` code that pagelink brought back.
+pub fn common_pages_free(l: &crate::pagelink::Layout) -> u32 {
+    l.pages.code_room / orpheus_pager::PAGE_SIZE
+}
+
+/// The common code pages: in use, in the window beside the banks, free.
+pub fn common_line(l: &crate::pagelink::Layout) -> String {
+    let (max, free) = (l.pages.code_max, common_pages_free(l));
+    format!("  common code pages: {} of {max} needed, {free} free", max.saturating_sub(free))
+}
+
+/// The slot's use and the room left in it (the image is header, resident
+/// part and page store; `budgets.toml` `slot_bytes_*`).
+pub fn slot_line(l: &crate::pagelink::Layout) -> String {
+    let key = if l.slot.layout == "full" { "slot_bytes_full" } else { "slot_bytes_dual" };
+    match budgets().ok().and_then(|b| budget(&b, "firmware", key)) {
+        Some(max) => format!(
+            "  slot: {} of {max} B, room {} B",
+            l.slot.bytes,
+            i64::try_from(max).unwrap_or(i64::MAX) - i64::from(l.slot.bytes)
+        ),
+        None => format!("  slot: {} B", l.slot.bytes),
     }
 }
 
@@ -235,6 +264,9 @@ pub(crate) fn classify_app(krate: &str, symbol: &str) -> &'static str {
         "orpheus_rec" | "orpheus_tape" => return "recorder",
         "orpheus_img" => return "pictures",
         "orpheus_steps" => return "steps",
+        "orpheus_ir" => return "infrared",
+        "orpheus_jack" | "orpheus_meas" => return "jack",
+        "orpheus_playlist" => return "music",
         "orpheus_otp" | "orpheus_fido" => return "authenticator",
         "orpheus_usb" | "orpheus_hid" | "embassy_usb" | "embassy_usb_driver" => return "usb_drive",
         "orpheus_player" | "orpheus_audio" | "orpheus_dsp" | "orpheus_codecs" | "orpheus_ogg"
@@ -266,7 +298,16 @@ pub(crate) fn classify_app(krate: &str, symbol: &str) -> &'static str {
         if has_mod(symbol, "orpheus_apps::screens::recorder") {
             return "recorder";
         }
-        if has_mod(symbol, "orpheus_apps::screens::pictures") {
+        if has_mod(symbol, "orpheus_apps::ir") || has_mod(symbol, "orpheus_apps::screens::ir") {
+            return "infrared";
+        }
+        if has_mod(symbol, "orpheus_apps::jack") || has_mod(symbol, "orpheus_apps::screens::jack") {
+            return "jack";
+        }
+        if has_mod(symbol, "orpheus_apps::read_aloud") {
+            return "speech";
+        }
+        if has_mod(symbol, "orpheus_apps::photos") || has_mod(symbol, "orpheus_apps::screens::pictures") {
             return "pictures";
         }
         if has_mod(symbol, "orpheus_apps::screens::steps") {
@@ -286,6 +327,7 @@ pub(crate) fn classify_app(krate: &str, symbol: &str) -> &'static str {
             || has_mod(symbol, "orpheus_apps::screens::lists")
             || has_mod(symbol, "orpheus_apps::screens::seq")
             || has_mod(symbol, "orpheus_apps::browse")
+            || has_mod(symbol, "orpheus_apps::lyrics")
             || has_mod(symbol, "orpheus_apps::seq")
         {
             return "music";
@@ -312,7 +354,13 @@ pub(crate) fn classify_app(krate: &str, symbol: &str) -> &'static str {
         if has_mod(symbol, "firmware::rec") || has_mod(symbol, "firmware::tape") {
             return "recorder";
         }
-        if has_mod(symbol, "firmware::pictures") {
+        if has_mod(symbol, "firmware::ir") {
+            return "infrared";
+        }
+        if has_mod(symbol, "firmware::jack") || has_mod(symbol, "firmware::meas") {
+            return "jack";
+        }
+        if has_mod(symbol, "firmware::pictures") || has_mod(symbol, "firmware::photos") {
             return "pictures";
         }
         if has_mod(symbol, "firmware::sensor") {
@@ -324,7 +372,10 @@ pub(crate) fn classify_app(krate: &str, symbol: &str) -> &'static str {
         if has_mod(symbol, "firmware::drive") || has_mod(symbol, "firmware::usbdev") {
             return "usb_drive";
         }
-        if has_mod(symbol, "firmware::audio") || has_mod(symbol, "firmware::library") {
+        if ["audio", "library", "lyrics", "playlists"]
+            .iter()
+            .any(|m| has_mod(symbol, &format!("firmware::{m}")))
+        {
             return "music";
         }
         return "core_shell";
@@ -471,6 +522,24 @@ fn check_budgets(elf: &Path, s: &Sizes, layout: Option<&Layout>) -> Result<Vec<S
                 fails.push(format!("{what} {val} > budget {max}"));
             }
         }
+        if !is_bringup
+            && let (Some(min), Some(max)) =
+                (budget(&b, "firmware", "slot_room_min_bytes"), budget(&b, section, slot_key))
+            && u64::from(l.slot.bytes) + min > max
+        {
+            fails.push(format!(
+                "slot room {} B < slot_room_min_bytes {min}",
+                max.saturating_sub(u64::from(l.slot.bytes))
+            ));
+        }
+        // PG-4: the pages beside the bank window are what every feature
+        // shares, in a bank or not.
+        if !is_bringup
+            && let Some(min) = budget(&b, "firmware", "common_pages_free_min")
+            && u64::from(common_pages_free(l)) < min
+        {
+            fails.push(format!("{} < common_pages_free_min {min}", common_line(l).trim()));
+        }
         // PG-3: the code window filled silently until a package no longer
         // fit (128/128 pages, 2026-11-28). A floor on the room for code.
         if !is_bringup
@@ -537,6 +606,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let json = args.flag("json");
     let bin = args.value("bin").unwrap_or_else(|| "firmware".into());
     let explicit = args.value("elf").map(PathBuf::from);
+    if explicit.is_none() {
+        crate::buildstate::require(&bin)?;
+    }
     let elf = explicit.clone().unwrap_or_else(|| artefacts(&bin).elf);
     if !elf.exists() {
         bail!("{} does not exist; run `cargo xtask build` first", elf.display());
@@ -571,6 +643,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             "  room for code             {:>8} bytes (code window free {}, [cold] back {}, rodata free {})",
             l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
         ));
+        log(&slot_line(l));
+        log(&common_line(l));
         for line in paged_report(l) {
             log(&line);
         }
@@ -620,6 +694,7 @@ mod tests {
             elf: "/tmp/firmware.elf".into(),
             map: "/tmp/firmware.map".into(),
             build_id: "00000000".into(),
+            features: Vec::new(),
             slot: SlotInfo {
                 layout: "full".into(),
                 bytes: 1_500_000,
@@ -657,6 +732,10 @@ mod tests {
                 cold_back: 40_000,
                 rodata_free: 90_000,
                 code_room: 105_536,
+                bank_window: 0,
+                banks: Default::default(),
+                bank_branches: 0,
+                bank_checked: 0,
             },
             groups: Vec::new(),
             clusters: Vec::new(),
@@ -708,6 +787,11 @@ mod tests {
         assert_eq!(classify_app("orpheus_ui", "orpheus_ui::shell::draw"), "core_shell");
         assert_eq!(classify_app("orpheus_apps", "orpheus_apps::screens::AppScreen::draw"), "core_shell");
         assert_eq!(classify_app("firmware", "firmware::ui::Ui::step"), "core_shell");
+        assert_eq!(classify_app("orpheus_ir", "orpheus_ir::learn"), "infrared");
+        assert_eq!(classify_app("firmware", "firmware::ir::send"), "infrared");
+        assert_eq!(classify_app("orpheus_apps", "orpheus_apps::screens::jack::draw"), "jack");
+        assert_eq!(classify_app("firmware", "firmware::photos::next"), "pictures");
+        assert_eq!(classify_app("firmware", "firmware::playlists::save"), "music");
         assert_eq!(classify_app("core", "core::slice::sort"), "other");
     }
 

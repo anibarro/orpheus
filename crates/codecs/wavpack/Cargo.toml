@@ -1,0 +1,18 @@
+[package]
+name = "orpheus-codec-wavpack"
+description = "WavPack decoder (lossless, hybrid lossy; mono, stereo; 8-32 bit, float) in the codec arena: the WavPack library's decoder written anew in Rust, block by block without buffering a block"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause"
+rust-version.workspace = true
+
+[dependencies]
+orpheus-audio = { path = "../../orpheus-audio" }
+bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }
+md-5 = "0.10"

@@ -18,9 +18,13 @@ orpheus-rec = { path = "../orpheus-rec" }
 orpheus-usb = { path = "../orpheus-usb" }
 orpheus-update = { path = "../orpheus-update" }
 orpheus-games = { path = "../orpheus-games", optional = true }
+orpheus-dsp = { path = "../orpheus-dsp", optional = true }
 orpheus-fs = { path = "../orpheus-fs", optional = true }
 orpheus-books = { path = "../orpheus-books", optional = true }
-orpheus-seq = { path = "../orpheus-seq", optional = true }
+orpheus-seq = { path = "../orpheus-seq", default-features = false, optional = true }
+orpheus-jack = { path = "../orpheus-jack", optional = true }
+orpheus-ir = { path = "../orpheus-ir", optional = true }
+orpheus-hid = { path = "../orpheus-hid", optional = true }
 
 [dev-dependencies]
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
@@ -30,6 +34,10 @@ embassy-futures = "0.1"
 proptest.workspace = true
 
 [features]
+# Playlists (UI-4b, 05 §7.1): Music › Playlists, Favourites, Add to
+# playlist…, Play next and Add to queue on containers, CUE sheets as lists.
+# Without it those rows are not there (`services::playlist::ON`).
+playlists = []
 # M14 Games (GAME-0/1/3, 05 §7.13): the Games app, its screens, settings,
 # strings and `GamesService`. On in the firmware (since STACK, 2026-11-25),
 # the simulator, the browser build and the UI fuzzer.
@@ -40,6 +48,11 @@ salvo = ["games", "orpheus-games/salvo"]
 # Bricks, the brick-breaking game (GAME-6): on in the firmware, the
 # simulator, the browser build and the UI fuzzer.
 bricks = ["games", "orpheus-games/bricks"]
+# The games' sound effects (GAME-SND, 05 §7.13): the pause menu's Sounds,
+# their settings (the word 0x0ED0) and strings, and the effects asked of
+# `GamesService`. On in the simulator and the browser build; off in the
+# firmware (its feature `game-sound`) until PG-4 makes room.
+game-sound = ["games", "dep:orpheus-dsp"]
 # M15 Books (BOOK-1, 05 §7.15): the Books app (library, reader, contents,
 # bookmarks, go to), its settings, strings and `BooksService` over the
 # `orpheus-books` core. On in the simulator, the browser build, the UI
@@ -53,15 +66,64 @@ books = ["dep:orpheus-books", "orpheus-ui/book-fonts"]
 midi = []
 # M17 Sequencer (SEQ-1, 05 §7.16): the Sequencer app (project list, grid,
 # transport, step, track and mixer screens) and `SeqService` over the
-# `orpheus-seq` model. On in the simulator and the browser build; not in
-# the firmware yet (no package has wired it there).
-seq = ["dep:orpheus-seq"]
+# `orpheus-seq` model. On in the simulator and the browser build; in the
+# firmware behind its feature `seq`, off by default (SEQ-FW: no room for
+# the code before PG-4).
+seq = ["dep:orpheus-seq", "dep:orpheus-fs"]
+# M18 Jack tools (JACK-0/1/3, 05 §7.17, §7.19): the signal generator and the
+# peripheral control, their settings, strings and `JackService` over the
+# `orpheus-jack` engine. On in the simulator and the browser build; off in
+# the firmware (its feature `jack`: the RAM and stack budgets, 08 M18).
+jack = ["dep:orpheus-jack"]
+# AU-14b (05 §7.6): the thumbnail grid of Pictures, 100 % with panning, the
+# wallpaper, delete, remembered rotation, shuffled slideshows, their strings
+# and the word 0x0D04. On in the simulator and the browser build; off in the
+# firmware (its feature `photos`: no room for the code before PG-4).
+photos = []
+# M18 IR remote (JACK-2, 05 §7.18): the remote's screens, settings, strings
+# and `IrService` over `orpheus-ir`, whose codes go to the jack output
+# engine. On in the simulator; not in the firmware yet (no room, and the
+# jack's output is JACK-1's).
+ir = ["jack", "dep:orpheus-ir", "dep:orpheus-fs", "orpheus-ui/volume-keys"]
 # A11Y-1 (05 §7.14): the screen reader's descriptions of every screen
 # (`Screen::describe`), its settings in Settings › Accessibility (strings,
 # rows, the word 0x0D61) and `services::reader_config`. On in the simulator,
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# Now Playing › Speed (AU-6, 04 §5.1): offers the setting 0x0206, for a
+# player that has the time stretch. On in the simulator and the browser
+# build; in the firmware with its feature `speed`.
+speed = []
+# OTP-2b: the messages that go with `orpheus_ui::widgets::text_entry` (05
+# §5.2), for every app that lets the user type.
+text-entry = ["orpheus-ui/menu-key"]
+# TXT-1 (05 §7.2): Rename… and New folder… in Files.
+names = ["text-entry"]
+# OTP-2b (05 §7.9): accounts typed on the player, rename, a passphrase in
+# place of the PIN. On in the simulator and the browser build; off in the
+# firmware (its feature `otp-entry`) until it has the room for the code.
+otp-entry = ["text-entry", "orpheus-otp/otp-entry"]
+# BOOK-3 (05 §7.15): the Books app reads the open book aloud with the
+# speech voice (`read_aloud`): its keys, menu rows, settings (the word
+# 0x0F81) and the marked sentence.
+read-aloud = ["books", "screen-reader"]
+# M16 USB sound card (UAC-4, 06 §2.7): its screen, settings (the word
+# 0x1480), strings and `SoundCardService`. On in the simulator and the
+# browser build; not in the firmware's defaults (its feature `usb-audio`)
+# until the controller's isochronous endpoints are measured (UAC-0).
+sound-card = []
+# UI-6b presenter remote (05 §7.12): its screens (a row of the Bluetooth
+# app opens them), settings (the words 0x1580-0x1583), strings and
+# `RemoteService` over the reports of `orpheus-hid`. On in the simulator
+# and the browser build; off in the firmware (its feature `remote`) until
+# PG-4 makes room.
+remote = ["dep:orpheus-hid", "orpheus-ui/key-rules"]
+# AU-13c voice recordings (05 §7.5): the recorder's Speex format, pre-record
+# (0x080B) and the microphone in the headphones (0x0808). On in the
+# simulator and the browser build; off in the firmware (its feature
+# `voice-rec`) until it has run on a player.
+voice-rec = ["orpheus-rec/voice", "orpheus-rec/preroll", "orpheus-rec/monitor"]
 
 [lints]
 workspace = true

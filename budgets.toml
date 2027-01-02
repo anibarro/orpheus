@@ -51,8 +51,14 @@ resident_bytes = 61440          # 60 KiB
 # and 147,456 B with Books too (+13.2 KB, BOOK-1/2: the shelf and the
 # desk). The pager's trampolines (5 × 32 B) and its fetch buffer are in
 # `.uninit` (176 B, counted here).
+# 2026-12-25 (RAM-1): not ratcheted down to the measured value. The room is
+# what the package was for: the features being built (playback speed, read
+# aloud, playlists, jack tools, the sequencer) claim it, each with its own
+# measured number here. The numbers: docs/STATUS.md (2026-12-25, RAM-1).
 bss_bytes = 147456              # 144 KiB
 caches_bytes = 8192
+# The plan's figure. As built the pool is 80 KiB inside `bss_bytes`
+# (`firmware::pool`, 02 §1.3): the stream ring and the decoder arena.
 mode_pool_bytes = 106496        # 104 KiB
 stack_bytes = 12288             # 12 KiB
 # Static worst case of the one MSP stack (`cargo xtask stack --check`,
@@ -100,6 +106,20 @@ stack_static_margin_bytes = 4096
 slot_bytes_dual = 491520        # 480 KiB
 # Full layout (02 §2.4, D-2 decided 2026-11-24): slot A 0x1000..0x200000.
 slot_bytes_full = 2093056       # 2044 KiB
+# Room in the slot (PG-4, 2026-12-25; `cargo xtask build` prints it, `size
+# --check` fails below this): with the code banks (02 §3.7) the code window no
+# longer limits the image, the slot does next, and it is fixed: slot B ends
+# at the settings. Measured 1,679,360 of 2,093,056 B with the banks (413,696 B
+# free). The floor is one feature's worth of code (Books, the largest, is
+# 95 KB in its bank and 25 KB outside): less, and the next package finds out
+# at its link.
+slot_room_min_bytes = 65536     # 64 KiB
+# Common code pages (PG-4, 2026-12-25): code in no bank has 112 of the 128
+# code pages; the figure is `code_room_min_bytes`' in whole pages, on its own
+# because this limit, not the banks, stops the next feature. Measured with
+# playlists, WavPack, APE, ALAC and AAC on: 103 needed, 9 free. The floor is
+# the 32 KiB the lead asked to keep.
+common_pages_free_min = 4
 # Page store (02 §3.1): what the alias windows can address. 2026-11-27
 # (PG-2): the rodata window covers all of SRAM3's aliases (48 -> 64
 # pages; MPU region 7 grants SRAM3's RAM half instead of a 256 KiB hole
@@ -397,3 +417,15 @@ clock_floor_level = 1
 # First sound after a request (alone: the DAC starts after 32 ms of speech
 # is queued, `audio/speech.rs` START): not measured on the player.
 first_sound_ms = 150
+
+# Limits for the measurement runs' figures (07 §5.11, `xtask meas report`).
+# A line is `"STEP/FIGURE" = { min = N, max = N }` (one of the two or both),
+# STEP and FIGURE as the report names them; it holds for both channels. A
+# figure outside is listed on top of the report. None yet: the first
+# accepted runs on the player give them, with the measured number here.
+# For example: "thd-level/THD+N worst from -10 dBFS" = { max = N }
+[audio]
+
+# The same for the battery and the processor, for example
+# "music, screen off/voltage falls" = { max = N }
+[battery]

@@ -12,10 +12,14 @@
 
 use std::path::{Path, PathBuf};
 
+use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::ring::Target;
 use orpheus_audio::{
-    ByteSource, ContainerInfo, DecodeError, OpenError, PcmBlock, Probe, SliceSource, Step, StreamRing,
+    ByteSource, ContainerInfo, DecodeError, Format, OpenError, PcmBlock, Probe, SliceSource, Step, StreamRing,
 };
+
+use orpheus_codecs::ahead::Ahead;
+use orpheus_mp4::{Head, HeadStep};
 
 use crate::compare;
 use crate::drive::{self, Cfg, Next};
@@ -60,7 +64,8 @@ fn decode_joined(parts: &[PathBuf], arena: &mut [u8]) -> Result<(Vec<i32>, u32),
         let cfg = Cfg::device(ARENA);
         let mut src = SliceSource::ring(&file, cfg.ring);
         let ext = part.extension().and_then(|e| e.to_str());
-        let (format, hint) = drive::probe(&mut src, &cfg, ext).map_err(|e| format!("{e:?}"))?;
+        let (format, mp4) = drive::probe(&mut src, &cfg, ext).map_err(|e| format!("{e:?}"))?;
+        let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
         let (mut d, _, _) =
             drive::open(&mut src, &cfg, format, &hint, arena).map_err(|e| format!("{e:?}"))?;
         let mut ns = 0u128;
@@ -119,6 +124,38 @@ impl Reader<'_> {
     }
 }
 
+/// The container stage of an MP4 file over the ring.
+fn locate(ring: &mut StreamRing<'_>, rd: &mut Reader<'_>) -> Result<Mp4Track, String> {
+    let mut h = Head::new();
+    for _ in 0..100_000 {
+        match h.step(ring).map_err(|e| format!("{e:?}"))? {
+            HeadStep::Done(t) => return Ok(t),
+            HeadStep::Goto(p) => {
+                ring.skip_to(p);
+                rd.fill(ring);
+            }
+            HeadStep::NeedData(_) if !ring.eof() => {
+                rd.fill(ring);
+            }
+            HeadStep::NeedData(_) => break,
+        }
+    }
+    Err("the container does not end".into())
+}
+
+/// Take `file` apart as the firmware does while the file before it plays
+/// (`prepare`: 8 KiB windows read beside the ring).
+#[must_use]
+pub fn prepared(file: &[u8], ext: Option<&str>) -> Ahead {
+    let mut a = Ahead::new();
+    a.begin();
+    while let Some(at) = a.next_read() {
+        let at = usize::try_from(at).unwrap_or(usize::MAX).min(file.len());
+        a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, ext.map(str::as_bytes));
+    }
+    a
+}
+
 /// Decode `files` (with their extensions) as the firmware plays them
 /// gapless: see the module documentation. Returns the samples (widened to
 /// `i32`) and the corrupt-frame count.
@@ -127,6 +164,20 @@ pub fn decode_gapless(
     exts: &[Option<&str>],
     arena: &mut [u8],
 ) -> Result<(Vec<i32>, u32), String> {
+    let (out, corrupt, _) = decode_gapless_counted(files, exts, arena, true)?;
+    Ok((out, corrupt))
+}
+
+/// [`decode_gapless`], with every file after the first taken apart ahead
+/// (`ahead`) or at the hand-over. Also returns how many files the hand-over
+/// had to take apart itself.
+pub fn decode_gapless_counted(
+    files: &[&[u8]],
+    exts: &[Option<&str>],
+    arena: &mut [u8],
+    ahead: bool,
+) -> Result<(Vec<i32>, u32, usize), String> {
+    let mut late = 0;
     let mut buf = vec![0u8; DEVICE_RING];
     let mut ring = StreamRing::new(&mut buf);
     let mut rd = Reader { files, cur: 0, pos: [0, 0] };
@@ -142,10 +193,24 @@ pub fn decode_gapless(
             rd.cur = i;
             rd.pos = [rd.pos[1], 0];
         }
-        let ext = exts.get(i).copied().flatten().map(str::as_bytes);
+        let ext = exts.get(i).copied().flatten();
+        let known = if ahead && i > 0 { prepared(files[i], ext) } else { Ahead::new() };
+        let ext = ext.map(str::as_bytes);
+        let ready = known.ready();
+        late += usize::from(i > 0 && ready.is_none());
+        if let Some(p) = ready {
+            // To the codec data, past leading tags (as the preparation found).
+            match usize::try_from(p.start.saturating_sub(ring.position())) {
+                Ok(n) if n <= ring.available() => ring.consume(n),
+                _ => ring.skip_to(p.start),
+            }
+        }
         rd.fill(&mut ring);
         let mut tries = 0u32;
         let format = loop {
+            if let Some(p) = ready {
+                break p.format;
+            }
             tries += 1;
             if tries > 10_000 {
                 return Err(format!("part {i}: probe does not end"));
@@ -166,8 +231,19 @@ pub fn decode_gapless(
                 _ => return Err(format!("part {i}: unknown format")),
             }
         };
-        let hint = ContainerInfo { format, gapless: None, stream_len: None };
+        let mp4 = match format {
+            Format::Mp4 if ready.is_some() => known.track().copied(),
+            Format::Mp4 => Some(locate(&mut ring, &mut rd).map_err(|e| format!("part {i}: {e}"))?),
+            _ => None,
+        };
+        // The media's end is the stream's: the next file follows it.
+        ring.limit(mp4.and_then(|t| t.media_end));
+        let mp4_start = known.start().filter(|_| ready.is_some());
+        let hint = ContainerInfo { format, mp4: mp4.as_ref(), mp4_start, ..ContainerInfo::default() };
         let plan = loop {
+            if let Some(p) = ready {
+                break p.plan;
+            }
             match orpheus_codecs::inspect(format, &ring, &hint) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
@@ -205,6 +281,10 @@ pub fn decode_gapless(
                         return Err(format!("part {i}: stream needs a larger ring"));
                     }
                 }
+                Ok(Step::Goto(p)) => {
+                    ring.skip_to(p);
+                    rd.fill(&mut ring);
+                }
                 Ok(Step::EndOfStream) => break,
                 Err(DecodeError::Corrupt) => corrupt += 1,
                 Err(e) => return Err(format!("part {i}: {e:?}")),
@@ -219,7 +299,7 @@ pub fn decode_gapless(
             ring.begin_next(Some(files[i + 1].len() as u64));
         }
     }
-    Ok((out, corrupt))
+    Ok((out, corrupt, late))
 }
 
 /// Run one join check; `Ok(summary)` or `Err(failure)`.

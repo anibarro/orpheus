@@ -39,8 +39,14 @@ pub type FsError<D> = orpheus_fs::Error<<D as BlockDevice>::Error>;
 /// The directory under which every index file lives.
 pub const INDEX_DIR: &str = "/.orpheus/index";
 
+/// Write commands after which a session's [`Storage`] is tired (or when
+/// others wait for the card's user, [`BlockDevice::waited_for`]): the card
+/// task cannot rest inside a session, and a slow card takes 0.2 s for each
+/// (2026-12-30; a step of the library's update made 45).
+pub const SESSION_WRITES: u32 = 1;
+
 /// Files kept open at once (the index and the two scratch files).
-const OPEN: usize = 3;
+const OPEN: usize = 7;
 
 /// Longest path this module builds: `/.orpheus/index/X/` + 16.
 const PATH: usize = 40;
@@ -75,7 +81,23 @@ pub fn spin_in<F: Future>(cx: &mut Context<'_>, make: impl FnOnce() -> F) -> F::
     spin_pinned(cx, f)
 }
 
-/// Files opened by a [`CardIo`] (plain values, about 250 bytes). Keep the
+/// What takes several write commands, where a session of a build cannot
+/// rest: done between two of them, awaited ([`settle`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rare {
+    Create,
+    Empty,
+    Sync,
+    Remove,
+}
+
+/// Dirty sectors [`settle`] leaves to the next session.
+const LEFT_DIRTY: usize = 1;
+
+/// Rare operations put off at once.
+const DUE: usize = 4;
+
+/// Files opened by a [`CardIo`] (plain values, about 300 bytes). Keep the
 /// table between calls of one session and call [`CardIo::close_all`] at
 /// its end (before the volume is used for anything that might touch these
 /// files, and before it is unmounted).
@@ -83,12 +105,39 @@ pub fn spin_in<F: Future>(cx: &mut Context<'_>, make: impl FnOnce() -> F) -> F::
 pub struct Handles {
     open: [Option<(FileName, File)>; OPEN],
     next: u8,
+    /// The owner calls [`settle`] after each session.
+    later: bool,
+    due: [Option<(FileName, Rare)>; DUE],
 }
 
 impl Handles {
     #[must_use]
     pub const fn new() -> Handles {
-        Handles { open: [None, None, None], next: 0 }
+        Handles { open: [const { None }; OPEN], next: 0, later: false, due: [None; DUE] }
+    }
+
+    /// For a build in steps whose owner calls [`settle`] after each session
+    /// and [`close`] after the last: files are made, emptied, synced and
+    /// deleted there. (Before 2026-12-31 in the session: eleven write
+    /// commands in one step, of 0.2 s each on a slow card.) A session that
+    /// goes on after such an operation does it itself, so the order is kept.
+    #[must_use]
+    pub const fn settled() -> Handles {
+        Handles { later: true, ..Handles::new() }
+    }
+
+    fn at(&self, f: FileName) -> Option<usize> {
+        self.open.iter().position(|o| o.as_ref().is_some_and(|(n, _)| *n == f))
+    }
+
+    /// The file to close for one more, if there is no room (and `wanted`).
+    fn oldest(&mut self, wanted: bool) -> Option<usize> {
+        if !wanted || self.open.iter().any(Option::is_none) {
+            return None;
+        }
+        let i = usize::from(self.next) % OPEN;
+        self.next = self.next.wrapping_add(1);
+        Some(i)
     }
 
     /// No file is open.
@@ -197,6 +246,128 @@ fn path<'b>(f: FileName, alt: bool, base: Option<&str>, buf: &'b mut [u8; PATH])
     core::str::from_utf8(&buf[..n]).unwrap_or("")
 }
 
+/// The folders for `f` (in `base`, as [`CardIo::new_in`], or the index's),
+/// made if they are not there. Before a session that creates it: a new
+/// folder's cluster is written a sector at a time, and here the card's
+/// waits sleep and rest.
+pub async fn make_dirs<D: BlockDevice>(vol: &mut Volume<'_, D>, f: FileName, base: Option<&str>) {
+    let mut pb = [0u8; PATH];
+    let p = path(f, false, base, &mut pb);
+    if let Some((dir, _)) = p.rsplit_once('/')
+        && matches!(vol.exists(dir).await, Ok(true))
+    {
+        return;
+    }
+    for (i, _) in p.match_indices('/').skip(1) {
+        let _ = vol.create_dir(&p[..i]).await;
+    }
+}
+
+/// The operations a session left to its caller ([`Handles::settled`]), each
+/// command awaited: the card's driver sleeps and rests there. `mode` and
+/// `base` as the session's. After an error the build is to be given up.
+async fn settle_now<D: BlockDevice>(
+    vol: &mut Volume<'_, D>,
+    h: &mut Handles,
+    mode: Mode,
+    base: Option<&str>,
+) -> Result<(), FsError<D>> {
+    // (Each call once, and no file moved: this future's frame is under a
+    // session's too, `Inner::settle`.)
+    let due = core::mem::take(&mut h.due);
+    for (f, op) in due.into_iter().flatten() {
+        let mut pb = [0u8; PATH];
+        let p = path(f, mode == Mode::Write { alt: true }, base, &mut pb);
+        let at = h.at(f);
+        let makes = at.is_none() && matches!(op, Rare::Create | Rare::Empty);
+        // The entry (size), then every dirty sector: before anything written
+        // later (`Sync`), before the clusters are freed, or because a slot
+        // is needed. (A file that is not open was closed: that is synced.)
+        let flush = if matches!(op, Rare::Sync | Rare::Remove) { at } else { h.oldest(makes) };
+        if let Some(i) = flush {
+            if let Some((_, file)) = h.open[i].as_mut() {
+                vol.flush_file(file).await?;
+            }
+            if op != Rare::Sync {
+                h.open[i] = None;
+            }
+        }
+        if op == Rare::Remove {
+            match vol.remove(p).await {
+                Ok(()) | Err(orpheus_fs::Error::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if makes {
+            let how = if op == Rare::Create { OpenMode::Create } else { OpenMode::ReadWrite };
+            match vol.open(p, how).await {
+                Ok(file) => {
+                    if let Some(o) = h.open.iter_mut().find(|o| o.is_none()) {
+                        *o = Some((f, file));
+                    }
+                }
+                // A missing file is as good as an empty one; without its
+                // folder it is made by the first write.
+                Err(orpheus_fs::Error::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if op == Rare::Empty
+            && let Some((_, file)) = h.at(f).and_then(|i| h.open[i].as_mut())
+        {
+            vol.set_len(file, 0).await?;
+        }
+    }
+    Ok(())
+}
+
+/// [`settle_now`] for the owner of the build ([`Handles::settled`]), then the
+/// volume ready for a session of few writes.
+pub async fn settle<D: BlockDevice>(
+    vol: &mut Volume<'_, D>,
+    h: &mut Handles,
+    mode: Mode,
+    base: Option<&str>,
+) -> Result<(), FsError<D>> {
+    settle_now(vol, h, mode, base).await?;
+    // One file more can be opened without another being closed for it.
+    if let Some(i) = h.oldest(true) {
+        if let Some((_, file)) = h.open[i].as_mut() {
+            vol.flush_file(file).await?;
+        }
+        h.open[i] = None;
+    }
+    vol.ready_to_write(LEFT_DIRTY).await
+}
+
+/// The end of a build in steps ([`Handles::settled`]): [`settle`], then every
+/// file closed (their directory entries written back).
+pub async fn close<D: BlockDevice>(
+    vol: &mut Volume<'_, D>,
+    h: &mut Handles,
+    mode: Mode,
+    base: Option<&str>,
+) -> Result<(), FsError<D>> {
+    let mut r = settle_now(vol, h, mode, base).await;
+    for o in &mut h.open {
+        if let Some((_, file)) = o {
+            let c = vol.flush_file(file).await;
+            if r.is_ok() {
+                r = c;
+            }
+        }
+        *o = None;
+    }
+    r
+}
+
+/// An index's or a merge's file deleted outside a session, each command
+/// awaited.
+pub async fn remove<D: BlockDevice>(vol: &mut Volume<'_, D>, f: FileName) -> Result<(), FsError<D>> {
+    let mut pb = [0u8; PATH];
+    vol.remove(path(f, false, None, &mut pb)).await
+}
+
 struct Inner<'a, 'v, 'c, D: BlockDevice> {
     vol: &'a mut Volume<'v, D>,
     cx: &'a mut Context<'c>,
@@ -206,12 +377,15 @@ struct Inner<'a, 'v, 'c, D: BlockDevice> {
     /// The place of one file: given ([`CardIo::reuse`]), or where a
     /// read-only session found it by path ([`CardIo::place`]).
     kept: Option<(FileName, Place)>,
+    /// `Volume::writes` when the session began.
+    writes: u32,
 }
 
 impl<'v, 'c, D: BlockDevice> Inner<'_, 'v, 'c, D> {
     /// The table slot of `f`, opening it (and with `create`, creating it
     /// and its directories) if needed. `None`: it does not exist.
     fn slot(&mut self, f: FileName, create: bool) -> Result<Option<usize>, FsError<D>> {
+        self.settle()?;
         if let Some(i) = self.h.open.iter().position(|o| o.as_ref().is_some_and(|(n, _)| *n == f)) {
             return Ok(Some(i));
         }
@@ -254,6 +428,25 @@ impl<'v, 'c, D: BlockDevice> Inner<'_, 'v, 'c, D> {
         };
         self.h.open[i] = Some((f, file));
         Ok(Some(i))
+    }
+
+    /// What is put off, here and now.
+    fn settle(&mut self) -> Result<(), FsError<D>> {
+        if self.h.due[0].is_none() {
+            return Ok(());
+        }
+        spin_in(self.cx, || settle_now(self.vol, self.h, self.mode, self.base))
+    }
+
+    /// `op` on `f`: between this session and the next, or now.
+    fn rare(&mut self, f: FileName, op: Rare) -> Result<(), FsError<D>> {
+        if self.h.due[DUE - 1].is_some() {
+            self.settle()?;
+        }
+        if let Some(d) = self.h.due.iter_mut().find(|d| d.is_none()) {
+            *d = Some((f, op));
+        }
+        if self.h.later { Ok(()) } else { self.settle() }
     }
 
     /// A read-only session opens `f` (at path `p`) from its kept place if
@@ -306,7 +499,8 @@ pub struct CardIo<'a, 'v, 'c, D: BlockDevice> {
 
 impl<'a, 'v, 'c, D: BlockDevice> CardIo<'a, 'v, 'c, D> {
     pub fn new(vol: &'a mut Volume<'v, D>, cx: &'a mut Context<'c>, h: &'a mut Handles, mode: Mode) -> Self {
-        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: None, kept: None }) }
+        let writes = vol.writes();
+        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: None, kept: None, writes }) }
     }
 
     /// A session whose [`Storage`] files live flat in `dir` (at most 22
@@ -319,7 +513,8 @@ impl<'a, 'v, 'c, D: BlockDevice> CardIo<'a, 'v, 'c, D> {
         mode: Mode,
         dir: &'static str,
     ) -> Self {
-        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: Some(dir), kept: None }) }
+        let writes = vol.writes();
+        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: Some(dir), kept: None, writes }) }
     }
 
     /// Reopen `f` from `at` (where an earlier session found it,
@@ -434,7 +629,7 @@ impl<'a, 'v, 'c, D: BlockDevice> CardIo<'a, 'v, 'c, D> {
     pub fn close_all(&self) -> Result<(), FsError<D>> {
         let mut io = self.inner.borrow_mut();
         let io = &mut *io;
-        let mut r = Ok(());
+        let mut r = io.settle();
         for o in &mut io.h.open {
             if let Some((_, f)) = o.take() {
                 let c = spin_in(io.cx, || io.vol.close(f));
@@ -478,37 +673,44 @@ impl<D: BlockDevice> Storage for CardStore<'_, '_, '_, '_, D> {
     fn truncate(&mut self, file: FileName, len: u32) -> Result<(), Self::Error> {
         // A missing file is as good as an empty one (no scratch files are
         // created for a directory that fits in one run).
-        self.io
-            .borrow_mut()
-            .on(file, false, |vol, cx, f| spin_in(cx, || vol.set_len(f, u64::from(len))))
-            .map(|_| ())
+        let mut io = self.io.borrow_mut();
+        if len == 0 {
+            return io.rare(file, Rare::Empty);
+        }
+        io.on(file, false, |vol, cx, f| spin_in(cx, || vol.set_len(f, u64::from(len)))).map(|_| ())
     }
 
     fn sync(&mut self, file: FileName) -> Result<(), Self::Error> {
-        // The entry (size), then every dirty sector: data before anything
-        // written later.
-        self.io.borrow_mut().on(file, false, |vol, cx, f| spin_in(cx, || vol.flush_file(f))).map(|_| ())
+        self.io.borrow_mut().rare(file, Rare::Sync)
+    }
+
+    fn create(&mut self, file: FileName) -> Result<bool, Self::Error> {
+        let mut io = self.io.borrow_mut();
+        if !io.h.later || io.h.at(file).is_some() {
+            return Ok(true);
+        }
+        if io.h.due.contains(&Some((file, Rare::Create))) {
+            // Asked again in the same session.
+            io.settle()?;
+            return Ok(true);
+        }
+        io.rare(file, Rare::Create)?;
+        Ok(false)
+    }
+
+    fn tired(&mut self) -> bool {
+        let io = self.io.borrow();
+        io.h.due[0].is_some()
+            || io.vol.writes().wrapping_sub(io.writes) >= SESSION_WRITES
+            || io.vol.waited_for()
     }
 
     fn remove(&mut self, file: FileName) -> Result<(), Self::Error> {
         let mut io = self.io.borrow_mut();
-        let io = &mut *io;
-        if let Some(o) = io.h.open.iter_mut().find(|o| o.as_ref().is_some_and(|(n, _)| *n == file))
-            && let Some((_, f)) = o.take()
-        {
-            // The entry must name its clusters before they can be freed.
-            spin_in(io.cx, || io.vol.close(f))?;
-        }
         if io.kept.is_some_and(|(k, _)| k == file) {
             io.kept = None;
         }
-        let alt = matches!(io.mode, Mode::Write { alt: true });
-        let mut pb = [0u8; PATH];
-        let p = path(file, alt, io.base, &mut pb);
-        match spin_in(io.cx, || io.vol.remove(p)) {
-            Ok(()) | Err(orpheus_fs::Error::NotFound) => Ok(()),
-            Err(e) => Err(e),
-        }
+        io.rare(file, Rare::Remove)
     }
 }
 

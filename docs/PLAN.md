@@ -44,7 +44,7 @@ transfers) counts too.
 | Buttons | 03 §8, 05 §3 | Ten keys, one grammar on every screen |
 | PMU, power-saving and high-performance modes | 03 §2, §10; 02 §5 | Core supply 1.0 V instead of the 1.2 V default; levels 6–192 MHz; deep idle; documented S3 standby to be explored; charger with vendor values |
 | "IMU" | 03 §15, 05 §7.7 | The part is a 3-axis accelerometer (no gyroscope) |
-| Bluetooth | 06 §4, 05 §7.4 | Transmitter role fully; the module offers no other role (below) |
+| Bluetooth | 06 §4, 05 §7.4, [ATS2851 firmware plan](plan/10-bluetooth-controller.md) | Stock module integration and a proposed Rust replacement with optional personalities |
 | USB controller and its modes | 06 §2–3 | Card reader, disk/CD emulation, HID keyboard (code typing), developer channel, charge-only; USB sound card (M16); host mode not planned |
 | Audio DAC and input | 03 §12–13, 04 | Hardware volume, native rates, ADC with microphone/FM/line |
 | FM radio | 03 §15, 05 §7.3 | RDA5807-family tuner, analogue bypass (no CPU while listening) |
@@ -96,8 +96,9 @@ Written up in `docs/hw/` (four reverse-engineering reports),
    vendor's own decoders are integer code on the M4.
 5. **Bluetooth is an autonomous transmitter module** ("ATS2851") on a UART
    with a small command protocol, fed analogue audio from the DAC. Sending
-   music costs almost nothing. Receiving audio, HID and BLE are not in its
-   command set.
+   music costs little ATJ2157 time. The stock module advertises HID and
+   several audio roles. The host controls transmitter functions, and
+   other working data paths remain to be established.
 6. **FM tuner**: RDA5807 family. **Motion sensor**: MiraMEMS DA2xx-family
    accelerometer. Both on GPIO24/25.
 7. **Nothing charges the battery under the Rockbox port**; charger control is
@@ -214,7 +215,7 @@ Defaults are what workers assume until told otherwise.
 | D-3 | USB identity | pid.codes test id `1209:0001` in development; apply for a product id before release | The Rockbox port borrows Actions' vendor id |
 | D-4 | Use of the 288 MHz / 1.3 V level | **Decided 2026-11-24, revised 2026-11-26 by the owner: "Dynamically clock up to 288mhz if required. Remove the manual 'performance' setting and free up any space that permits. Consider 288mhz safe, but highest power usage, and low power usage desireable."** The governor may choose 288 MHz on its own when the load needs it (lowest level that meets the demand, back down as soon as it can); Settings › System › Performance is removed (WP PWR-5). **Power mode (owner 2026-11-26): "Battery saver should peg clock at minimum, even if that reduces functionality. Performance should peg clocks at maximum. And auto should race to sleep." Refined the same day: "Battery saver should provide the lowest clocked performance level which is functional for required peripherals. Future optimization may improve responsiveness and performance of functionality, permitting. Auto should enable all functionality at minimum battery cost / maximum lifetime possible given the performance required to keep up with activities."** Datasheet check: 288 MHz is the rated maximum; VDD 1.3 V (code `0x18`) is within 0.9–1.35 V and is the hard ceiling; no per-level power figures in the datasheet (M13 measures them). | Above the reset-default core voltage; vendor-used (stock level 29, VDD code `0x18`) |
 | D-5 | Open the case for a board inspection (Bluetooth chip marking, analogue tap, debug pads) | Not required | Would identify the Bluetooth chip, locate its audio tap and might expose SWD |
-| D-6 | Experiments with the Bluetooth module's own firmware | **Decided 2026-11-24 by the owner: gated for now** — no module firmware reads, writes or upgrade commands; may be approved after the other development is complete (ask again then) | Recovery from a failed module upgrade is unknown |
+| D-6 | Experiments with the Bluetooth module's own firmware | **Owner authorized non-destructive investigation on 2026-11-29** and requested a Rust replacement plan. Module reflashing requires separate approval. | [Firmware investigation](STATUS.md#2026-11-29--bt-firmware-investigation-d-6) and [controller firmware plan](plan/10-bluetooth-controller.md) |
 | D-7 | Publishing `docs/hw/` and `docs/vendor/` | Kept out of git by `.gitignore` (the `yoton` repository treats vendor-derived analysis the same way) | Remove the ignore lines to publish the reverse-engineering reports; the datasheet copy should stay local |
 | D-8 | Rockbox on the player | Replaced by Orpheus at milestone M2; restorable with one command | The player is the Rockbox reference until then |
 | D-9 | Coverage exclusions (M11) | None; each proposed exclusion (provably unreachable code only) is listed in `coverage-exclusions.toml` with its reason and needs the owner's approval | The 100 % coverage requirement is otherwise absolute |
@@ -223,6 +224,7 @@ Defaults are what workers assume until told otherwise.
 | D-12 | Measurement rig for M13 | **Owner, 2026-11-25: manual cable swaps prompted by `xtask meas`; the per-port-switching hub is skipped for now** (a Genesys Logic hub is attached; whether it really cuts VBUS is untested). Capture through the workstation's rear line input (07 §5.11) | Options kept: an audio isolation transformer (ground-loop isolator) makes USB + jack safe and allows plugged/unplugged comparisons; a hub with per-port power switching (`uhubctl`) would allow unattended battery runs (audio capture then only with the transformer, since USB ground stays connected) |
 | D-13 | Depth of automated discharge | **Decided 2026-11-25 by the owner: go as low as needed** — runs may continue to the low-battery warning and the firmware's own low-battery switch-off (the one exception to rule 4, for M13 discharge runs only); the player is then recharged and started by the owner | Characterises the last part of the curve, the warning thresholds and the shutdown path |
 | D-14 | Speech languages (M15) | **Decided 2026-11-25 by the owner: English only** for this development effort | Other languages would each need rules, a lexicon and a native speaker's check |
+| D-15 | The boot record on the owner's player | **Decided 2026-12-30 by the owner: "You have my approval to test whatever bootloaders you need on my player and move it to the preferred configuration."** Preferred (02 §2.2): our stage 1 (`fw/boot/stage1`) with our stage 2 and its sum. Way back: `xtask dev install-boot --i-have-a-backup --stage1 ym03boot1` | The start from power-off is the owner's own step (rule 4); steps in `docs/status-inbox/BOOT-1.md` |
 
 Also needed from the user along the way: the checks in
 [USER-CHECKS.md](USER-CHECKS.md) (listening, looking, pressing keys,
@@ -242,6 +244,7 @@ system write tests (FS-2), and a photo or description of the key legends.
 | [plan/07-tooling-testing.md](plan/07-tooling-testing.md) | Host tools, simulator, conformance, hardware-in-the-loop, safety rules |
 | [plan/08-milestones.md](plan/08-milestones.md) | Milestones, work packages, dependencies, risks, definition of done |
 | [plan/09-docs-website.md](plan/09-docs-website.md) | Documentation set, GitHub Pages site, Orpheus in the browser (WASM), browser installer, branding |
+| [plan/10-bluetooth-controller.md](plan/10-bluetooth-controller.md) | ATS2851 Rust firmware, stock parity, radio bring-up, recovery, authenticator and optional personalities |
 | [STATUS.md](STATUS.md) | Living progress log (workers update it every session) |
 | [USER-CHECKS.md](USER-CHECKS.md) | Checks that need a person |
 | `hw/system.md`, `hw/audio.md`, `hw/bluetooth.md`, `hw/fm-i2c-imu.md` | Reverse-engineering reports from the stock firmware |

@@ -1,3 +1,5 @@
+mod made;
+
 use std::vec::Vec;
 
 use super::*;
@@ -27,6 +29,7 @@ fn decode_all(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i16>, 
                 out.extend_from_slice(s);
             }
             Ok(Step::Pcm(PcmBlock::I32(_))) => panic!("i32 output"),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(n)) => {
                 assert!(n > src.available() && !src.at_end() && n <= MAX_PEEK);
                 if chunk == 0 { src.refill() } else { src.trickle(chunk) }
@@ -157,6 +160,7 @@ fn seek_then(file: &[u8], targets: &[u64], len: usize, bisect: bool) -> Vec<(u64
             match d.decode(&mut src).unwrap() {
                 Step::Pcm(PcmBlock::I16(s)) => out.extend_from_slice(s),
                 Step::Pcm(PcmBlock::I32(_)) => panic!(),
+                Step::Goto(_) => unreachable!("not an MP4 file"),
                 Step::NeedData(_) => src.refill(),
                 Step::EndOfStream => break,
             }
@@ -214,6 +218,7 @@ fn damaged_streams_end_cleanly() {
                         ended = true;
                         break;
                     }
+                    Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
                     Ok(Step::NeedData(_)) => panic!("NeedData at the end of a truncated file"),
                     _ => {}
                 }

@@ -1,0 +1,19 @@
+[package]
+name = "orpheus-playlist"
+description = "Playlists on the card: M3U, PLS and CUE in bounded memory, path resolving, power-cut-safe edits (04 §6.6, 05 §7.1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+orpheus-fs = { path = "../orpheus-fs" }
+orpheus-meta = { path = "../orpheus-meta", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@ use orpheus_ui::event::{Event, Key, KeyPhase};
 use orpheus_ui::font::FontId;
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::{Align, Gfx};
-use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
+use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::misc::{draw_big_value, draw_slider};
@@ -88,6 +88,27 @@ fn big_parts(v: i16, unit: Unit, lang: Lang) -> (StrBuf<12>, &'static str) {
             b.push_i32(i32::from(v));
             "m/s"
         }
+        #[cfg(feature = "jack")]
+        Unit::Jack(u) => {
+            let mut t = StrBuf::<24>::new();
+            crate::jack::push_unit(&mut t, v, u);
+            let (n, unit) = t.as_str().split_once(' ').unwrap_or((t.as_str(), ""));
+            b.push_str(n);
+            match unit {
+                "Hz" => "Hz",
+                "dBFS" => "dBFS",
+                "%" => "%",
+                "s" => "s",
+                _ => "",
+            }
+        }
+        #[cfg(feature = "read-aloud")]
+        Unit::QuartersOrReader if v <= 0 => {
+            b.push('-');
+            lang.get(Str::BooksAsReader)
+        }
+        #[cfg(feature = "read-aloud")]
+        Unit::QuartersOrReader => return big_parts(v, Unit::Quarters, lang),
         #[cfg(feature = "screen-reader")]
         Unit::Quarters => {
             let mut t = StrBuf::<12>::new();
@@ -414,6 +435,19 @@ impl<S: Services + ?Sized> Screen<S> for PickerScreen {
             }
         }
         self.drawn = Some((self.field, self.t));
+    }
+
+    /// What has been entered: it is not set until OK.
+    fn save(&self) -> Resume {
+        let mut r = Resume { focus: u32::from(self.field), top: u32::from(self.t.year), ..Resume::default() };
+        r.data[..5].copy_from_slice(&[self.t.month, self.t.day, self.t.hour, self.t.minute, self.t.second]);
+        r
+    }
+
+    fn restore(&mut self, _cx: &mut Cx<'_, S>, r: &Resume) {
+        self.field = r.focus as u8;
+        let [month, day, hour, minute, second, ..] = r.data;
+        self.t = DateTime { year: r.top as u16, month, day, hour, minute, second, ..self.t };
     }
 
     fn wants(&self) -> Wants {

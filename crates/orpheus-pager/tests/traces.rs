@@ -465,6 +465,7 @@ fn cold_program_traces_keep_the_invariants() {
             let limit = match page {
                 Page::Code(_) => code_end,
                 Page::Rodata(q) => ro_page_va(u32::from(q & !1)) + 2 * PAGE_SIZE,
+                Page::Bank(..) => unreachable!("no banks here"),
             };
             if pc + len > limit {
                 pc = CODE_WIN;
@@ -526,7 +527,54 @@ fn reference_trace_fault_counts() {
         evictions: 7329,
         fatal: 0,
         bounces: 0,
+        bank_calls: 0,
+        bank_switches: 0,
     };
     assert_eq!(got, want, "faults {}", m.faults);
     assert_eq!(m.faults, 8689);
+}
+
+/// The last pool region lent (the USB sound card's overlay, 02 §3.8) and
+/// given back in the middle of traces, bank calls apart: the invariants
+/// hold after every fault, no line is read again because of it, and the
+/// overlay's rights stay what they are whatever the pager maps.
+#[test]
+fn a_lent_region_costs_remaps_only() {
+    use orpheus_pager::overlay::{Access, Window};
+    let (ncode, nro) = (32, 10);
+    let s = store(ncode, nro);
+    let ovl = Window::new(0x0011_2400, 4132).unwrap();
+    let inside = ovl.addr() + 0x100;
+    for seed in 1..5 {
+        let mut whole = machine(&s, ncode, nro);
+        let mut m = machine(&s, ncode, nro);
+        for part in 0..4 {
+            if part % 2 == 1 {
+                assert!(m.lend(ovl.rbar(), ovl.rasr(Access::Loading)));
+                assert!(!m.lend(ovl.rbar(), ovl.rasr(Access::Loading)), "lent twice");
+                m.check().unwrap();
+                assert!(m.may_write(inside) && !m.may(inside, Kind::Fetch));
+                m.set_lent(ovl.rbar(), ovl.rasr(Access::Live));
+            }
+            for x in [&mut whole, &mut m] {
+                program_trace(x, seed * 16 + part, 20_000, ncode, nro);
+            }
+            if part % 2 == 1 {
+                assert!(!m.may_write(inside) && m.may(inside, Kind::Fetch) && m.may(inside, Kind::Read));
+                assert_eq!(m.core.region(5), None, "the pager mapped a page there");
+                // A write there, or a fetch while it loads, is no page: the
+                // fault record.
+                assert!(matches!(m.core.fault(inside, 0x0020_0000), Action::Fatal(Fatal::NotPaged)));
+                m.give_back();
+                m.check().unwrap();
+                assert!(m.may_write(inside) && m.may(inside, Kind::Fetch), "the default map again");
+            }
+        }
+        let (a, b) = (whole.core.stats(), m.core.stats());
+        assert_eq!((b.fatal, a.fatal), (2, 0));
+        assert!(b.remaps > a.remaps);
+        // (A region taken from the instruction's own page can cost a read
+        // now and then; with this trace: none in a thousand.)
+        assert!(b.loads.abs_diff(a.loads) * 1000 <= a.loads, "{} {}", a.loads, b.loads);
+    }
 }

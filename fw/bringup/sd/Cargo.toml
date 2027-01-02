@@ -1,6 +1,6 @@
 [package]
 name = "bringup-sd"
-description = "SD-1 bring-up image: card init, CID/CSD, MBR, read consistency and speed (read-only)"
+description = "SD-1 bring-up image: card init, CID/CSD, MBR, read consistency and speed (read-only unless its write test is armed)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

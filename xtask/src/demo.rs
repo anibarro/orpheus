@@ -182,7 +182,7 @@ fn fetch(w: &Work) -> Result<PathBuf> {
 
 fn is_audio(card: &str) -> bool {
     let ext = card.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    ["mp3", "flac", "ogg", "opus", "spx", "wav", "aiff", "au"].contains(&ext.as_str())
+    ["mp3", "flac", "ogg", "opus", "spx", "wav", "aiff", "au", "wv", "ape"].contains(&ext.as_str())
 }
 
 /// `HH:MM:SS,mmm` to seconds.

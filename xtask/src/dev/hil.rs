@@ -7,7 +7,7 @@ use orpheus_host::adfu::Adfu;
 use orpheus_host::image;
 use orpheus_proto::fault::{FaultRecord, cfsr_bits};
 use orpheus_proto::logring;
-use orpheus_proto::mailbox::BootInfo;
+use orpheus_proto::mailbox::{BootInfo, LastReset};
 use orpheus_proto::mem::{FB_BASE, FB_H, FB_SIZE, FB_W};
 use orpheus_proto::result::Verdict;
 
@@ -18,7 +18,7 @@ fn describe_fault(f: &FaultRecord) -> String {
     let kind = f.kind().map_or_else(|| format!("kind {:#x}", f.kind), |k| k.name().to_string());
     let bits: Vec<_> = cfsr_bits(f.cfsr).collect();
     format!(
-        "{kind} pc={:#010x} lr={:#010x} sp={:#010x} ipsr={} cfsr={:#x} [{}] mmfar={:#x} bfar={:#x} hfsr={:#x} {}",
+        "{kind} pc={:#010x} lr={:#010x} sp={:#010x} ipsr={} cfsr={:#x} [{}] mmfar={:#x} bfar={:#x} hfsr={:#x} pager={:#010x} after {} loads {}",
         f.pc,
         f.lr,
         f.sp,
@@ -28,8 +28,67 @@ fn describe_fault(f: &FaultRecord) -> String {
         f.mmfar,
         f.bfar,
         f.hfsr,
+        f.pager[0],
+        f.pager[1],
         f.text_str()
     )
+}
+
+/// Whether the fault record is of the last start. It stays in RAM until the
+/// next fault or the power goes, so an old one shows up in every reading
+/// (2026-12-26: a test's fault of the day before, taken for news). Told from
+/// `note`, how the last start ended, and the starts the log ring still
+/// holds: each logs how the one before it ended.
+fn fault_age(note: LastReset, ring: &str) -> String {
+    if note == LastReset::Fault {
+        return "of the LAST start: it ended with this fault".into();
+    }
+    let ends: Vec<&str> = ring.lines().filter_map(|l| l.trim().strip_prefix("last reset: ")).collect();
+    // The watchdog's second line (`mark=`) is no start of its own.
+    let ends: Vec<&str> = ends.into_iter().filter(|e| !e.starts_with("mark=")).collect();
+    match ends.iter().rev().position(|e| *e == "fault") {
+        Some(n) => format!("OLDER: {} start(s) before the last one", n + 1),
+        None if note == LastReset::Unknown => {
+            "age unknown: no note of how the last start ended (a test image, or power was off)".into()
+        }
+        None => format!("OLD: not of the last start, nor of the {} before it (log ring)", ends.len()),
+    }
+}
+
+/// The log ring as text, one entry a line (SRAM3, then the SRAM0 fallback).
+fn ring_text(d: &mut Adfu) -> String {
+    let mut text = String::new();
+    for base in [logring::ALT_BASE, logring::BASE] {
+        if let Ok(area) = d.read(base, logring::SIZE) {
+            let mut out = vec![0u8; logring::CAP];
+            if let Some((n, _)) = logring::unroll(&area, &mut out) {
+                text.push_str(&String::from_utf8_lossy(&out[..n]).replace('\0', "\n"));
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+/// `dev results`: [`print_results`], but firmware that runs without a test
+/// is no failure (it leaves the block at "running" as well).
+pub fn show_results(d: &mut Adfu) -> Result<String> {
+    let (r, f, mb) = read_persistent(d)?;
+    let new_fault =
+        f.is_some() && !fault_age(LastReset::from_word(mb.args[2]), &ring_text(d)).starts_with("OLD");
+    let r = r.and_then(|r| r.verdict);
+    match (print_results(d, None), no_test(r, new_fault)) {
+        (Err(_), true) => {
+            Ok("no test has run to its end (none was started, or its image was cut off)".into())
+        }
+        (r, _) => r,
+    }
+}
+
+/// Nothing to report and nothing went wrong: the block says "running", and
+/// no fault belongs to the last starts.
+fn no_test(verdict: Option<Verdict>, new_fault: bool) -> bool {
+    verdict == Some(Verdict::Running) && !new_fault
 }
 
 /// Print the persistent area and return a verdict line (error if no PASS).
@@ -41,6 +100,7 @@ pub fn print_results(d: &mut Adfu, elf: Option<&Path>) -> Result<String> {
     }
     if let Some(f) = &f {
         log(&format!("FAULT RECORD: {}", describe_fault(f)));
+        log(&format!("  {}", fault_age(LastReset::from_word(mb.args[2]), &ring_text(d))));
         if let Some(elf) = elf {
             symbolise(elf, f.pc);
             symbolise(elf, f.lr);
@@ -160,6 +220,7 @@ pub fn run_case(c: &Case) -> Result<String> {
         std::time::Duration::from_secs(c.wait_s),
         Some(b.elf.clone()),
         c.test,
+        None,
     );
     match c.expect {
         Expect::Pass => r,
@@ -174,5 +235,42 @@ pub fn run_case(c: &Case) -> Result<String> {
                 None => bail!("expected a {} fault record, found none", kind.name()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orpheus_proto::mailbox::Missing;
+
+    /// 2026-12-26: `dev results` of a player that ran its firmware ended
+    /// with "FAILED: Some(Running): running".
+    #[test]
+    fn regress_results_without_a_test_failed() {
+        assert!(no_test(Some(Verdict::Running), false));
+        // A test (or the firmware) that ended in a fault still fails.
+        assert!(!no_test(Some(Verdict::Running), true));
+        assert!(!no_test(Some(Verdict::Fail), false));
+        assert!(!no_test(None, false));
+    }
+
+    /// 2026-12-26: `dev results` showed the fault of a test of the day
+    /// before without saying that it was old.
+    #[test]
+    fn regress_an_old_fault_record_looked_new() {
+        let asked = "--- boot ---\nfw: start (paged)\nlast reset: asked for\nfw: healthy start\n";
+        let fault = "--- boot ---\nlast reset: fault\n";
+        let dog =
+            "--- boot ---\nlast reset: watchdog, pc=0x1 exc=0, waiting for ui\nlast reset: mark=1 turns=2\n";
+        let age = |n, l: &[&str]| fault_age(n, &l.concat());
+        // As it was: two starts in the ring, no fault, recovery asked for.
+        let a = age(LastReset::Reboot, &[asked, asked]);
+        assert!(a.starts_with("OLD: ") && a.contains("the 2 before it"), "{a}");
+        assert!(age(LastReset::Fault, &[asked]).starts_with("of the LAST start"));
+        assert!(age(LastReset::Reboot, &[asked, fault]).starts_with("OLDER: 1 start(s)"));
+        assert!(age(LastReset::Reboot, &[fault, dog, asked]).starts_with("OLDER: 3 start(s)"));
+        let hung = LastReset::Watchdog(Missing::default());
+        assert!(age(hung, &[dog]).contains("the 1 before it"));
+        assert!(age(LastReset::Unknown, &["bankjump: start\n"]).starts_with("age unknown"));
     }
 }

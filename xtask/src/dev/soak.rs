@@ -46,6 +46,10 @@ pub const HALF_FRAMES: u64 = 1536;
 /// `budgets.toml [hil]` and `[soak]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Budget {
+    /// Volume 0, and [`Action::sounds`] left out: a run on a player with
+    /// headphones that may be on somebody's ears, in a room that is not to
+    /// be recorded. Not in the file: `--with-sound` clears it.
+    pub silent: bool,
     pub stack_free_min: u32,
     pub sample_every_s: u64,
     pub loads_per_s_max: f64,
@@ -83,6 +87,7 @@ impl Budget {
         };
         let u = |k: &str| -> Result<u64> { Ok(u64::try_from(int(s, k)?)?) };
         Ok(Budget {
+            silent: false,
             stack_free_min: u32::try_from(int(hil, "stack_free_min_bytes")?)?,
             sample_every_s: u("sample_every_s")?.max(1),
             loads_per_s_max: flt("loads_per_s_max")?,
@@ -417,6 +422,16 @@ impl Action {
             "personality" => Action::Personality(n(0)?),
             _ => bail!("unknown soak action `{line}`"),
         })
+    }
+
+    /// Left out of a silent run. The volume keys leave volume 0, the radio
+    /// has a level of its own, and without the radio Record takes the
+    /// microphone.
+    pub fn sounds(&self) -> bool {
+        matches!(
+            self.kind(),
+            "volume" | "radio-on" | "radio-off" | "radio-seek" | "radio-scan" | "radio-keys" | "record"
+        )
     }
 
     /// Underruns are allowed for a while after it (seeks, track and source
@@ -987,6 +1002,9 @@ pub struct Sample {
     pub c: Counters,
     pub st: Option<Status>,
     pub screen: String,
+    /// Why the card task kept thread mode waiting too long since the last
+    /// sample (`player::held_note`).
+    pub held: Option<String>,
     pub action: usize,
     pub kind: &'static str,
 }
@@ -1010,6 +1028,8 @@ pub enum Kind {
     Queue,
     Seek,
     Pause,
+    /// The card task kept thread mode waiting (REST-1).
+    Held,
     /// The channel was lost and USB came back by itself (USB-W1): logged,
     /// the run goes on.
     UsbRecovery,
@@ -1019,6 +1039,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::UsbRecovery => "usb-recovery",
+            Kind::Held => "held",
             Kind::Fault => "fault",
             Kind::Reset => "reset",
             Kind::Stack => "stack",
@@ -1068,6 +1089,8 @@ pub struct Stats {
     pub head_min: Option<i32>,
     pub underruns_total: u64,
     pub underruns_in_disruptions: u64,
+    /// Those, told: each group may be a gap that is heard.
+    pub allowed: Vec<String>,
     pub idle_pct_sum: f64,
     pub card_errors: u32,
     /// Longest DAC segment: (seconds, ppm against the host clock).
@@ -1184,6 +1207,9 @@ impl Oracles {
             self.first = None;
         }
         self.base_uptime = s.uptime_ms;
+        if let Some(why) = &s.held {
+            f(Kind::Held, format!("{why}{since}"));
+        }
         if s.stack_free < self.b.stack_free_min {
             f(Kind::Stack, format!("stack free {} B (budget {} B)", s.stack_free, self.b.stack_free_min));
         }
@@ -1274,6 +1300,14 @@ impl Oracles {
                     if disrupted && d <= self.window_left {
                         self.window_left -= d;
                         self.stats.underruns_in_disruptions += d;
+                        self.stats.allowed.push(format!(
+                            "{d} underruns allowed after a disruption ({}) on `{}` q={}/{} at {} ms{since}",
+                            causes.join(" "),
+                            b.title,
+                            b.q_pos,
+                            b.q_len,
+                            b.pos_ms.unwrap_or(0)
+                        ));
                     } else {
                         f(
                             Kind::Underrun,
@@ -1721,11 +1755,15 @@ pub struct Caps {
     pub screen_off: bool,
     pub pos: bool,
     pub soak_words: bool,
+    /// It counts how long thread mode waits (`rest`).
+    pub held: bool,
 }
 
 /// One run's state.
 pub struct Ctx {
     pub b: Budget,
+    /// The firmware that ran, read from the player at the start.
+    pub image: player::RunImage,
     pub caps: Caps,
     homes: Vec<Vec<u16>>,
     pub stress: bool,
@@ -1788,6 +1826,7 @@ impl Ctx {
         Self {
             oracles: Oracles::new(b.clone(), base_uptime, base_fault),
             b,
+            image: player::RunImage::default(),
             caps,
             homes,
             stress: false,
@@ -1822,7 +1861,19 @@ impl Ctx {
         let s = take_sample(rig, self)?;
         self.last_usb = s.c.usb;
         self.last_uptime = s.uptime_ms;
+        let told = self.oracles.stats.allowed.len();
         let found = self.oracles.check(&s, self.action_no);
+        // Allowed, and yet perhaps heard: with the log's lines, which are
+        // gone at the end (soak seed 2, 2026-12-30: a gap of 65 ms by "a
+        // request", nobody knows which).
+        for a in &self.oracles.stats.allowed[told..] {
+            log(&format!("   {a}"));
+            if self.keep && self.notes.len() < 50 {
+                self.notes.push(format!("{a} (#{})", self.action_no));
+                let l = finding_log(rig);
+                self.notes.extend(l.iter().map(|l| format!("player log: {l}")));
+            }
+        }
         for f in &found {
             log(&format!("   FOUND ({}): {}", f.kind.name(), f.detail));
         }
@@ -2015,6 +2066,10 @@ impl Ctx {
     /// Run one action (sampling while it lasts).
     pub fn run(&mut self, rig: &mut dyn Rig, a: &Action) -> Result<()> {
         self.kind = a.kind();
+        if self.b.silent && a.sounds() {
+            self.skip("a silent run");
+            return Ok(());
+        }
         let t0 = rig.wall_ms();
         let mut disrupted = a.disrupts();
         match a {
@@ -2386,6 +2441,7 @@ fn take_sample(rig: &mut dyn Rig, ctx: &mut Ctx) -> Result<Sample> {
         c,
         st,
         screen,
+        held: ctx.caps.held.then(|| player::held(rig, true)).flatten().and_then(player::held_note),
         action: ctx.action_no,
         kind: ctx.kind,
     })
@@ -2446,6 +2502,7 @@ pub fn prologue(rig: &mut dyn Rig) -> Result<Caps> {
     let re = regex::Regex::new("underruns=")?;
     caps.pos = player::command(rig, "status", Some(&re), 2000).is_ok_and(|r| r.contains(" pos="));
     caps.soak_words = rig.counters()?.soak_words;
+    caps.held = !rig.is_sim() && player::held(rig, true).is_some();
     Ok(caps)
 }
 
@@ -2453,8 +2510,13 @@ fn new_ctx(rig: &mut dyn Rig, b: &Budget, caps: Caps, homes: &[Vec<u16>], stress
     let up = rig.health()?.uptime_ms;
     let fault = rig.fault()?.map(|f| f.count);
     let mut c = Ctx::new(b.clone(), caps, homes.to_vec(), up, fault);
+    c.image = player::image(rig);
     c.stress = stress;
     c.next_sample = rig.wall_ms();
+    if b.silent {
+        player::hush(rig)?;
+        log("   silent: volume 0, no radio, no recording");
+    }
     Ok(c)
 }
 
@@ -2567,6 +2629,30 @@ fn lost_evidence(rig: &mut dyn Rig, rebooted: bool) {
             log(&format!("   log: {l}"));
         }
     }
+}
+
+/// The lines of the player's log that explain a finding: since its last
+/// boot, every `pcm:` line (an underrun's cause is only there) and the last
+/// ones of any kind, at most 24.
+fn finding_lines(lines: &[String]) -> Vec<&String> {
+    let boot = lines.iter().rposition(|l| l.as_bytes() == orpheus_proto::logring::BOOT_MARK);
+    let run = &lines[boot.map_or(0, |b| b + 1)..];
+    let tail = run.len().saturating_sub(10);
+    let v: Vec<&String> =
+        run.iter().enumerate().filter(|(i, l)| *i >= tail || l.starts_with("pcm:")).map(|(_, l)| l).collect();
+    let skip = v.len().saturating_sub(24);
+    v[skip..].to_vec()
+}
+
+/// Read and print them before a replay reboots the player and the log ring
+/// moves on (2026-12-25: a finding was kept without its label).
+fn finding_log(rig: &mut dyn Rig) -> Vec<String> {
+    let all = rig.log_lines().unwrap_or_default();
+    let v: Vec<String> = finding_lines(&all).into_iter().cloned().collect();
+    for l in &v {
+        log(&format!("   log: {l}"));
+    }
+    v
 }
 
 /// Reconnect and take a sample. A player whose USB recovers by itself
@@ -2722,6 +2808,7 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
     // A profile ends here, before any replay reboots the player (T-8).
     super::prof::hook(rig.is_sim(), super::prof::Phase::End);
     if let Some(f) = ctx.findings.first().cloned() {
+        let player_log = finding_log(rig);
         let history = out.history.clone();
         let mut header = vec![
             format!(
@@ -2732,8 +2819,11 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
                 f.detail
             ),
             format!("{} actions before the finding", history.len()),
+            format!("found on: {}", ctx.image),
             "replay: cargo xtask dev soak --replay <this file> [--sim]".into(),
         ];
+        header.extend(player_log.iter().map(|l| format!("log: {l}")));
+        ctx.notes.extend(player_log.iter().map(|l| format!("player log: {l}")));
         let mut actions = history.clone();
         if c.minimise && !f.kind.after_run() {
             let mut budget = c.max_replays;
@@ -2772,7 +2862,7 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
 /// The firmware's test command length (`audio::CMD_LEN`).
 const CMD_LEN: usize = 120;
 
-const AUDIO: [&str; 9] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "spx", "m4a", "aac"];
+const AUDIO: [&str; 11] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "spx", "m4a", "aac", "wv", "ape"];
 
 /// Folders with at least two audio files: the fixtures, then the card's
 /// (breadth first from `/`, at most `max_ls` listings, `max` folders).
@@ -2867,11 +2957,11 @@ fn csv_header() -> String {
     for u in UB {
         let _ = write!(h, ",ub_{u}");
     }
-    h.push_str(",loads_per_s,evictions_per_s,loads,evictions,code_faults,ro_faults,idle_pct,clock_level,clock_switches,stack_free,head_min,card_errors,load_errors,battery_mv,ring_halves");
+    h.push_str(",loads_per_s,evictions_per_s,loads,evictions,code_faults,ro_faults,idle_pct,clock_level,clock_switches,stack_free,head_min,card_errors,load_errors,battery_mv,ring_halves,slot,build");
     h
 }
 
-pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
+pub fn csv(samples: &[Sample], derived: &[[f64; 4]], image: &player::RunImage) -> String {
     let mut t = csv_header();
     t.push('\n');
     for (i, s) in samples.iter().enumerate() {
@@ -2897,7 +2987,7 @@ pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
         }
         let _ = writeln!(
             t,
-            ",{:.0},{:.0},{},{},{},{},{:.1},{},{},{},{},{},{},{},{:.0}",
+            ",{:.0},{:.0},{},{},{},{},{:.1},{},{},{},{},{},{},{},{:.0},{},{}",
             d[0],
             d[1],
             s.c.loads,
@@ -2912,7 +3002,9 @@ pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
             s.c.card_errors,
             s.c.load_errors,
             s.c.battery_mv,
-            d[3]
+            d[3],
+            image.slot,
+            image.build
         );
     }
     t
@@ -3093,6 +3185,7 @@ impl Report<'_> {
             yes(self.ctx.caps.pos),
             yes(self.ctx.caps.soak_words)
         );
+        let _ = writeln!(t, "image: {}", self.ctx.image);
         let _ = writeln!(t, "folders: {}", self.folders.join(" | "));
         for n in self.after.iter().chain(&self.ctx.notes) {
             let _ = writeln!(t, "note: {n}");
@@ -3113,7 +3206,7 @@ impl Report<'_> {
         std::fs::create_dir_all(dir)?;
         let text = self.text();
         std::fs::write(dir.join("summary.txt"), &text)?;
-        let data = csv(&self.ctx.samples, &self.ctx.oracles.derived);
+        let data = csv(&self.ctx.samples, &self.ctx.oracles.derived, &self.ctx.image);
         std::fs::write(dir.join("samples.csv"), &data)?;
         std::fs::write(
             dir.join("actions.soak"),
@@ -3127,6 +3220,8 @@ impl Report<'_> {
             "scenario": self.scenario.name(),
             "seed": self.seed,
             "player": self.player,
+            "slot": self.ctx.image.slot,
+            "build": self.ctx.image.build,
             "pass": self.pass(),
             "minutes": self.minutes,
             "actions": self.actions,
@@ -3265,9 +3360,24 @@ fn stamp() -> String {
 
 pub const HISTORY_HEADER: &str = "date,commit,scenario,seed,minutes,actions,samples,pass,findings,loads_per_s_mean,\
                                   loads_per_s_max,evictions_per_s_max,stack_free_min,underruns_total,\
-                                  underruns_in_disruptions,head_min,card_errors,drift_ppm,clock_ppm,idle_pct_mean";
+                                  underruns_in_disruptions,head_min,card_errors,drift_ppm,clock_ppm,idle_pct_mean,slot,build";
 
-/// `metrics/soak/history.csv` (VER-10 history): one row per player run;
+/// The history with `row` added. Older files have fewer columns (`slot` and
+/// `build` came on 2026-12-25): their rows keep their values and get empty
+/// fields, so every row matches the header.
+fn history_with(old: &str, row: &str) -> String {
+    let cols = HISTORY_HEADER.split(',').count();
+    let mut t = format!("{HISTORY_HEADER}\n");
+    for l in old.lines().skip(1).chain([row]).filter(|l| !l.is_empty()) {
+        t.push_str(l);
+        t.extend(std::iter::repeat_n(',', cols.saturating_sub(l.split(',').count())));
+        t.push('\n');
+    }
+    t
+}
+
+/// `metrics/soak/history.csv` (VER-10 history): one row per player run
+/// (`commit` is the host tool's, `slot` and `build` are the image that ran);
 /// returns the previous row of the same scenario, if any.
 fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
     let dir = root().join("metrics/soak");
@@ -3277,7 +3387,7 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
     let prev = old.lines().rfind(|l| l.split(',').nth(2) == Some(r.scenario.name())).map(str::to_string);
     let st = &r.ctx.oracles.stats;
     let row = format!(
-        "{stamp},{},{},{},{:.1},{},{},{},{},{:.0},{:.0},{:.0},{},{},{},{},{},{},{},{:.1}",
+        "{stamp},{},{},{},{:.1},{},{},{},{},{:.0},{:.0},{:.0},{},{},{},{},{},{},{},{:.1},{},{}",
         crate::util::git_commit(),
         r.scenario.name(),
         r.seed,
@@ -3296,12 +3406,11 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
         st.card_errors,
         st.drift.map_or(String::new(), |(_, p)| format!("{p:.0}")),
         st.clock_ppm.map_or(String::new(), |p| format!("{p:.0}")),
-        st.idle_pct_mean()
+        st.idle_pct_mean(),
+        r.ctx.image.slot,
+        r.ctx.image.build
     );
-    let mut text = if old.is_empty() { format!("{HISTORY_HEADER}\n") } else { old };
-    text.push_str(&row);
-    text.push('\n');
-    std::fs::write(&p, text)?;
+    std::fs::write(&p, history_with(&old, &row))?;
     Ok(prev)
 }
 
@@ -3309,8 +3418,9 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
 
 pub const HELP: &str = "\
 cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N] [--sim] [--report DIR]
-                     [--setup] [--battery] [--music DIR]... [--no-minimise] [--max-replays R]
-cargo xtask dev soak --replay FILE [--sim]
+                     [--setup] [--battery] [--music DIR]... [--no-minimise] [--max-replays R] [--with-sound]
+cargo xtask dev soak --replay FILE [--sim] [--with-sound]
+On the player at volume 0, without the radio and recordings, unless --with-sound.
 cargo xtask dev soak --list
   scenarios: music, radio, browse-while-playing, settings-churn, mixed, stress";
 
@@ -3440,8 +3550,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         print!("{t}");
         return Ok(format!("{} scenarios", Scenario::ALL.len()));
     }
-    let b = Budget::load()?;
     let sim = args.flag("sim");
+    // The simulator's sound is nobody's.
+    let b = Budget { silent: !args.flag("with-sound") && !sim, ..Budget::load()? };
     let homes = super::suite::home_frames("")?;
     let mut usb;
     let mut simr;
@@ -3477,6 +3588,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
                 ctx.wait(rig, 3000)?;
                 ctx.sample(rig)?;
             }
+            log(&format!("   {}, {} underruns", ctx.image, ctx.oracles.stats.underruns_total));
+            finding_log(rig);
             Ok(ctx)
         };
         let r = ran(rig);
@@ -3522,6 +3635,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             log(&format!("   upload {remote} ({} bytes)", data.len()));
             rig.put(&remote, &data)?;
         }
+    }
+    if b.silent && scenario == Scenario::Radio {
+        bail!("`radio` is heard: --with-sound, with nobody's ears on the headphones");
     }
     let c = Config {
         scenario,
@@ -3607,7 +3723,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         std::fs::create_dir_all(&m)?;
         std::fs::write(
             m.join(format!("{}-{st}-seed{seed}.csv", scenario.name())),
-            csv(&ctx.samples, &ctx.oracles.derived),
+            csv(&ctx.samples, &ctx.oracles.derived, &ctx.image),
         )?;
         if let Some(prev) = history_row(&rep, &st)? {
             log(&format!("   previous {} run: {prev}", scenario.name()));
@@ -3617,7 +3733,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     if !rep.pass() {
         bail!("{} finding(s); report in {}", findings.len(), report_dir.display());
     }
-    Ok(format!("soak {} passed; report in {}", scenario.name(), report_dir.display()))
+    let n = ctx.oracles.stats.underruns_in_disruptions;
+    let gaps =
+        if n == 0 { "without a gap".into() } else { format!("NOT free of gaps: {n} allowed underruns") };
+    Ok(format!("soak {} passed, {gaps}; report in {}", scenario.name(), report_dir.display()))
 }
 
 #[cfg(test)]
@@ -3631,10 +3750,75 @@ mod tests {
         assert!(super::fallback_start("not started by stage 2").is_none());
     }
 
+    /// Regression (2026-12-25): a soak's underrun was saved without its
+    /// `pcm: head … ub=` line, and the replays pushed it out of the ring.
+    #[test]
+    fn regress_soak_finding_keeps_its_log_lines() {
+        let boot = String::from_utf8(orpheus_proto::logring::BOOT_MARK.to_vec()).unwrap();
+        let mut l = vec!["pcm: head -1 ub=old".to_string(), boot, "pcm: head -2568 ub=dec:90ms".into()];
+        l.extend((0..30).map(|i| format!("chore: {i}")));
+        let v = finding_lines(&l);
+        assert_eq!(v[0], "pcm: head -2568 ub=dec:90ms");
+        assert_eq!((v.len(), v[10].as_str()), (11, "chore: 29"));
+        l.extend((0..40).map(|i| format!("pcm: head -{i}")));
+        assert_eq!(finding_lines(&l).len(), 24);
+        assert!(finding_lines(&[]).is_empty());
+    }
+
+    /// Regression (2026-12-25): a soak of the old image in slot B was filed
+    /// under the commit the host tool was built from, and read as a fault of
+    /// the new image. The row names the slot and the build that ran.
+    #[test]
+    fn regress_soak_history_names_the_image_that_ran() {
+        let img = player::RunImage::new("slot B, start 1", "4b7d7107".into());
+        assert_eq!((img.slot.as_str(), img.build.as_str()), ("B", "4b7d7107"));
+        assert_eq!(player::RunImage::new("not started by stage 2", String::new()).slot, "");
+        assert_eq!(player::RunImage::new("slot A, start 2, after B failed", String::new()).slot, "A");
+        // A file from before the columns: its rows stay readable.
+        let cols = HISTORY_HEADER.split(',').count();
+        let old_header = HISTORY_HEADER.strip_suffix(",slot,build").unwrap();
+        let old_row =
+            "20261128-173534,39de74a0130b,music,1,18.3,13,113,1,,2111,4347,4952,5152,0,0,688,0,-460,-23,47.8";
+        let new_row = format!("{old_row},B,4b7d7107");
+        let t = history_with(&format!("{old_header}\n{old_row}\n"), &new_row);
+        let l: Vec<&str> = t.lines().collect();
+        assert_eq!(l, [HISTORY_HEADER, &format!("{old_row},,"), &new_row]);
+        assert!(l.iter().all(|r| r.split(',').count() == cols));
+        assert_eq!(history_with("", &new_row).lines().count(), 2);
+        // Adding to a current file changes no older row.
+        assert!(history_with(&t, &new_row).starts_with(&t));
+        // The samples of a run carry the image as well.
+        let s = csv(&[Sample::default()], &[], &img);
+        assert!(s.lines().nth(1).unwrap().ends_with(",B,4b7d7107"), "{s}");
+        assert_eq!(csv_header().split(',').count(), s.lines().nth(1).unwrap().split(',').count());
+    }
+
     use super::*;
 
     fn budget() -> Budget {
         Budget::load().unwrap()
+    }
+
+    /// A silent run (the player's default) neither sounds nor listens, also
+    /// when a file is replayed.
+    #[test]
+    fn a_silent_run_leaves_out_what_sounds_or_listens() {
+        let b = Budget { silent: true, ..budget() };
+        let (mut rig, homes) = sim_rig();
+        let caps = prologue(&mut rig).unwrap();
+        let mut ctx = new_ctx(&mut rig, &b, caps, &homes, false).unwrap();
+        for a in ["volume 3", "radio-on", "record 5"] {
+            ctx.run(&mut rig, &Action::parse(a).unwrap()).unwrap();
+        }
+        assert_eq!(ctx.skipped.values().sum::<u32>(), 3);
+        assert!(!ctx.radio_on && ctx.recordings == 0);
+        let fm = ctx.cmd(&mut rig, "fm status", "^fm status", 2000).unwrap().unwrap();
+        assert!(fm.contains(" vol=0 "), "{fm}");
+        // What the scenarios pick is either left out or known not to sound.
+        let mut p = Plan::new(Scenario::Mixed, 9, folders());
+        let left: std::collections::BTreeSet<_> =
+            (0..3000).map(|_| p.next()).filter(|a| a.sounds()).map(|a| a.kind()).collect();
+        assert_eq!(left.len(), 7, "{left:?}");
     }
 
     #[test]
@@ -3946,6 +4130,8 @@ mod tests {
         s.st.as_mut().unwrap().underruns = b.underruns_per_disruption_max;
         assert!(o.check(&s, 1).is_empty());
         assert_eq!(o.stats.underruns_in_disruptions, b.underruns_per_disruption_max);
+        // Told all the same: "passed" was read as free of gaps (2026-12-30).
+        assert_eq!(o.stats.allowed.len(), 1);
         let mut s2 = good(100 + b.seek_window_s * 10);
         s2.st.as_mut().unwrap().underruns = b.underruns_per_disruption_max + 1;
         assert_eq!(o.check(&s2, 2).len(), 1);

@@ -1,0 +1,551 @@
+# The runs and exceptions of the per-block check (`cargo xtask per-block`,
+# `xtask stack --check`; xtask/src/perblock.rs, 07 §5.6). By hand; what the
+# runs counted is in counted.toml. `with`: the cases and
+# [[player]] groups that run in the same block (default output, playback, dsp). `anywhere`:
+# why its functions need no place. `blocks`: the two runs whose difference
+# counts; FLAC and ALAC hand out a frame of 4,096 in 16 blocks.
+
+[[case]]
+name = "mp3"
+args = ["dec", "tests/corpus/mp3/cbr128k_44100_2.mp3"]
+blocks = [8, 40]
+
+[[case]]
+name = "mp3-mpeg2"
+args = ["dec", "tests/corpus/mp3/cbr64k_22050_2.mp3"]
+blocks = [8, 40]
+
+[[case]]
+name = "flac"
+args = ["dec", "tests/corpus/flac/l5_44100_2.flac"]
+blocks = [16, 80]
+
+[[case]]
+name = "flac-24-96"
+args = ["dec", "tests/corpus/flac/s24_96000_2.flac"]
+blocks = [16, 80]
+with = ["output", "playback", "dsp-24-96"]
+
+[[case]]
+name = "alac"
+args = ["dec", "alac:all16_2_4096.m4a"]
+blocks = [16, 80]
+
+[[case]]
+name = "alac-24"
+args = ["dec", "alac:all24_2_4096.m4a"]
+blocks = [16, 80]
+
+[[case]]
+name = "aac"
+args = ["dec", "aac:all_44100_2.aac"]
+blocks = [8, 40]
+anywhere = "20.5 KB per block: with play-pcm and play-block (16 lines) more than the 32 lines"
+
+[[case]]
+name = "ape"
+args = ["dec", "crates/codecs/ape/tests/data/normal_44100_2.ape"]
+blocks = [4, 12]
+
+[[case]]
+name = "ape-high-24"
+args = ["dec", "crates/codecs/ape/tests/data/high_48000_1_24.ape"]
+blocks = [4, 10]
+
+[[case]]
+name = "wavpack"
+args = ["dec", "crates/codecs/wavpack/tests/data/hybrid_44100_2.wv"]
+blocks = [4, 12]
+
+[[case]]
+name = "vorbis"
+args = ["dec", "tests/corpus/vorbis/q5_44100_2.ogg"]
+blocks = [8, 40]
+
+[[case]]
+name = "opus-celt"
+args = ["dec", "tests/corpus/opus/music_128k.opus"]
+blocks = [8, 40]
+anywhere = "30.7 KB per block: the cache by itself"
+
+[[case]]
+name = "opus-silk"
+args = ["dec", "tests/corpus/opus/silk_wb_16k_mono.opus"]
+blocks = [8, 40]
+anywhere = "25.8 KB per block: with play-pcm and play-block (16 lines) more than the 32 lines"
+
+[[case]]
+name = "opus-hybrid"
+args = ["dec", "tests/corpus/opus/hybrid_fb_32k.opus"]
+blocks = [8, 40]
+anywhere = "50.6 KB per block: more than the cache by itself"
+
+[[case]]
+name = "speex-nb"
+args = ["dec", "tests/corpus/speex/nb_q8.spx"]
+blocks = [8, 40]
+
+[[case]]
+name = "speex-wb"
+args = ["dec", "tests/corpus/speex/wb_q8.spx"]
+blocks = [8, 40]
+
+[[case]]
+name = "speex-uwb"
+args = ["dec", "tests/corpus/speex/uwb_q8.spx"]
+blocks = [8, 40]
+
+[[case]]
+name = "wav"
+args = ["dec", "tests/corpus/wav/pcm16_44100_2.wav"]
+blocks = [4, 20]
+
+[[case]]
+name = "wav-24-96"
+args = ["dec", "tests/corpus/wav/hi_96000_24.wav"]
+blocks = [4, 20]
+with = ["output", "playback", "dsp-24-96"]
+
+[[case]]
+name = "wav-float"
+args = ["dec", "tests/corpus/wav/f32_44100_2.wav"]
+blocks = [4, 20]
+
+[[case]]
+name = "ima-adpcm"
+args = ["dec", "tests/corpus/wav/ima_44100_2.wav"]
+blocks = [4, 20]
+
+[[case]]
+name = "ms-adpcm"
+args = ["dec", "tests/corpus/wav/ms_44100_2.wav"]
+blocks = [4, 20]
+
+[[case]]
+name = "a-law"
+args = ["dec", "tests/corpus/wav/alaw_8000_1.wav"]
+blocks = [3, 10]
+
+[[case]]
+name = "dsp"
+args = ["chain", "eq,bass,crossfeed,meter"]
+blocks = [8, 24]
+with = ["output", "playback"]
+
+[[case]]
+name = "dsp-24"
+args = ["chain", "wide,eq,bass,crossfeed,meter"]
+blocks = [8, 24]
+with = ["output", "playback"]
+
+[[case]]
+name = "dsp-24-96"
+args = ["chain", "wide,96k,eq,bass,crossfeed,meter"]
+blocks = [8, 24]
+with = ["output", "playback"]
+
+[[case]]
+name = "speed-faster"
+args = ["speed", "150"]
+blocks = [8, 40]
+with = ["output", "playback", "dsp", "speed, the feeder"]
+
+[[case]]
+name = "speed-slower"
+args = ["speed", "75"]
+blocks = [8, 40]
+with = ["output", "playback", "dsp", "speed, the feeder"]
+
+[[case]]
+name = "midi"
+args = ["midi", "tour"]
+blocks = [200, 3000]
+with = ["output"]
+
+[[case]]
+name = "midi-drums"
+args = ["midi", "etude"]
+blocks = [200, 3000]
+with = ["output"]
+
+# Code of the firmware crate, which the host does not run.
+
+# What every sound goes through (`play-pcm`, `play-bits`).
+[[player]]
+name = "output"
+functions = [
+    "<firmware::audio::Apart<firmware::audio::run_player::*",
+    "<firmware::audio::PcmOut>::after_half",
+    "<firmware::audio::PcmOut>::half::*",
+    "<firmware::audio::PcmOut>::headroom",
+    "<firmware::audio::PcmOut>::reading",
+    "<firmware::audio::PcmOut>::account",
+    "<firmware::audio::PcmOut>::look",
+    "<firmware::audio::PcmOut>::wrote_half",
+    "<firmware::audio::Room *",
+    "<orpheus_audio::pcm::Book>::look",
+    "<orpheus_audio::pcm::Feeder>::run::*",
+    "orpheus_audio::chore::decide",
+    "<orpheus_player::Player>::position",
+    "<firmware::media::Server>::position",
+]
+
+# A block of a file (`play-block`, `play-bits`).
+[[player]]
+name = "playback"
+with = ["output"]
+functions = [
+    "<firmware::audio::Apart<firmware::audio::play_block::*",
+    "<firmware::audio::PcmOut>::turn::*",
+    "<firmware::audio::PcmOut>::tail",
+    "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::*",
+    "firmware::audio::begin_block",
+    "firmware::audio::decode_timed",
+    "firmware::audio::after_block",
+    "firmware::audio::chore_due",
+    "firmware::audio::log_due",
+    "firmware::audio::reader_check",
+    "firmware::audio::note_as",
+    "firmware::audio::books_due",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*",
+    "*firmware::media::PlayReq, 4>>::try_receive",
+]
+
+[[player]]
+name = "speed, the feeder"
+functions = [
+    "firmware::audio::tempo::run::*",
+    "firmware::audio::tempo::ready",
+    "<firmware::audio::Apart<firmware::audio::tempo::block::*",
+    "<orpheus_dsp::chain::Chain<*>>::to16",
+    # Above 48 kHz too, in the first second.
+    "firmware::audio::measure",
+]
+
+# The voice with nothing playing: the loop of `alone` takes every frame out of
+# the speech ring (2026-12-31: `tap` was in no cluster and came onto the
+# mixer's line, two loads a frame for each, the voice at a sixth of its speed).
+[[player]]
+name = "voice, alone"
+functions = [
+    "firmware::audio::speech::alone",
+    "firmware::audio::speech::clear_ahead",
+    "firmware::audio::speech::tap_played",
+    "firmware::speech::tap",
+    "<firmware::speech::RingSource as orpheus_tts::mix::Source>::next",
+    "<orpheus_tts::mix::Mixer>::speech_frame",
+    "<orpheus_tts::mix::Mixer>::input",
+]
+
+[[player]]
+name = "play_midi"
+functions = ["<firmware::audio::Apart<firmware::audio::synth::play_midi::*"]
+anywhere = "5.8 KB beside the synth's 26 lines and play-pcm's 5: no place is clear; which of its lines run per piece is to be profiled"
+
+[[player]]
+name = "level display"
+functions = ["firmware::audio::levels::levels"]
+anywhere = "once per picture of Now Playing's level meter, not per block"
+
+# The loops of the sound's code, read from the image (xtask/src/loops.rs):
+# what they call has a place. `sound`: whose loops are looked at though they
+# are in no cluster; `futures`: the futures whose loops turn per frame.
+[loops]
+sound = [
+    "*firmware::audio::*",
+    "*firmware::speech::*",
+    "*firmware::rec::*",
+    "*firmware::tape::*",
+    "*firmware::uac::*",
+    "*orpheus_audio::*",
+    "*orpheus_codec*",
+    "*orpheus_dsp::*",
+    "*orpheus_ogg::*",
+    "*orpheus_rec::*",
+    "*orpheus_synth::*",
+    "*orpheus_tape::*",
+    "*orpheus_tts::*",
+]
+futures = [
+    "*firmware::audio::click_alone::*",
+    "*firmware::audio::alert_tone::*",
+    "*firmware::audio::tone::*",
+    "*firmware::audio::effects::alone::*",
+]
+
+# Called in those loops, but rarely (by reading the calls).
+
+[[once]]
+function = "<orpheus_codec_opus::opus_dec::OpusDec>::decode_lost"
+reason = "a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::decode_lost"
+reason = "a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::energy_after_loss"
+reason = "the frame after a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::prefilter_and_fold"
+reason = "the frame after a lost packet"
+
+[[once]]
+function = "<orpheus_codec_opus::celt::decoder::CeltState>::reset"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "<orpheus_codec_opus::opus_dec::OpusDec>::decode_redundant"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::opus_dec::fade_over_in1"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::opus_dec::fade_over_in2"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::celt::math::sqrt_bitwise"
+reason = "the root of a subnormal"
+
+[[once]]
+function = "orpheus_codec_opus::pcm::soft_clip_slow"
+reason = "a block that clips"
+
+[[once]]
+function = "orpheus_codec_speex::nb::skip_wb_layer"
+reason = "a wide-band layer in a narrow-band stream"
+
+[[once]]
+function = "orpheus_codec_aac::config::program"
+reason = "a program config element, at the start of a stream"
+
+[[once]]
+function = "orpheus_audio::probe::adts_chain"
+reason = "the search for the next frame, after damage"
+
+[[once]]
+function = "orpheus_mp4::head::descriptor"
+reason = "an MP4's `esds`, once per file"
+
+[[once]]
+function = "<core::iter::adapters::flatten::Flatten<core::array::iter::IntoIter<&mut core::option::Option<orpheus_fs::file::File>, 2>> as *"
+reason = "`Ring::keep`, a few times a file"
+
+[[once]]
+function = "firmware::audio::click_mix::*"
+reason = "a key click over the music"
+
+[[once]]
+function = "firmware::audio::head_log"
+reason = "after an underrun"
+
+[[once]]
+function = "<orpheus_synth::fm::OpParams>::sanitized"
+reason = "a program change"
+
+[[once]]
+function = "<orpheus_synth::patch::PatchCoef>::new"
+reason = "the synth's start"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::pump"
+reason = "the converter: once a batch, its work once a word"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::render::*closure*"
+reason = "an event of the voice, once a word"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::feed"
+reason = "once an utterance"
+
+[[once]]
+function = "<orpheus_ui::a11y::UtteranceQueue<*>>::take"
+reason = "once an utterance"
+
+[[once]]
+function = "<orpheus_tts::klatt::Dsp>::new"
+reason = "the end of a text"
+
+[[once]]
+function = "<orpheus_tts::resample::Biquad>::tick"
+reason = "only below the voice's own rate of 16 kHz, which the player does not ask for"
+
+[[once]]
+function = "*orpheus_tts::convert::*"
+reason = "the converter's, a few times a word"
+
+[[once]]
+function = "*orpheus_tts::normalise::*"
+reason = "the converter's, a few times a word"
+
+[[once]]
+function = "*orpheus_tts::number::*"
+reason = "the converter's, once a number"
+
+[[once]]
+function = "*orpheus_tts::words::*"
+reason = "the converter's, once a word"
+
+[[once]]
+function = "core::slice::memchr::memchr *"
+reason = "a line of a game's list, not sound"
+
+[[once]]
+function = "<core::str::iter::EncodeUtf16 as *"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::str::pattern::StrSearcher>::new"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::str::pattern::TwoWaySearcher>::next::*"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::iter::adapters::skip::Skip<core::str::iter::MatchIndices<char>> as *"
+reason = "a path's folders, once per file opened"
+
+[[once]]
+function = "orpheus_index::card::spin_in::*create_dir*"
+reason = "a missing folder made"
+
+# Called by a function that runs per block, or counted as such, but rarely.
+# By reading every call: the host often has these inlined, and then nothing
+# is counted.
+
+[[rare]]
+function = "<orpheus_codec_flac::FlacDecoder>::metadata"
+reason = "at the start of a file: `decode` asks `meta` first"
+
+[[rare]]
+function = "<orpheus_codec_ape::ApeDecoder>::load"
+reason = "at the start of a file, while the seek table is read (`Phase::Table`)"
+
+[[rare]]
+function = "firmware::audio::try_again"
+reason = "on a change of the sound or the speed while a track plays: `measure` starts the trial again"
+
+[[rare]]
+function = "firmware::audio::lets_go"
+reason = "while a track is paused, once a pass of the paused loop (200 ms)"
+
+[[rare]]
+function = "firmware::audio::at_rest"
+reason = "once when the player stops or lets its decoder go"
+
+[[rare]]
+function = "orpheus_codec_mp3::parse_heads_behind"
+reason = "once per file, where the Info tag's count ends and the file goes on (files joined with `cat`)"
+
+[[rare]]
+function = "orpheus_ogg::sync_page"
+reason = "once per Ogg page (some 50 packets of Speex)"
+
+[[rare]]
+function = "orpheus_codec_speex::nb::vocoder"
+reason = "sub-mode 1 only: comfort noise"
+
+[[rare]]
+function = "*firmware::media::Req, 4>>::try_peek"
+reason = "after a refill of the ring, a few times a second (`serve_due`)"
+
+[[rare]]
+function = "firmware::media::ready"
+reason = "another track, a pause, a seek: `player_changed`; in after_block only where a gapless join ends"
+
+[[rare]]
+function = "<orpheus_mp4::track::Track>::tables"
+reason = "once per window of an MP4's tables (256 chunks, minutes of sound), after a seek or damage"
+
+[[rare]]
+function = "<firmware::audio::Apart<<firmware::audio::PcmOut>::tail_wait::*"
+reason = "per block only in the last 0.7 s of a file with the next one read ahead"
+
+[[rare]]
+function = "firmware::audio::early_room"
+reason = "as tail_wait, which waits through it"
+
+[[rare]]
+function = "firmware::audio::next_check"
+reason = "with the player's tick, once a second"
+
+[[rare]]
+function = "firmware::audio::to_prepare"
+reason = "per block only while the file read ahead is being prepared: some seconds of a song"
+
+[[rare]]
+function = "firmware::audio::tail_clock"
+reason = "where the file's last bytes begin, once per gapless join (and at a seek back or a cancelled next song there)"
+
+[[rare]]
+function = "<firmware::audio::Apart<firmware::audio::ogg_length::*"
+reason = "once for a file opened with nothing playing: its length, before its first block"
+
+[[rare]]
+function = "firmware::audio::lost_sound"
+reason = "only after sound was lost"
+
+[[rare]]
+function = "<orpheus_midi::player::MidiPlayer>::parse_next"
+reason = "per event of the song: 28/s in the etude, 0.08 per piece of 128 frames"
+
+[[rare]]
+function = "<orpheus_midi::smf::Track>::*"
+reason = "per event of the song, from parse_next"
+
+[[rare]]
+function = "<orpheus_synth::engine::Engine>::apply"
+reason = "per event of the song"
+
+[[rare]]
+function = "firmware::audio::speech::rt"
+reason = "once a pass of `alone`, not in its loop"
+
+[[rare]]
+function = "firmware::audio::speech::hush"
+reason = "the voice stopped while it sounds"
+
+[[rare]]
+function = "<firmware::speech::RingSource as orpheus_tts::mix::Source>::drop_stopped"
+reason = "the voice stopped"
+
+[[rare]]
+function = "<orpheus_tts::resample::Resampler>::new"
+reason = "the voice's first frame alone (`Mixer::reset`) and a change of the DAC's rate"
+
+[[rare]]
+function = "<embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()>>::signal"
+reason = "from `RingSource::next` when `REFILL` samples are free and the voice asked for them, once a batch"
+
+# Per block, but on a line of another function of the block.
+
+[[share]]
+function = "<orpheus_ogg::assembled::PacketReader>::next_packet"
+reason = "in opus-frame; once per packet of Speex, over the start of its decode, which runs once too"
+
+[[share]]
+function = "core::slice::index::range::*"
+reason = "36 to 40 B in opus-frame, which calls it most; once per block of APE"
+
+[[share]]
+function = "firmware::audio::tempo::ready"
+reason = "once per block, over the end of tempo-stretch: tempo-run has no room"
+
+[[share]]
+function = "<firmware::audio::Apart<firmware::audio::tempo::block::*"
+reason = "once per block, over the middle of tempo-stretch: tempo-run has no room"
+
+[[share]]
+function = "<firmware::media::Server>::position"
+reason = "once per block, in play-bits; with MIDI over render_i16, whose 18 lines leave no line clear"
+
+[[share]]
+function = "<orpheus_player::Player>::position"
+reason = "from Server::position"
+

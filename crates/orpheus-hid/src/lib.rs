@@ -9,6 +9,11 @@
 //! * [`typist`]: text to a paced press/release report sequence that always
 //!   ends with every key released, and the [`typist::Transport`] trait the
 //!   USB and Bluetooth back ends implement;
+//! * [`combo`]: the two reports of the presenter remote, in the Bluetooth
+//!   module's format (BT-4);
+//! * [`remote`]: its actions and profiles (UI-6b);
+//! * [`keys`]: its taps, each of which releases itself, and the Bluetooth
+//!   back end, not available yet;
 //! * [`host`]: a fake HID host that turns reports back into text (the
 //!   simulator and the tests use it to see what a computer would type).
 //!
@@ -23,9 +28,12 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod combo;
 pub mod descriptor;
 pub mod host;
+pub mod keys;
 pub mod layout;
+pub mod remote;
 pub mod report;
 pub mod typist;
 pub mod usage;

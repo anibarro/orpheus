@@ -1,80 +1,69 @@
 # Install, update and restore
 
+The website's [Install page](https://timschmidt.github.io/orpheus/install.html)
+has four ways: back up, first install, update, restore. It needs Chrome,
+Edge, Opera, Brave or another Chromium-based browser on a computer. It shows
+which release it offers; without one only an update from a file works there,
+and the files come from building the firmware (`cargo xtask build`).
+
+**Tested so far (2026-12-31):** backup and update worked on a real player. First
+install and restore from the page ran against a simulated player; their steps
+were tried one by one on a real one. The boot record of a first install
+starts our own player, also from switched off.
+
 ## Update
 
-No release has been published yet: the update file
-(`orpheus-<version>.ofw`) comes from building the firmware
-(`cargo xtask build`). There are three ways to install it; a power cut
-during any of them is harmless, because the player starts either the
+A power cut during an update is harmless: the player starts either the
 previous version or the new, complete one.
 
-**From the project's tools** (works; on the reference player an update
-takes about 40 s):
-
-```sh
-cargo xtask build                                   # also writes orpheus-<version>.ofw
-cargo xtask dev update target/orpheus/orpheus-*.ofw
-```
-
-**On the player** (**in progress**: built, not yet tried on the player).
-Copy the `.ofw` file to the top folder of the card (or
-`/.orpheus/update/`), then *Settings › System › Update firmware*: choose
-the file, read its changes, *Install*. The player checks the whole file,
-writes it next to the running firmware, reads it back, switches and
-restarts. Keep 30 % battery or the cable in; music, settings and the card
-stay.
-
-**From the browser** (**in progress**: tried against a simulated player,
-not yet against a real one). Open the site's
-[Install page](https://timschmidt.github.io/orpheus/install.html) in
-Chrome, Edge, Opera or Brave, *Choose the player*, choose the `.ofw`
-file, *Update Orpheus*. No driver is needed.
+* **From the browser**: plug in, *Choose the player*, *Update Orpheus*. No
+  driver is needed.
+* **On the player** (about 35 seconds): copy `orpheus-….ofw` (keep the
+  name) to the card's top folder, then *Settings › System › Update firmware*.
+  Keep 30 % battery or the cable in; music, settings and the card stay. After
+  an update by cable that broke off, switch the player off and on first.
+* **With the project's tools** (about 40 s):
+  `cargo xtask dev update target/orpheus/orpheus-*.ofw`
 
 ## If the new version does not start
 
-After three failed starts the player starts the previous version by
-itself (Settings › System › About then shows *Failed to start*; this was
-tested on the reference player with a firmware made to crash). If that
-fails too, it goes to **recovery mode** (its chip's USB recovery, which
-nothing can overwrite). On the Install page, *Choose the player* again,
-then *Recovery › Start the other firmware*. With the tools: `cargo xtask
-dev switch-slot`, then `cargo xtask dev reset`.
+After three failed starts the player starts the previous version by itself
+(Settings › System › About then shows *Failed to start*). If that fails too,
+it goes to **recovery mode**. On the Install page choose the player again,
+then *Start the other firmware* or *Reinstall Orpheus*. With the tools:
+`cargo xtask dev switch-slot`, then `cargo xtask dev reset`.
 
 ## First install
 
-On a player with the original firmware the Install page is meant to do
-it in recovery mode (worked on one real player on 2026-12-30):
+A first install replaces the original firmware; the way back is
+[restore](#restore-the-original-firmware), from your backup. **Orpheus is
+experimental and comes without a warranty; in the worst case the player stays
+dark until its case is opened** ([why](faq.md#will-it-damage-my-player)). Charge the
+battery fully and do not unplug before the page says that it is done.
 
-1. *Back up the whole flash*: read twice and compared, kept in the browser
-   and downloaded as a file. Keep that file.
-2. Confirm that the next step rewrites the boot record, then *First
-   install of Orpheus*. If it is interrupted, the page offers to continue.
+1. **Recovery mode.** The original firmware has no button for it. On a Linux
+   computer (a Raspberry Pi will do) run `orpheus-recovery` with `sudo`; it
+   comes with a release, or build it with `cargo xtask backup-tool`. On
+   **Windows** the browser then needs the WinUSB driver once (for example with
+   Zadig, device `10D6:10D6`).
+2. **Back up the whole flash**, then choose the saved file: the page checks it.
+   Keep that file (the browser's copy may vanish), and never post it.
+3. **First install**: read the text, tick the box, *Install Orpheus*. If it is
+   interrupted, plug in again and press *Continue*.
 
-The original firmware has no button for recovery mode: the first time,
-`cargo xtask dev adfu` (Linux) switches it. On **Windows**, recovery mode
-needs the WinUSB driver once (for example with Zadig, device
-`10D6:10D6`).
-
-The command-line way, which is how the reference player was set up:
-`cargo xtask dev nordump 0 0x800000 local/nor-before-full.bin`,
-`cargo xtask dev backup-verify`, `cargo xtask dev install-stage2`,
-`cargo xtask dev install-full --i-have-a-backup`. The tools still need the
-companion repository
-[yoton-rockbox](https://github.com/timschmidt/yoton-rockbox) for two small
-helper programs (point `ORPHEUS_DIR` at it) and the udev rule:
-
-```sh
-sudo cp tools/udev/99-orpheus.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger
-```
+The command line, which is how the reference player was set up: `cargo xtask
+dev nordump 0 0x800000 local/nor-before-full.bin`, `dev backup-verify`, `dev
+install-stage2`, `dev install-full --i-have-a-backup`. These need the companion
+repository [yoton-rockbox](https://github.com/timschmidt/yoton-rockbox) (point
+`ORPHEUS_DIR` at it) and the udev rule `tools/udev/99-orpheus.rules`.
 
 ## Restore the original firmware
 
-On the Install page in recovery mode: choose the backup (the one the page
-kept, or the downloaded file), confirm, *Restore the original firmware*.
-Every part of the flash that differs from the backup is written back, the
-boot record last but one; the data the original firmware keeps at the end
-of the chip is never touched. With the tools:
+In recovery mode (Orpheus: *Settings › System › Recovery mode*) choose the
+backup on the Install page, tick the box under *Restore*, *Restore the original
+firmware*. Every part of the flash that differs from the backup is written
+back, the boot record last but one; the data the original firmware keeps at the
+end of the chip is never touched. With the tools:
 
 ```sh
 cargo xtask dev restore vendor --verify               # compare only

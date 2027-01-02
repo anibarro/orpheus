@@ -60,6 +60,7 @@ use super::games::{push_points, push_time};
 use super::salvo::SalvoView;
 use super::solitaire::SolitaireView;
 use super::{GAME_BLOCKS, GAME_PAUSE, GAME_SOLITAIRE, GAME_TILES};
+use crate::games::sound::{self, KEEP_KEY_MS, KEEP_TICK_MS, Sounds};
 use crate::games::{self, Game, GamesRequest};
 use crate::services::Services;
 use crate::services::other;
@@ -168,6 +169,7 @@ impl GameScreen {
             self.view = View::Paused;
         }
         self.clock.reset();
+        sound::playing(svc, 0);
         match &mut svc.games_mut().session {
             Session::Blocks(b) => b.release_all(),
             Session::Solitaire(s) => {
@@ -186,7 +188,10 @@ impl GameScreen {
         }
     }
 
-    fn end<S: Services + ?Sized>(&mut self, svc: &mut S) {
+    fn end<S: Services + ?Sized>(&mut self, svc: &mut S, mut sounds: Sounds) {
+        sounds.end(&svc.games().session);
+        sounds.play(svc);
+        sound::playing(svc, 0);
         self.new_best = games::finish(svc);
         self.view = View::Ended;
         self.clock.reset();
@@ -273,10 +278,19 @@ impl GameScreen {
                     return;
                 }
                 let animate = games::tiles_animations(cx.svc);
+                sound::playing(cx.svc, if self.stepped() { KEEP_TICK_MS } else { KEEP_KEY_MS });
+                let mut sounds = Sounds::default();
                 let ended = match &mut cx.svc.games_mut().session {
-                    Session::Blocks(b) => b.input(i).ended,
+                    Session::Blocks(b) => {
+                        let level = b.level();
+                        let out = b.input(i);
+                        sounds.blocks(&out, level, b);
+                        out.ended
+                    }
                     Session::Tiles(t) => {
-                        match t.input(i) {
+                        let out = t.input(i);
+                        sounds.tiles(&out, t);
+                        match out {
                             TilesOut::Moved(m) if animate => self.anim = Some((m, 0)),
                             TilesOut::Moved(_) | TilesOut::Undone => self.anim = None,
                             _ => {}
@@ -284,23 +298,27 @@ impl GameScreen {
                         t.over()
                     }
                     Session::Solitaire(s) => {
-                        self.refused = if s.input(i) == SolOut::Refused { 6 } else { 0 };
+                        let out = s.input(i);
+                        sounds.solitaire(out);
+                        self.refused = if out == SolOut::Refused { 6 } else { 0 };
                         s.ended()
                     }
                     #[cfg(feature = "salvo")]
                     Session::Salvo(s) => {
-                        s.input(i);
+                        sounds.salvo(&s.input(i));
                         s.ended()
                     }
                     #[cfg(feature = "bricks")]
                     Session::Bricks(b) => {
-                        b.input(i);
+                        sounds.bricks(&b.input(i));
                         b.ended()
                     }
                     Session::None => false,
                 };
                 if ended {
-                    self.end(cx.svc);
+                    self.end(cx.svc, sounds);
+                } else {
+                    sounds.play(cx.svc);
                 }
             }
         }
@@ -336,11 +354,16 @@ impl GameScreen {
             }
             Advance::Steps(n) => n.min(MAX_STEPS_PER_TICK),
         };
+        sound::playing(cx.svc, KEEP_TICK_MS);
         let mut ended = false;
+        let mut sounds = Sounds::default();
         match &mut cx.svc.games_mut().session {
             Session::Blocks(b) => {
                 for _ in 0..n {
-                    if b.step().ended {
+                    let level = b.level();
+                    let out = b.step();
+                    sounds.blocks(&out, level, b);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -348,7 +371,7 @@ impl GameScreen {
             }
             Session::Solitaire(s) => {
                 for _ in 0..n {
-                    s.step();
+                    sounds.solitaire(s.step());
                 }
                 ended = s.ended();
             }
@@ -358,7 +381,9 @@ impl GameScreen {
                     // A computer's search simulates a whole shot per step:
                     // one a frame, so a frame never waits for more.
                     let thinking = s.phase() == orpheus_games::salvo::Phase::Think;
-                    if s.step().ended {
+                    let out = s.step();
+                    sounds.salvo(&out);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -370,7 +395,9 @@ impl GameScreen {
             #[cfg(feature = "bricks")]
             Session::Bricks(b) => {
                 for _ in 0..n {
-                    if b.step().ended {
+                    let out = b.step();
+                    sounds.bricks(&out);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -379,7 +406,9 @@ impl GameScreen {
             _ => {}
         }
         if ended {
-            self.end(cx.svc);
+            self.end(cx.svc, sounds);
+        } else {
+            sounds.play(cx.svc);
         }
     }
 }
@@ -645,7 +674,7 @@ pub(super) fn banner(g: &mut Gfx<'_>, r: Rect, lines: &[(&str, FontId, Role)]) {
     let pitch = 14;
     let mut y = r.y + (r.h - n * pitch) / 2 + 10;
     for &(s, font, role) in lines {
-        let c = g.c(role);
+        let c = if role == Role::Accent { g.pal.accent_text() } else { g.c(role) };
         g.text_in(r.x + 4, y, r.w - 8, s, font, c, Align::Center);
         y += pitch;
     }
@@ -939,7 +968,7 @@ fn geometry(n: usize) -> (i16, i16) {
 /// each step a visible change. Larger tiles go on towards the text colour.
 const TILE_RAMP: [(Role, Role, u8); 12] = [
     (Role::Surface, Role::Text, 60),
-    (Role::Surface, Role::Text, 120),
+    (Role::Surface, Role::Text, 145),
     (Role::Surface, Role::Accent, 150),
     (Role::Accent, Role::Accent, 0),
     (Role::Accent, Role::Good, 128),
@@ -947,8 +976,8 @@ const TILE_RAMP: [(Role, Role, u8); 12] = [
     (Role::Good, Role::Warning, 100),
     (Role::Good, Role::Warning, 175),
     (Role::Warning, Role::Warning, 0),
-    (Role::Warning, Role::Accent, 110),
-    (Role::Accent, Role::Warning, 70),
+    (Role::Warning, Role::Accent, 80),
+    (Role::Accent, Role::Warning, 60),
     (Role::Good, Role::Text, 110),
 ];
 
@@ -962,10 +991,20 @@ fn tile_color(g: &Gfx<'_>, e: u8) -> Color {
     }
 }
 
-fn luma(c: Color) -> i32 {
+/// The luminance of a colour, 0 to 65,025 (sRGB's curve within 2 %).
+fn luminance(c: Color) -> u32 {
     let (r, g, b) = channels(c);
-    // 5/6/5 bits to a 0..=255-ish weighted sum.
-    (i32::from(r) * 8 * 3 + i32::from(g) * 4 * 6 + i32::from(b) * 8) / 10
+    let f = |v: u16, max: u32| {
+        let v = u32::from(v) * 255 / max;
+        v * v * (v + 640) / 895
+    };
+    (f(r, 31) * 54 + f(g, 63) * 183 + f(b, 31) * 19) >> 8
+}
+
+/// 256 times the contrast of two colours.
+fn contrast(a: Color, b: Color) -> u32 {
+    let (a, b) = (luminance(a) + 3251, luminance(b) + 3251);
+    a.max(b) * 256 / a.min(b)
 }
 
 /// The role colour with the most contrast against `bg`.
@@ -973,7 +1012,7 @@ fn ink(g: &Gfx<'_>, bg: Color) -> Color {
     [Role::Text, Role::OnAccent, Role::Bg]
         .iter()
         .map(|&r| g.c(r))
-        .max_by_key(|&c| (luma(c) - luma(bg)).abs())
+        .max_by_key(|&c| contrast(c, bg))
         .unwrap_or(0)
 }
 

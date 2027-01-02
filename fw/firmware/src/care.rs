@@ -21,8 +21,10 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::frame::Own;
+use crate::media::Req;
 use critical_section::Mutex;
-use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, StorageOutcome, StorageRequest};
+use embassy_futures::select::{Either3, select3};
+use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, SPEED_MIB, StorageOutcome, StorageRequest};
 use orpheus_fs::{DirEntry, Volume};
 use yoton_bsp::card::Card;
 
@@ -68,12 +70,20 @@ pub fn request(r: StorageRequest) -> bool {
 /// separate arms (`audio::release`): each future is polled in a frame of
 /// its own, so the static stack's worst chain is the larger of them, not
 /// their sum (`xtask stack`).
-pub async fn run(slot: &mut Option<Volume<'static, Card>>, r: StorageRequest) {
+pub async fn run(slot: &mut Option<Volume<'static, Card>>, r: StorageRequest, arena: &mut [u8]) {
     let mut o = StorageOutcome { req: Some(r), ok: false, ..IDLE };
     if let Some(v) = slot.as_mut() {
         match r {
             StorageRequest::ClearCaches => o.ok = Own(clear(v)).await,
             StorageRequest::CheckCard => Own(check(v, &mut o)).await,
+            StorageRequest::Speed => {
+                let pieces = SPEED_MIB * crate::bench::PIECES_A_MIB;
+                if let Some(buf) = arena.get_mut(..crate::bench::PIECE) {
+                    let r = Own(crate::bench::pass(v, buf, pieces)).await;
+                    (o.ok, o.dirs, o.files, o.problems) =
+                        (r.failed.is_none(), r.rate(pieces, 0), r.rate(pieces, 1), r.bad);
+                }
+            }
             _ => {}
         }
     }
@@ -95,7 +105,21 @@ async fn clear(v: &mut Volume<'static, Card>) -> bool {
     let mut e = DirEntry::new();
     let mut ok = true;
     for d in CACHE_DIRS {
-        ok &= v.remove_tree(d, &mut path, &mut e).await.is_ok();
+        // A file at a time, then a rest: the card spins on the RT
+        // executor, a slow one 0.2 s a sector, and thread mode (the screen,
+        // the watchdog's task) must run (2026-12-30).
+        loop {
+            let r = v.remove_tree_step(d, &mut path, &mut e).await;
+            crate::audio::rest().await;
+            match r {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
     }
     ok & v.flush().await.is_ok()
 }
@@ -130,6 +154,49 @@ pub async fn format(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) 
     finish(StorageOutcome { req: Some(StorageRequest::Format), ok, ..IDLE });
 }
 
+/// Format card without a volume, and mount the result into `slot`. The card
+/// is opened afresh: a write that was given up leaves the host controller
+/// stuck until it is reset.
+async fn format_unmounted(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
+    let Ok(mut card) = Own(Card::open()).await else { return };
+    if Own(format_card(&mut card, arena)).await {
+        *slot = Own(crate::audio::mount(card)).await;
+    }
+}
+
+/// No volume is mounted (no card, an unreadable one, or a format that was
+/// cut): the card task waits here for Format card, the one request that can
+/// help, until a volume is mounted into `slot`. Before 2026-12-25 the task
+/// ended instead: after a failed format neither "Try again" nor a restart
+/// could format the card, and a storage request was never answered.
+pub async fn rescue(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
+    // Only without a volume: this also runs after every USB card reader
+    // session, and clearing the flag there left "No card" on every app.
+    while slot.is_none() {
+        crate::state::CARD_READY.store(false, Ordering::Relaxed);
+        match select3(
+            crate::media::REQS.receive(),
+            crate::audio::CMDS.receive(),
+            crate::audio::speech::serve(),
+        )
+        .await
+        {
+            Either3::First(Req::Care(StorageRequest::Format)) => {
+                Own(format_unmounted(slot, arena)).await;
+                let ok = slot.is_some();
+                crate::state::CARD_READY.store(ok, Ordering::Relaxed);
+                finish(StorageOutcome { req: Some(StorageRequest::Format), ok, ..IDLE });
+            }
+            Either3::First(Req::Care(r)) => finish(StorageOutcome { req: Some(r), ..IDLE }),
+            Either3::First(_) => {}
+            Either3::Second(_) => crate::audio::reply(|w| {
+                w.s(b"card: not mounted");
+            }),
+            Either3::Third(never) => match never {},
+        }
+    }
+}
+
 #[inline(never)]
 async fn format_card(card: &mut Card, arena: &mut [u8]) -> bool {
     // Zero-fill in writes of up to 64 sectors (32 KiB of the arena).
@@ -146,6 +213,7 @@ fn log(o: &StorageOutcome) {
             Some(StorageRequest::ClearCaches) => "clear",
             Some(StorageRequest::CheckCard) => "check",
             Some(StorageRequest::Format) => "format",
+            Some(StorageRequest::Speed) => "speed",
             _ => "?",
         })
         .push_str(if o.ok { " ok" } else { " failed" })

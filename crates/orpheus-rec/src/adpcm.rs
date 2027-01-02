@@ -5,9 +5,10 @@
 //! A block starts with one 4-byte header per channel (the first sample
 //! exactly, the step index, a zero byte), then the other samples as
 //! nibbles, low nibble first, in 4-byte groups of 8 samples per channel,
-//! channels interleaved group by group. The quantiser chooses the nibble
-//! whose reconstruction (the decoder's arithmetic, `((2·d + 1)·step) >> 3`)
-//! is nearest, so the encoder's predictor is exactly the decoder's.
+//! channels interleaved group by group. A nibble `d` stands for the
+//! differences from `d·step/4` to `(d + 1)·step/4` and is decoded to their
+//! middle, `((2·d + 1)·step) >> 3`: the nearest there is, but for that
+//! shift's rounding. The encoder's predictor is exactly the decoder's.
 
 /// Step sizes.
 pub const STEP: [i32; 89] = [
@@ -50,26 +51,29 @@ pub struct Channel {
 
 impl Channel {
     /// Quantise `x`; the predictor follows the decoder.
-    #[inline]
+    #[inline(always)]
     pub fn encode(&mut self, x: i32) -> u8 {
-        let step = STEP.get(self.index.clamp(0, 88) as usize).copied().unwrap_or(7).max(1);
+        let step = STEP.get(self.index as usize).copied().unwrap_or(7).max(1);
         let diff = x - self.predictor;
-        let (sign, mag) = if diff < 0 { (8u8, -diff) } else { (0u8, diff) };
-        // The nearest of the eight reconstructions ((2d + 1)·step) >> 3.
-        let mut d = ((mag << 2) / step).clamp(0, 7) as u8;
-        let rec = |d: u8| ((2 * i32::from(d) + 1) * step) >> 3;
-        if d < 7 && (rec(d + 1) - mag).abs() < (rec(d) - mag).abs() {
-            d += 1;
-        }
-        if d > 0 && (rec(d - 1) - mag).abs() < (rec(d) - mag).abs() {
-            d -= 1;
-        }
-        let nibble = sign | d;
-        let r = rec(d);
-        let p = if sign != 0 { self.predictor - r } else { self.predictor + r };
+        let d = (((diff.unsigned_abs() << 2) / step as u32) as i32).min(7);
+        // As `decode` does.
+        let r = ((2 * d + 1) * step) >> 3;
+        let p = if diff < 0 { self.predictor - r } else { self.predictor + r };
+        self.predictor = p.clamp(-32768, 32767);
+        let next = if d < 4 { self.index - 1 } else { self.index + 2 * d - 6 };
+        self.index = next.clamp(0, 88);
+        (d | ((diff >> 31) & 8)) as u8
+    }
+
+    /// The sample `nibble` stands for (the decoder's arithmetic).
+    #[inline]
+    pub fn decode(&mut self, nibble: u8) -> i32 {
+        let step = STEP.get(self.index.clamp(0, 88) as usize).copied().unwrap_or(7);
+        let r = ((2 * i32::from(nibble & 7) + 1) * step) >> 3;
+        let p = if nibble & 8 != 0 { self.predictor - r } else { self.predictor + r };
         self.predictor = p.clamp(-32768, 32767);
         self.index = (self.index + INDEX.get(usize::from(nibble & 15)).copied().unwrap_or(-1)).clamp(0, 88);
-        nibble
+        self.predictor
     }
 }
 
@@ -111,7 +115,6 @@ impl AdpcmEncoder {
     /// to check decoders bit for bit.
     pub fn encode_recon(&mut self, pcm: &[i16], out: &mut [u8], recon: &mut [i16]) -> usize {
         let ch = usize::from(self.channels);
-        let fpb = self.frames_per_block();
         let have = pcm.len() / ch;
         if have == 0 || out.len() < self.block_align {
             return 0;
@@ -132,24 +135,27 @@ impl AdpcmEncoder {
             let b = (s as i16).to_le_bytes();
             hdr.copy_from_slice(&[b[0], b[1], pr.index as u8, 0]);
         }
-        let groups = (fpb - 1) / 8;
-        let mut o = 4 * ch;
-        for g in 0..groups {
-            for (c, pr) in self.ch.iter_mut().take(ch).enumerate() {
-                for b in 0..4 {
-                    let f = 1 + g * 8 + b * 2;
-                    let lo = pr.encode(at(f, c));
-                    keep(f, c, pr.predictor);
-                    let hi = pr.encode(at(f + 1, c));
-                    keep(f + 1, c, pr.predictor);
-                    if let Some(x) = out.get_mut(o) {
-                        *x = lo | (hi << 4);
-                    }
-                    o += 1;
-                }
+        let (body, _) = out.get_mut(4 * ch..self.block_align).unwrap_or(&mut []).as_chunks_mut::<4>();
+        for (g, group) in body.iter_mut().enumerate() {
+            let c = g % ch;
+            let f = 1 + g / ch * 8;
+            // The group's samples, past the end the last frame's.
+            let mut x = [0i16; 8];
+            match pcm.get(f * ch + c..(f + 7) * ch + c + 1) {
+                Some(s) => x.iter_mut().zip(s.iter().step_by(ch)).for_each(|(d, &s)| *d = s),
+                None => x.iter_mut().enumerate().for_each(|(i, d)| *d = at(f + i, c) as i16),
             }
+            let Some(slot) = self.ch.get_mut(c) else { break };
+            let mut pr = *slot;
+            let mut bits = 0u32;
+            for (i, v) in x.into_iter().enumerate() {
+                bits = bits >> 4 | u32::from(pr.encode(i32::from(v))) << 28;
+                keep(f + i, c, pr.predictor);
+            }
+            *slot = pr;
+            *group = bits.to_le_bytes();
         }
-        o
+        self.block_align
     }
 }
 
@@ -182,5 +188,25 @@ mod tests {
             p = c.predictor;
         }
         assert!(worst < 200, "{worst} {p}");
+    }
+
+    /// The nibble is the nearest one within the rounding of the decoder's
+    /// shift, and the encoder's state is the decoder's, for every step.
+    #[test]
+    fn the_nearest_nibble_at_every_step() {
+        for index in 0..89 {
+            for x in (-32768..32768).step_by(97) {
+                let start = Channel { predictor: 300, index };
+                let mut e = start;
+                let n = e.encode(x);
+                let mut d = start;
+                d.decode(n);
+                assert_eq!(e, d, "{index} {x}");
+                // (Before the 16-bit limit.)
+                let off = |n: i32| ((((2 * n + 1) * STEP[index as usize]) >> 3) - (x - 300).abs()).abs();
+                let best = (0..8).map(off).min().unwrap_or(0);
+                assert!(off(i32::from(n & 7)) <= best + 1, "{index} {x}");
+            }
+        }
     }
 }

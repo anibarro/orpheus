@@ -37,8 +37,10 @@ impl Addr {
     }
 }
 
-/// Track-metadata field sizes of command 0x31 steps 2–5 (zero-padded).
+/// Track-metadata field sizes of command 0x31 steps 2–5 (title, album, genre, artist).
 pub const META_FIELDS: [usize; 4] = [72, 52, 20, 52];
+/// Index into `TrackInfo::fields` for each field in UART order.
+pub(crate) const META_FIELD_ORDER: [usize; 4] = [0, 2, 3, 1];
 
 /// Commands the firmware may send automatically. The restricted IDs
 /// (0x20–0x24, 0x28, 0x2C, 0x7F) are deliberately absent: they live in
@@ -83,7 +85,7 @@ pub enum Command<'a> {
     MetaBegin,
     /// 0x31 `01` secs[2]: track length in seconds.
     MetaLength(u16),
-    /// 0x31 `02..05` text: field 0–3 (title first), zero-padded to
+    /// 0x31 `02..05` text: field 0–3 in UART order, zero-padded to
     /// [`META_FIELDS`]; longer text is cut at a UTF-8 boundary.
     MetaField(u8, &'a str),
     /// 0x31 `FF`: commit metadata.

@@ -1,10 +1,12 @@
 //! Firmware and bring-up image builds (device workspace in `fw/`).
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 use crate::args::Args;
+use crate::buildstate;
 use crate::util::{cargo, out_dir, root, run};
 
 pub struct Built {
@@ -17,18 +19,26 @@ pub struct Built {
 /// Build package `pkg` (binary `bin`) in the device workspace and write the
 /// flat image next to the ELF in `target/orpheus/` (RAM-only images).
 pub fn build_fw(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<Built> {
+    let building = buildstate::begin(bin, None)?;
     let elf = cargo_build(pkg, bin, release, features)?;
     let (bytes, load_addr) = flatten(&elf)?;
     let bin_path = out_dir().join(format!("{bin}.bin"));
     std::fs::write(&bin_path, &bytes)?;
     let elf_copy = out_dir().join(format!("{bin}.elf"));
     std::fs::copy(&elf, &elf_copy)?;
+    building.done(buildstate::inputs(bin, release)?)?;
     Ok(Built { elf: elf_copy, bin: bin_path, load_addr, size: bytes.len() })
 }
 
 /// `cargo build` of package `pkg` (binary `bin`) in the device workspace;
 /// returns the ELF cargo produced.
 pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<PathBuf> {
+    run(&mut cargo_command(pkg, bin, release, features)?)?;
+    Ok(crate::savedlink::profile_dir(release).join(bin))
+}
+
+/// The command of [`cargo_build`].
+pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<Command> {
     let fw = root().join("fw");
     let mut c = cargo();
     c.current_dir(&fw).args(["build", "--package", pkg, "--bin", bin]);
@@ -45,9 +55,10 @@ pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) 
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cargo"));
     c.arg("--config").arg(format!(
-        "target.thumbv7em-none-eabihf.rustflags=[\"--remap-path-prefix={}=o\",\"--remap-path-prefix={}=c\"]",
+        "target.thumbv7em-none-eabihf.rustflags=[\"--remap-path-prefix={}=o\",\"--remap-path-prefix={}=c\",\"--cfg\",\"{}\"]",
         root().display(),
-        cargo_home.display()
+        cargo_home.display(),
+        crate::samebytes::MARK
     ));
     // Do not leak the host build's environment into the cross build.
     for (k, _) in std::env::vars() {
@@ -55,9 +66,8 @@ pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) 
             c.env_remove(k);
         }
     }
-    run(&mut c)?;
-    let profile = if release { "release" } else { "debug" };
-    Ok(fw.join("target/thumbv7em-none-eabihf").join(profile).join(bin))
+    crate::samebytes::wrap(&mut c)?;
+    Ok(c)
 }
 
 /// Flat binary of all loadable segments with file contents, from the lowest
@@ -133,7 +143,7 @@ pub const PAYLOADS: [&str; 6] = [
 ];
 
 /// A payload the boot ROM starts, checked against its place in RAM.
-fn rom_payload(name: &str) -> Result<Vec<u8>> {
+pub(crate) fn rom_payload(name: &str) -> Result<Vec<u8>> {
     use orpheus_proto::{monitor, norread, norwrite};
     let p = build_fw(name, name, true, None)?;
     let (at, end) = match name {
@@ -191,10 +201,17 @@ pub fn cmd_install_files(_args: &mut Args) -> Result<String> {
 
 /// `boot-emu`: run those very files on an emulated Cortex-M4 with a
 /// simulated flash chip (`tests/boot/emu.py`; needs `pip install unicorn`).
+/// `--compare FILE`: another stage 1 beside ours, from the same states.
 pub fn cmd_boot_emu(args: &mut Args) -> Result<String> {
+    let other = args.value("compare");
     cmd_install_files(args)?;
     let mut c = std::process::Command::new("python3");
-    run(c.arg(root().join("tests/boot/emu.py")).arg(out_dir().join("install")))?;
+    // The mask ROM's own code, where the owner's dump of it is at hand.
+    let rom = crate::dev::DUMPS.join("rom.bin");
+    if std::env::var_os("ORPHEUS_ROM").is_none() && rom.exists() {
+        c.env("ORPHEUS_ROM", rom);
+    }
+    run(c.arg(root().join("tests/boot/emu.py")).arg(out_dir().join("install")).args(other))?;
     Ok("ok".into())
 }
 
@@ -223,14 +240,9 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     run(&mut c)?;
     let suffix = target.map_or(String::new(), |t| format!("-{t}"));
     let out = out_dir().join(format!("orpheus-backup{suffix}"));
-    for name in [
-        "orpheus-backup",
-        "orpheus-ramtest",
-        "orpheus-recovery",
-        "orpheus-writetest",
-        "orpheus-boottest",
-        "orpheus-usbinfo",
-    ] {
+    for name in
+        ["orpheus-backup", "orpheus-ramtest", "orpheus-recovery", "orpheus-writetest", "orpheus-boottest"]
+    {
         std::fs::copy(dir.join("release").join(name), out_dir().join(format!("{name}{suffix}")))?;
     }
     Ok(format!("ok, {} (reader {size} bytes)", out.display()))

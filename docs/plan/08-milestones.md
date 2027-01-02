@@ -54,6 +54,10 @@ Two tracks run side by side from the start:
 M5 is the first point where the user can live with the player. Everything
 before it is the shortest path there; do not pull later features forward.
 
+The hardware research and work packages for a Rust ATS2851 replacement
+are in the [controller firmware plan](10-bluetooth-controller.md).
+M8 and M9 continue to use the stock module and existing authenticator path.
+
 ## 3. Work packages
 
 ### M0 — Foundations
@@ -154,7 +158,7 @@ per codec: one listening pass with real files of that format.
 |---|---|---|---|---|---|
 | FM-1 | I2C driver final form, tuner driver, analogue route, volume; U-FM-2/3; RDS if available | 03 §15 | D | M | Reception on local stations; stereo; volume |
 | UI-5a | Radio app, presets, auto-scan, regions | 05 §7.3 | H+D | M | |
-| AU-13 | ADC driver, capture path, WAV/ADPCM/FLAC/voice encoders, AGC, VOX, write-behind; U-AUD-4/6. **Built 2026-11-24, not yet run on the player** (`orpheus-rec`, `atj2157_hal::adc`, `firmware::rec`; voice encoders not built) | 03 §13, 04 §5.2 | H+D | L | Listen to recordings from each source (user check 23) |
+| AU-13 | ADC driver, capture path, WAV/ADPCM/FLAC/voice encoders, AGC, VOX, write-behind; U-AUD-4/6. **Built 2026-11-24, not yet run on the player** (`orpheus-rec`, `atj2157_hal::adc`, `firmware::rec`). **AU-13c, 2026-12-25**: Speex in Ogg, pre-record, room reserved ahead, monitor (simulator; firmware feature `voice-rec`, off until it has run on a player); MP3 stays out | 03 §13, 04 §5.2 | H+D | L | Listen to recordings from each source (user check 23) |
 | UI-5b | Recorder app. **Built 2026-11-24** (simulator back end over the same session, 122 goldens) | 05 §7.5 | H+D | M | |
 | SENS-1 | Accelerometer driver, step detector, background counting; trace capture tool. **Built 2026-11-24, not yet run on the player** (`orpheus-steps`, `yoton_bsp::accel`, `firmware::sensor`) | 03 §15, 05 §7.7 | H+D | M | Walk 200 counted steps twice; table-rest test (user check 20) |
 | UI-5c | Steps app, history. **Built 2026-11-24** | 05 §7.7 | H | S | |
@@ -172,9 +176,9 @@ per codec: one listening pass with real files of that format.
 | BT-2 | Transmitter role: state machine, pairing, AVRCP bridge, volume policy, reconnect, power | 06 §4.2 | H+D | L | Pair a headset and a speaker; music, keys, volume, reconnect; note whether the wired output stays live (U-BT-2) — **gate** |
 | UI-6a | Bluetooth app and quick-panel rows | 05 §7.4 | H | M | |
 | BT-3 | HID investigation (06 §4.3.1 steps 1–3): read the module's SDP HID record and report descriptor with the workstation as HID host; find the command that feeds it; capability, rate, latency, A2DP coexistence. Includes the search for a Bluetooth path for mouse data (decides SENS-2, D-10) | 06 §4.3.1 | D | M | — |
-| BT-4 | HID transport: `orpheus-hid` (descriptors, report builders, auto-release, transport trait, simulator back end) + module transport; HIL with `hidraw` on the workstation | 06 §4.3.1 | H+D | M | — |
+| BT-4 | (host part and USB back end built 2026-12-25; the module waits for BT-3) HID transport: `orpheus-hid` (descriptors, report builders, auto-release, transport trait, simulator back end) + module transport; HIL with `hidraw` on the workstation | 06 §4.3.1 | H+D | M | — |
 | SENS-2 | **Conditional (D-10): only if BT-3 finds a Bluetooth transport for mouse data; otherwise dropped.** Tilt pointer: `orpheus-pointer` (orientation, relative/absolute/scroll, clutch, one-euro filter, jerk rejection), sensor fast-sampling mode, trace replay tests, fake-sensor test command | 06 §4.3.2 | H+D | M | Pointer feel in each mode |
-| UI-6b | Remote app: Connect, Present (timer, slide counter), profiles, key-map editor; Pointer and Calibrate screens only with SENS-2 | 05 §7.12 | H+D | M | A real presentation (PowerPoint or Impress, Google Slides); an hour's battery use |
+| UI-6b | (built 2026-12-25 behind `remote`, off in the firmware until PG-4) Remote app: Connect, Present (timer, slide counter), profiles, key-map editor; Pointer and Calibrate screens only with SENS-2 | 05 §7.12 | H+D | M | A real presentation (PowerPoint or Impress, Google Slides); an hour's battery use |
 
 ### M9 — USB extras and authenticator
 
@@ -182,7 +186,7 @@ per codec: one listening pass with real files of that format.
 |---|---|---|---|---|---|
 | USB-5 | HID keyboard interface; U-USB-11. **Built 2026-11-24, not yet run on the player** (keyboard personality, `orpheus-hid`, `kbd` test commands) | 06 §2.3, §5 | D | S–M | — |
 | OTP-1 | `orpheus-otp`, vault, PIN flow, time sync tool | 06 §5 | H+D | M | — |
-| OTP-2 | Authenticator app, typing, provisioning, `TextEntry`/PIN pad. **Built 2026-11-24, not yet run on the player** (PIN pad, list, big code, typing, import, PROVISION; not built: `TextEntry`/manual entry, rename, passphrase) | 05 §7.9 | H+D | M | Log in to a test account with a typed code (user check 23) |
+| OTP-2 | Authenticator app, typing, provisioning, `TextEntry`/PIN pad. **Built 2026-11-24, not yet run on the player** (PIN pad, list, big code, typing, import, PROVISION). **OTP-2b, 2026-12-25**: journal sector and the present PIN before a new one: in the firmware, not run on a player; `TextEntry`, manual entry, rename, passphrase: feature `otp-entry`, off in the firmware until the room plan is done | 05 §7.9 | H+D | M | Log in to a test account with a typed code (user check 23) |
 | USB-6 | Disk and CD emulation, USB Drive app, QEMU boot test | 06 §3, 05 §7.10 | H+D | L | Boot one real PC from an ISO (if no QEMU pass-through) |
 | USB-7 | **Superseded by M16 (USB sound card, 2026-11-25).** USB audio (stretch; U-USB-12) | 06 §2.3 | D | M | Listen |
 
@@ -192,11 +196,12 @@ per codec: one listening pass with real files of that format.
 |---|---|---|---|---|
 | UI-7 | Icons/themes pass, animations, rotation, wallpaper, screen saver, language packs, on-device acceptance sweep with archived screenshots | 05 §9 | H+D | L |
 | UI-8 | **List roll-around** (owner's requirement 2026-11-24): `ListView` rolls round at both ends for every scrollable list (menus, settings, Files, library lists, Up next, presets, recordings, Authenticator, Bluetooth device lists, pickers, Home grid already wraps); auto-repeat stops at the end; Settings › Display › List roll-around on/off, persisted; host tests for every list screen and both settings; goldens; on-device journey in the VER-7 suite | 05 §3, §5.2, §7.11 | H+D | S |
+| UI-9 | **Themes as data** (contributor earv1, pull request #7 "Theme::Classic", a draft not to be merged, and issue #6; on the list at the owner's request, 2026-12-31): a theme describes its look (palette, title bar, list selection, dividers, progress bar, layout of Now Playing) in one place, so that a new one needs no branch in the widgets; then Classic, silver-blue, as the first built on it. The five themes stay as they are to the pixel; 4.5:1 for every pair of roles; goldens per theme; `effects.toml`, strings and `docs/user/settings.md`; no resident code. earv1 is working on the abstraction: look at that pull request first, do not build a second one beside it | 05 §4 | H+D | M |
 | PWR-4 | **Superseded by M13 (PWR-6/PWR-7, 2026-11-25).** Battery-life campaign: scenario table (idle, MP3/FLAC screen off, radio, Bluetooth, recording), tuning of levels, gating, read-ahead; comparison with stock | 02 §5 | D | M |
 | PWR-5 | **Max level (D-4)**: `Level::Max` 288 MHz / VDD `0x18` / `SYSCLK` bit 8 (vendor row, VERBATIM) / NOR ÷6 = 48 MHz; functional verification at Turbo and Max (level self-test, FPU and DSP benchmarks, decode CRC against references for every codec, pager stress, USB and card throughput, 30-min soak); battery-drain characterisation against High for the PWR-4 scenarios (energy per decoded hour and per UI hour); documented in 03 §2 and the manual. **D-4 revised 2026-11-26**: the governor chooses Max by itself when the load needs it and Settings › System › Performance is removed (key `0x0C07` retired); Power mode (0x0401) as the owner defined it (Automatic: the cheapest level that keeps up; Battery saver: pinned at the peripherals' minimum; High performance: pinned at Max). **Built (2026-11-24, revised 2026-11-26, host-tested, device run pending):** the governor's decision as a pure function (`orpheus_power::governor`: power model, peripheral minimums, audio floors up to Max; supply order and the `0x18` ceiling in `orpheus_power::clock`); the battery logger (`orpheus_power::drain` + firmware `drain`: one CSV row per minute to `/.orpheus/test/drain-<n>-<label>.csv`, written by the card task after the first row, then every 5 rows, at stop and at power-off; state in SRAM3; `drain start [LABEL] [stay]` / `drain stop` / `drain status`; hidden Settings › System › Developer row, unlocked by five OK presses in About); `cargo xtask drain report` (per file and comparison table); manual page `docs/user/power.md`; user check 19 (drain per Power mode, unplugged) | 03 §2.1 | D | M |
 | UPD-1 | Firmware file format, RAM installer, Update screen, slot handling | 02 §2.5 | D | M |
 | LAY-1 | Full-flash layout option, Unifont pack, `install-full`, `restore vendor` (decision D-2) | 02 §2.4 | D | M |
-| T-6 | Rust payloads (ymon, NOR tools), optional Rust stage 1 | 07 §8 | D | S |
+| T-6 | Rust payloads (ymon, NOR tools), optional Rust stage 1 (**built**, FORK-2; `xtask dev` still uses ymon) | 07 §8 | D | S |
 | AU-15 | Optional formats (WMA, trackers, CUE) | 04 §4 | H+D | M |
 | DOC-1 | Moved to M12 (DOC-2…DOC-4) | 09 | — | — |
 | REL-1 | Release checklist: all gates, all HIL suites, soak ×3, all user checks ticked or waived by the user, tagged build for each layout; M11 and M12 complete | 07 §6 | D | S |
@@ -216,7 +221,7 @@ D-11 for the site's address.
 | DOC-4 | Open-source project files: LICENSE (D-1), CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, CHANGELOG, issue/PR templates, GitHub Actions (host gate, docs checks) | 09 §2 | H | S | Choose the licence (D-1) |
 | WEB-1 | Site generator `xtask site`, page templates, Home/Install/Manual/Developers/Hardware/Changelog/FAQ, light/dark, accessibility; Pages deployment workflow and PR previews; link check, HTML validation, Lighthouse CI | 09 §3 | H | M | Review the site |
 | WEB-2 | Orpheus in the browser: `xtask wasm` (sim back ends, AudioWorklet, virtual card with CC0/CC-BY demo content, drag-and-drop files kept local, IndexedDB state, developer panel, key-sequence recorder compatible with the fuzz corpus); size and frame budgets; Playwright golden test | 09 §4 | H | L | Try it in three browsers |
-| WEB-3 | Browser installer: `orpheus-host` over a WebUSB transport in WASM; backup-first install, update via developer channel + UPD-1, restore stock, recovery; WebUSB/MS OS 2.0 descriptors in the firmware; mock-device suite and a Playwright HIL run on the reference player | 09 §5 | H+D | L | A first-time user installs and restores from the page alone |
+| WEB-3 | (**Built, not released**: 09 §5 "As built", STATUS 2026-12-30 "FORK-2") Browser installer: `orpheus-host` over a WebUSB transport in WASM; backup-first install, update via developer channel + UPD-1, restore stock, recovery; WebUSB/MS OS 2.0 descriptors in the firmware; mock-device suite and a Playwright HIL run on the reference player | 09 §5 | H+D | L | A first-time user installs and restores from the page alone |
 
 ### M14 — Games (owner's requirement 2026-11-25)
 
@@ -262,11 +267,11 @@ M9/M10; M13 measures it, M11 verifies it.
 
 | WP | Content | Spec | Dev | Size | User |
 |---|---|---|---|---|---|
-| UAC-0 | Hardware first: isochronous IN/OUT endpoints with the controller's FIFOs and DMA, SOF/frame counter, DAC and ADC at once; answers U-USB-12, U-USB-15, U-AUD-14 with a bring-up personality | 06 §2.7, 01 §9 | D | M | — |
-| UAC-1 | `orpheus-usb` UAC2 class (and UAC1 variant): descriptors, clock source/selector, feature units, class requests; host tests with golden descriptors | 06 §2.7 | H | M | — |
-| UAC-2 | Playback: isochronous OUT into the DAC ring by DMA, asynchronous feedback from the DAC position against SOF counts (host-tested calculator), rate and width switching, volume and mute both ways; resampler fallback | 06 §2.7, 04 §3 | H+D | L | Play music from the computer |
-| UAC-3 | Capture: microphone (and radio, loopback) through the ADC into isochronous IN, sample-accurate packet sizing, gain and mute | 06 §2.7, 04 §5.2 | H+D | M | Use it in a call |
-| UAC-4 | Personality and UI: composite with the developer channel and HID consumer control, USB dialog and Settings › USB entry, sound-card screen (format, meters, route, source, monitor), first-use safety notice, screen-off operation | 06 §2.7, 05 §6.5 | H+D | M | — |
+| UAC-0 | (**done 2026-12-25**) Hardware first: isochronous IN/OUT endpoints with the controller's FIFOs and DMA, SOF/frame counter, DAC and ADC at once; answers U-USB-12, U-USB-15, U-AUD-14 with a bring-up personality | 06 §2.7, 01 §9 | D | M | — |
+| UAC-1 | (host part done 2026-12-25) `orpheus-usb` UAC2 class (and UAC1 variant): descriptors, clock source/selector, feature units, class requests; host tests with golden descriptors | 06 §2.7 | H | M | — |
+| UAC-2 | (built behind `usb-audio`, simulated; device part open) Playback: isochronous OUT into the DAC ring by DMA, asynchronous feedback from the DAC position against SOF counts (host-tested calculator), rate and width switching, volume and mute both ways; resampler fallback | 06 §2.7, 04 §3 | H+D | L | Play music from the computer |
+| UAC-3 | (built behind `usb-audio`, simulated; device part open) Capture: microphone (and radio, loopback) through the ADC into isochronous IN, sample-accurate packet sizing, gain and mute | 06 §2.7, 04 §5.2 | H+D | M | Use it in a call |
+| UAC-4 | (built (simulator; firmware behind `usb-audio`); device part open) Personality and UI: composite with the developer channel and HID consumer control, USB dialog and Settings › USB entry, sound-card screen (format, meters, route, source, monitor), first-use safety notice, screen-off operation | 06 §2.7, 05 §6.5 | H+D | M | — |
 | UAC-5 | Verification: ALSA HIL (enumeration, every format, an hour without xruns, playback via the Bluetooth capture, capture via loopback), `usb-audio` soak scenario, suspend/resume and re-plug; Windows and macOS user check | 06 §2.7, 07 §5 | H+D | M | Try it on Windows and macOS |
 
 ### M17 — Synth engine, MIDI and Sequencer (owner's requirement 2026-11-25)
@@ -282,8 +287,8 @@ After M10; M13 measures it, M11 verifies it.
 | SYN-2 | Drum models, sample playback from the card (cache), send effects (delay, chorus, reverb); presets and kits as data | 04 §9 | H | M | Listen to the kits |
 | SYN-3 | Synth on the player: render into the DAC ring, arena use, clock floor by voices, CPU per voice measured into budgets, Bluetooth output | 04 §9 | D | M | — |
 | MIDI-1 | Standard MIDI File parser (fuzzed, adversarial), sequencer of events, General MIDI mapping to an own sound set, playback from Files and Music with seek, pause, channel mute/solo, lyrics for `.kar`; SF2 samples as a stretch | 04 §9 | H+D | L | Play a few MIDI files |
-| SEQ-1 | Sequencer app: project model (patterns, tracks, songs) as a host crate with save/load, grid and transport screens, step editing, mute/solo, screen-off playing | 05 §7.16 | H+D | L | Make a beat |
-| SEQ-2 | Sound screens and parameter locks, synth tracks with note entry, scale lock, live record, song mode, WAV and MIDI export, USB MIDI clock (with M16, optional) | 05 §7.16 | H+D | M | Make a song and export it |
+| SEQ-1 | Sequencer app: project model (patterns, tracks, songs) as a host crate with save/load, grid and transport screens, step editing, mute/solo, screen-off playing. Host, simulator; firmware feature `seq` off, not run on a player (SEQ-FW) | 05 §7.16 | H+D | L | Make a beat |
+| SEQ-2 | Sound screens and parameter locks, synth tracks with note entry, scale lock, live record, song mode, WAV and MIDI export, USB MIDI clock (with M16, optional). Host, simulator; firmware feature `seq` off, not run on a player (SEQ-FW) | 05 §7.16 | H+D | M | Make a song and export it |
 
 ### M18 — Jack tools: signal generator, IR remote, peripheral control (owner's requirement 2026-11-25)
 
@@ -317,7 +322,7 @@ runs below the 3.55 V floor.
 | MEAS-3 | Bluetooth status channel (optional): status in 0x31 metadata read from BlueZ, rate and size limits measured; A2DP capture as a second audio path; HID keyboard path only if BT-3 finds its feed; cost of the channel measured; rule 6 and D-6 unchanged | 07 §5.11, 06 §4 | H+D | S | — |
 | MEAS-4 | Host side: `xtask meas run` (arm, prompts or port switching, capture, Bluetooth follow, pull, align by markers, analyse), `xtask meas report` (HTML), `metrics/meas/` history, `budgets.toml` `[audio]` and `[battery]` | 07 §5.11 | H | M | — |
 | AQ-1 | Audio characterisation, each figure also for the **factory-firmware reference player** (same files, line input and A2DP): response, THD+N vs level/frequency, dynamic range, noise floor and idle tones/clicks (AU-0b correlated with card, paging, backlight, charger, display), IMD, crosstalk, balance, max level and clipping, volume steps, pops, wow/flutter and drift, resampler aliasing, DSP curves; per state (unplugged/plugged, screen, clock, Bluetooth) | 07 §5.11 | H+D | M | Listen to anything the figures flag |
-| AQ-2 | Audio optimisation from AQ-1: AU-0b root cause and fix, pops, gain staging (PA gain vs digital volume) for the best SNR within vendor DAC/PA values, dither; thresholds into `budgets.toml` | 04, 03 §8 | D | M | Listen before/after |
+| AQ-2 | Audio optimisation from AQ-1: AU-0b root cause and fix, pops, gain staging (PA gain vs digital volume) for the best SNR within vendor DAC/PA values, dither; the three points of the Rockbox port's "clean hardware audio" that Orpheus does not have (01 §9, noted 2026-12-31), one at a time: vendor bias and `PA_CTL` bit 27, the ADC's clock off while only the DAC plays, muted while nothing plays; thresholds into `budgets.toml` | 04, 03 §8 | D | M | Listen before/after |
 | PWR-6 | Battery characterisation (runtimes also for the factory-firmware reference player as the baseline): discharge curves under several loads → voltage-to-capacity model for the indicator and warnings; runtime and mean current per scenario (idle, each codec screen off, radio, recording, Bluetooth, pictures, standby, off); Normal vs Maximum (D-4) | 07 §5.11 | D | M | Optional: charge-in reading from a USB power meter |
 | PWR-7 | Power optimisation, one candidate at a time with the same plan before/after: deep idle/WFI, clock gating, governor per codec, read-ahead and card idle, paging working set, screen-off rendering, backlight curve, DAC/PA power-down, Bluetooth and tuner off, accelerometer low power, polling; runtime budgets per scenario | 02 §5, 03 §2, §10 | D | L | — |
 | PERF-1 | Performance on battery over a full discharge: decode headroom per codec and level, pager loads, UI frame time and key latency, underruns; High performance near the floor; into VER-10's history | 07 §5.11, §4.4 | D | S | — |
@@ -344,7 +349,7 @@ tooling: 07 §3.5–3.8, §4.4, §5.7–5.9.
 | VER-10 | Memory and performance tracking as thorough as coverage: per commit — resident/bss/stack per crate, the 40 largest stack frames, stack high-water per HIL suite and per fuzz session, arena high-water per codec and picture format, CPU per scenario and clock level (decode µs/frame per codec, DSP cost, idle %), pager loads/s, boot time, UI frame time, card and USB throughput, battery drain per scenario; stored as a versioned history (`metrics/*.csv`), thresholds in `budgets.toml`, regressions fail the gate, trends plotted in the verification report | 07 §4.4 | H+D | M |
 | VER-12 | **Long soaks** (owner's requirement 2026-11-24): `xtask dev soak` scenarios `music`, `radio`, `browse-while-playing`, `settings-churn`, `mixed` (8 h and 24 h), `stress` — interactivity with long listening to music and radio, seeking, settings changes; oracles for stack exhaustion, buffer under/overruns, paging thrash, state consistency, drift; time-series metrics; findings kept as regression sequences | 07 §5.10 | H+D | M |
 | VER-13 | **Setting → effect coverage** (owner's requirement 2026-11-25): manifest of every setting (scope, values, contexts, oracle) derived from the settings tree; differential tests per setting × value × context (effect present where declared, absent elsewhere), pairwise for interacting settings; persistence, defaults, clamping, migration; simulator for UI effects, player for hardware effects; `xtask settings-matrix --check` gate at 100 % | 07 §5.12 | H+D | L |
-| VER-11 | Verification report: coverage (host, fuzz, device) per crate, setting → effect matrix coverage (VER-13) with the reviewed exclusions, sanitizer results, fuzz hours and findings, regression-corpus inventory, memory/performance trends, open risks; the release (REL-1) depends on it | — | H | S |
+| VER-11 | Verification report: coverage (host, fuzz, device) per crate, setting → effect matrix coverage (VER-13) with the reviewed exclusions, sanitizer results, fuzz hours and findings, regression-corpus inventory, memory/performance trends, open risks; the release (REL-1) depends on it. *Host part written 2026-12-30: `docs/verification/report-2026-12.md`; the device part waits for the release image* | — | H | S |
 
 ## 4. Dependencies that matter
 

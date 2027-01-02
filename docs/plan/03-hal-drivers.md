@@ -115,6 +115,9 @@ Performance, key `0x0C07`, was removed and its key retired):
   until M13, U-PWR-6) says carries the measured demand (busy share × MHz)
   for the least power — the current level while it fills ≤ 75 %, another
   only if it fills ≤ 60 % — after two steps in a row asking for less.
+  Above 48 kHz the step `Max` → `Turbo` is taken at ≤ 70 % (the trial starts
+  these tracks at `Max`); one half lost at `Turbo` then takes the track back
+  to `Max` for its rest (2026-12-26, not yet proven on the player).
   Nothing to do → the peripherals' minimum (`Low`, 24 MHz; `Base` with
   USB connected until U-PWR-5 is answered).
 * **Battery saver**: pinned at the peripherals' minimum whatever the load;
@@ -268,6 +271,11 @@ Facts: `button-yotonym03.c` **[HW]**; system.md §3.3; fm-i2c-imu.md §2.6.
 * Output: `Key` + phase events with timestamps taken at the sample (the
   stopwatch uses them), plus an injected-event path for the developer channel
   and the simulator.
+* As built (UI-7, 2026-12-26): each edge carries its sample time
+  (`orpheus_input::stamp`), a release that of the last sample that saw the
+  key down. The sampling task runs in thread mode and is itself late under
+  load, by up to 1.2 s; only the time a key was seen down counts. Two
+  presses with no sample in between look like one long press.
 * Earphone sense: when no ladder-1 key is decoded, classify LRADC1
   (385–591 = present) after 11 equal samples.
 * Power key: read `PMU+0x2C` bit 1 and write 1 back to clear the latch.
@@ -302,6 +310,25 @@ Acceptance: 100 MiB read/write pattern test inside the scratch file region
 with zero errors; sequential read ≥ 10 MB/s at 24 MHz 4-bit (≥ 18 MB/s in
 high-speed mode); hot removal during a read returns an error within 500 ms
 and re-insertion remounts.
+
+**Late writes (BOOK-GAP, 2026-12-26; feature `card-late`, off, not yet run on
+the player).** A card may be busy for 200 ms after it has taken a write's
+data. In this mode (`yoton_bsp::card::LateWrites`, never for the USB card
+reader or a synchronous session) `write` returns after the data; the rules
+are `orpheus_sdcard::late`'s:
+
+* every later command first waits until the card is ready (DAT0, then CMD13,
+  the limits of any write), so writes reach the card in the order given;
+* `Ok` from `write` means "the card has it"; only `sync`, which every
+  `Volume::flush` ends with, promises that it is stored. A power cut may lose
+  the last write (`orpheus-sdcard/tests/late.rs`: the cut at every write);
+* a failure is found by that CMD13: the next write returns it once and writes
+  nothing, and it stays until a `sync` has returned it; the log names the
+  first block and the number of blocks;
+* `card::busy()` reads DAT0 only: a hint with an end after 1 s, never the
+  word that a write is stored. The clock is not stopped between commands by
+  any code of ours (the "clock stopped between bursts" above was not built);
+  what the controller does: 01-hardware §9.
 
 ## 10. PMU: battery, charger, power states (WP-PWR-2, WP-PWR-3)
 

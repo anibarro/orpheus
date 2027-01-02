@@ -57,7 +57,7 @@ pub fn nightly_cargo(tc: &str) -> Command {
     c
 }
 
-fn git(args: &[&str]) -> String {
+pub fn git(args: &[&str]) -> String {
     Command::new("git")
         .current_dir(root())
         .args(args)

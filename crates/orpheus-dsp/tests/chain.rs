@@ -668,3 +668,144 @@ fn pause_fades_out_and_in_over_60_ms() {
     assert_eq!(c.active(), 0);
     assert_eq!(run16(&mut c, &x[..2 * 4410], 441), &x[..2 * 4410]);
 }
+
+/// `to16` (the way into the time stretch) is the source in 16 bits at the
+/// output rate and nothing else, whatever stages are on, in buffers of any
+/// size; `after_stretch` then does what `process` does behind the decimator,
+/// and leaves the samples alone when no stage is on.
+#[test]
+fn to16_and_after_stretch_are_process_in_two() {
+    let x = music16(6000, 5);
+    let wide: Vec<i32> = x.iter().map(|&v| (i32::from(v) << 16) | 0x5A00).collect();
+    let hi = Format { rate: 96_000, ..FMT24 };
+    for (fmt, bass) in [(FMT16, 600), (FMT24, 600), (hi, 600), (FMT16, 0), (FMT24, 0), (hi, 0)] {
+        for len in [700usize, 333, 90, 5] {
+            let chain = || {
+                let mut c = Chain::new(OutWidth::Bits16, false);
+                c.set_format(fmt).unwrap();
+                c.set_bass(bass);
+                c.reset();
+                c
+            };
+            let mut a = chain();
+            let (mut src16, mut src32) = (x.clone(), wide.clone());
+            let i16s = fmt.kind == SampleKind::I16;
+            let src = if i16s { PcmBlock::I16(&mut src16) } else { PcmBlock::I32(&mut src32) };
+            let mut buf = vec![0i16; len];
+            let (mut at, mut front) = (0, Vec::new());
+            loop {
+                let (used, made) = a.to16(&src, at, &mut buf);
+                if used == 0 {
+                    break;
+                }
+                assert!(used % 2 == 0 && made <= used);
+                front.extend_from_slice(&buf[..made]);
+                at += used;
+            }
+            assert_eq!(at, x.len());
+            if i16s {
+                assert_eq!(front, x);
+            } else if fmt.rate == 48_000 {
+                let want: Vec<i16> =
+                    wide.iter().map(|&v| (((v >> 4) + 2048) >> 12).min(32767) as i16).collect();
+                assert_eq!(front, want);
+            } else {
+                assert_eq!(front.len(), x.len() / 2);
+            }
+            let mut got = front.clone();
+            for s in got.chunks_mut(2 * 123) {
+                a.after_stretch(s);
+            }
+            if bass == 0 {
+                assert_eq!(got, front, "no second dither");
+                continue;
+            }
+            // A chain of 16-bit samples at the output rate.
+            let mut b = Chain::new(OutWidth::Bits16, false);
+            b.set_format(Format { rate: if fmt.rate == 96_000 { 48_000 } else { fmt.rate }, ..FMT16 })
+                .unwrap();
+            b.set_bass(bass);
+            b.reset();
+            let mut want = front;
+            b.process_i16(&mut want);
+            assert_eq!(got, want, "{fmt:?} {len}");
+        }
+    }
+}
+
+/// A DAC with 24 bits: the low bits go through, rounded and never dithered;
+/// and what does not fit is clipped, not wrapped.
+#[test]
+fn twenty_four_bit_output() {
+    let mut c = Chain::new(OutWidth::Bits24, true);
+    assert_eq!(c.set_format(Format { rate: 96_000, ..FMT24 }), Ok(96_000), "taken as it is");
+    let x: Vec<i32> = (0..9600).map(|i| ((i * 977) % (1 << 23) - (1 << 22)) << 8).collect();
+    assert_eq!(run32(&mut c, &x, 480), x);
+    c.set_eq_preamp(EqPreamp::Manual(-600));
+    run32(&mut c, &x, 480);
+    assert_ne!(c.active() & 1 << StageId::Output as u16, 0);
+    assert_eq!(c.cost().per_stage[StageId::Output as usize], {
+        use orpheus_dsp::cost;
+        cost::convert(1, 2) + cost::output(DitherMode::Off, 2)
+    });
+    let k = 10f64.powf(-0.3);
+    for (a, b) in x.iter().zip(run32(&mut c, &x, 480)) {
+        assert_eq!(b & 0xFF, 0, "left-justified");
+        assert!((f64::from(b >> 8) - f64::from(a >> 8) * k).abs() < 2.5, "{a} {b}");
+    }
+    // Six decibels too much without the limiter.
+    c.set_limiter(false);
+    c.set_eq_preamp(EqPreamp::Manual(600));
+    let loud = [i32::MAX & !0xFF, i32::MIN].repeat(4800);
+    run32(&mut c, &loud, 480);
+    let y = run32(&mut c, &loud, 480);
+    assert!(y.chunks(2).all(|f| f == [0x7FFF_FF00, i32::MIN]));
+}
+
+/// A stream the chain cannot play changes nothing.
+#[test]
+fn refused_formats_leave_the_chain_as_it_is() {
+    let mut c = Chain::new(OutWidth::Bits16, false);
+    c.set_format(FMT24).unwrap();
+    for channels in [0, 3, 6, 255] {
+        let e = c.set_format(Format { channels, ..FMT16 });
+        assert_eq!(e, Err(orpheus_audio::Unsupported::Channels(channels)));
+        assert_eq!((c.format(), c.output_rate()), (FMT24, 48_000));
+    }
+    for rate in [0, 1, 64_000, u32::MAX] {
+        assert_eq!(c.set_format(Format { rate, ..FMT16 }), Err(orpheus_audio::Unsupported::Rate(rate)));
+        assert_eq!((c.format(), c.output_rate()), (FMT24, 48_000));
+    }
+}
+
+/// A band that changes its shape goes through flat: no click, and then it
+/// sounds as if it had been set so from the start; also when it is changed
+/// again on the way.
+#[test]
+fn a_band_changes_its_shape() {
+    use orpheus_dsp::biquad::Shape;
+    let shelf = Band { shape: Shape::LowShelf, ..Band::peaking(200, 70, 600) };
+    let peak = Band::peaking(200, 70, 600);
+    click_test("shape", |c| c.set_eq(&[peak]), |c| c.set_eq(&[shelf]));
+    let x = sine16(44_100, 60.0, 0.2, 44_100.0);
+    let mut want = Chain::new(OutWidth::Bits16, false);
+    want.set_eq(&[shelf]);
+    let want = fit(
+        &run16(&mut want, &x, 256)[44_100..].iter().step_by(2).map(|&v| f64::from(v)).collect::<Vec<_>>(),
+        60.0,
+        44_100.0,
+    )
+    .0;
+    for blocks_between in [0, 1, 5, 200] {
+        let mut c = Chain::new(OutWidth::Bits16, false);
+        c.set_eq(&[peak]);
+        run16(&mut c, &x, 256);
+        c.set_eq(&[shelf]);
+        run16(&mut c, &x[..512 * blocks_between.min(172)], 256);
+        c.set_eq(&[peak]);
+        c.set_eq(&[shelf]);
+        let y = run16(&mut c, &x, 256);
+        let got: Vec<f64> = y[44_100..].iter().step_by(2).map(|&v| f64::from(v)).collect();
+        assert!((fit(&got, 60.0, 44_100.0).0 - want).abs() < 0.01 * want.abs(), "{blocks_between}");
+    }
+}

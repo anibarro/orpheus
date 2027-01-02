@@ -56,6 +56,9 @@ use embassy_usb_driver as drv;
 
 use crate::interrupt::{self, Level};
 
+#[cfg(feature = "usb-iso")]
+pub mod iso;
+
 const BASE: usize = 0xC014_0000;
 const fn r(off: usize) -> Reg {
     Reg::at(BASE + off)
@@ -184,6 +187,7 @@ struct Bounce;
 impl Bounce {
     async fn take() -> Self {
         while BOUNCE_HELD.swap(true, Ordering::Acquire) {
+            // WAITS: same executor (the bounce buffer's holder)
             Timer::after_micros(50).await;
         }
         Bounce
@@ -235,6 +239,8 @@ fn on_irq() {
     }
     if g & 2 != 0 {
         let s = GISR1.read() & !GIMR1.read();
+        #[cfg(feature = "usb-iso")]
+        let s = iso::service(s);
         for (k, waker) in FIFO_WAKERS.iter().enumerate() {
             let bits = 3u32 << (2 * k);
             if s & bits != 0 {
@@ -269,6 +275,8 @@ fn hw_bus_reset() {
     GIMR1.write(0x000F_00FF);
     ENABLED.store(0, Ordering::Relaxed);
     FIFO_OUT_READY.store(0, Ordering::Relaxed);
+    #[cfg(feature = "usb-iso")]
+    iso::on_reset();
     DMA_EN.write(1);
     // EP0 starts clean: a SETUP latched before the reset is stale, and the
     // SETUP interrupt is unmasked whatever became of an earlier read (it is
@@ -329,6 +337,7 @@ async fn dma_wait(done: u32, err: u32, control: bool, limit_ms: u16) -> Result<(
                 return Err(Fail::Timeout);
             }
             if waited.as_micros() >= u64::from(SPIN_US.load(Ordering::Relaxed)) {
+                // WAITS: hardware (the DMA)
                 Timer::after_micros(20).await;
             }
         }
@@ -495,6 +504,20 @@ fn reset_soft_state() {
     INITS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The interrupt's level: `Normal`, with an isochronous handler bound
+/// [`iso::LEVEL`].
+fn level() -> Level {
+    #[cfg(feature = "usb-iso")]
+    if iso::bound() {
+        return iso::LEVEL;
+    }
+    Level::Normal
+}
+/// The critical section masks the interrupt at either level: what it guards
+/// (the MPU's change of region, `pager::lend_region`; the class's state) is
+/// safe from the packet handler.
+const _: () = assert!(Level::Normal.byte() >= interrupt::CS_BASEPRI);
+
 /// Reset and re-initialise the controller in place (detached).
 fn reinit_controller() {
     interrupt::disable(irq::USB);
@@ -547,7 +570,7 @@ fn hw_init() {
     DMA_EN.write(1);
     DMCR.clear_bits(DMCR_FORCE_FS);
     DMCR.set_bits(DMCR_GLINT_EN);
-    interrupt::install(irq::USB, Level::Normal, on_irq);
+    interrupt::install(irq::USB, level(), on_irq);
 }
 
 /// VBUS present (`WAKE_PD` bit 30 or DC5V ADC > 0x200) [code].
@@ -769,6 +792,7 @@ impl Bus {
         drop(read);
         // Never retry without yielding: a SETUP whose read keeps failing
         // would spin here and starve the executor.
+        // WAITS: rest
         Timer::after_micros(100).await;
         None
     }
@@ -824,14 +848,22 @@ impl drv::Bus for Bus {
         let mut gone = 0u8;
         loop {
             let mut tick = Timer::after_millis(VBUS_POLL_MS);
+            // One turn for the other tasks before each request, also when it
+            // is there already (UPD-TURN): a run of requests with work in
+            // them, an update's chunks, kept them from running for good.
+            let mut turn = orpheus_power::pace::Turn::default();
             let ev = poll_fn(|cx| {
                 BUS_WAKER.register(cx.waker());
                 SETUP_WAKER.register(cx.waker());
                 if let Some(e) = take_bus_event() {
                     return Poll::Ready(Woken::Event(e));
                 }
-                if SETUP_READY.load(Ordering::Acquire) {
+                let ready = SETUP_READY.load(Ordering::Acquire);
+                if turn.take(ready) {
                     return Poll::Ready(Woken::Setup);
+                }
+                if ready {
+                    cx.waker().wake_by_ref();
                 }
                 if Pin::new(&mut tick).poll(cx).is_ready() {
                     return Poll::Ready(Woken::Tick);
@@ -1003,6 +1035,12 @@ impl Drop for SetupRead {
     }
 }
 
+/// The host has configured the device (and no bus reset came since).
+#[must_use]
+pub fn configured() -> bool {
+    ENABLED.load(Ordering::Acquire) != 0
+}
+
 /// FIFO `k`'s endpoint is enabled (the host configured the device).
 fn enabled(k: usize) -> bool {
     ENABLED.load(Ordering::Acquire) & (1 << k) != 0
@@ -1010,6 +1048,7 @@ fn enabled(k: usize) -> bool {
 
 async fn wait_enabled(k: usize) {
     while !enabled(k) {
+        // WAITS: same executor (the bus events)
         Timer::after_millis(5).await;
     }
 }
@@ -1085,6 +1124,15 @@ impl drv::EndpointIn for EndpointIn {
 }
 
 impl EndpointIn {
+    /// Stall this endpoint until the host clears it.
+    pub fn stall(&mut self) {
+        set_stall(self.info.addr, true);
+    }
+    #[must_use]
+    pub fn stalled(&self) -> bool {
+        is_stalled(self.info.addr)
+    }
+
     /// Start sending `buf` as one transfer (the controller packetises
     /// it) and return at once; [`InFlight::wait`] waits for its end.
     /// `None` (nothing started): not configured, empty, longer than
@@ -1193,10 +1241,6 @@ impl drv::Endpoint for EndpointOut {
     }
     async fn set_stalled(&mut self, stalled: bool) {
         set_stall(self.info.addr, stalled);
-        if stalled {
-            // What the host sent before it saw the stall is not kept.
-            fibc(self.k).set_bits(FIBC_FFRST);
-        }
     }
     fn is_stalled(&self) -> bool {
         is_stalled(self.info.addr)
@@ -1285,32 +1329,36 @@ impl EndpointOut {
 }
 
 impl EndpointOut {
+    /// Stall this endpoint until the host clears it.
+    pub fn stall(&mut self) {
+        set_stall(self.info.addr, true);
+        // What the host sent before it saw the stall is not kept.
+        fibc(self.k).set_bits(FIBC_FFRST);
+    }
+    #[must_use]
+    pub fn stalled(&self) -> bool {
+        is_stalled(self.info.addr)
+    }
+
     /// Receive exactly `buf.len()` bytes: one DMA start per 64 KiB, the
     /// controller taking the packets as they arrive (the ROM's WRITERAM
     /// command does this [ROM 0x620]; `yoton/re/usb_controller.md` §5),
     /// instead of an interrupt, a byte count and a DMA per packet. For a
     /// data phase whose length the class knows (mass storage, PERF-SD): the
     /// host's packets must fill it, a short one leaves the DMA waiting
-    /// until [`OUT_DATA_MS`] and fails. A buffer the DMA cannot reach is
-    /// read packet by packet.
+    /// until [`OUT_DATA_MS`] and fails. So does a buffer the DMA cannot
+    /// reach (the transport's are word-aligned SRAM0): reading it packet by
+    /// packet as well cost the card reader's code cluster 0.3 KB.
     pub async fn read_exact(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        if !dma_reachable(buf.as_ptr(), buf.len()) {
-            return drv::EndpointOut::read_transfer(self, buf).await;
-        }
-        let k = self.k;
         for piece in buf.chunks_mut(65536) {
-            if !enabled(k) {
-                return Err(EndpointError::Disabled);
-            }
-            dmak_ctl(k).write((piece.len() as u32) << 8);
-            dmak_addr(k).write(piece.as_mut_ptr() as u32);
-            DMA_EN.write(1);
-            dmak_ctl(k).set_bits(UDMA_START);
-            if let Err(f) = dma_wait(1 << (1 + k), 1 << (17 + k), false, OUT_DATA_MS).await {
-                let e = bulk_fail(k, f);
-                fibc(k).set_bits(FIBC_FFRST);
-                return Err(e);
-            }
+            // Through the guard (RAM-1): this future dropped in the middle
+            // (a personality switch, an upload that ended) stops the DMA;
+            // without it the controller went on writing into a buffer that
+            // was somebody else's by then.
+            // SAFETY: the guard lives in this future, which holds the
+            // borrow of `buf`, and is never forgotten.
+            let Some(dma) = (unsafe { self.start(piece) }) else { return Err(EndpointError::Disabled) };
+            dma.wait().await?;
         }
         Ok(buf.len())
     }

@@ -99,16 +99,39 @@ rebuilding the `embassy-usb` device and re-attaching.
 | **Disk image** | Mass storage (image file as disk or CD-ROM) | as above | §3 |
 | **Keyboard** | HID boot keyboard (8-byte report) | 1 interrupt IN | Authenticator typing (§5). Playback keeps running |
 | **USB sound card** (M16, §2.7) | UAC2 (UAC1 for older hosts): speaker + microphone, HID consumer control | iso OUT, iso feedback IN, iso IN, interrupt IN | Host audio out to the jack and Bluetooth; microphone in to the host |
+| **Remote** (UI-6b, §4.3.1; feature `remote`) | HID keyboard + consumer control in one interface (report ids 1 and 2, the module's own format; no boot protocol) | 1 interrupt IN | Presenter remote. Playback keeps running. The Authenticator's boot keyboard is a personality of its own, unchanged |
 | Recovery | — | — | "Recovery mode" reboots into the ROM's ADFU |
 
 Every personality also answers the **developer channel** on endpoint 0 (§2.5),
 so tools work regardless of what the player is presenting.
+
+**Who takes the cable from whom, the remote's side (UI-6b).** The remote is
+only ever started by the user (Connect):
+
+| Personality | When the remote connects | Chosen while the remote is on |
+|---|---|---|
+| File transfer, Disk image | Connect is refused: the computer would lose a drive in use | the remote's keys are released, then it goes; its screen says "in use elsewhere" and OK connects again |
+| USB sound card | ends | as above |
+| Keyboard (Authenticator types a code) | a code being typed is cut short; the computer sees the keyboard unplugged and releases its keys | as above |
+| Charge only, developer channel | replaced | Disconnect: keys released, back to the default |
+| Power off, restart | — | keys released first |
 
 Identity: the Rockbox port borrows Actions' vendor id (`10D6:1157`). Orpheus
 uses the pid.codes test id `1209:0001` during development and a product id
 requested from pid.codes for release (decision D-3 in PLAN.md). Strings:
 manufacturer "Orpheus", product per personality, serial from the eFuse-derived
 device id (read-only use of the eFuse words; docs/hw/system.md §5.5).
+
+**Noticing a computer** (FORK-1, after 6fca71c5 of bertrandom/orpheus;
+`orpheus_usb::host`). Once a second the `watchdog` task, which samples VBUS
+and the SETUP counter for the liveness check (§2.6) anyway, steps
+`HostWatch`: the first SETUP after the cable was put in is a computer (a
+charger sends none) and the UI gets `ServiceEvent::Usb { host: true }`, once
+per cable; two steps without VBUS are an unplugged cable (`host: false`: an
+open question closes). A cable that is in when the player starts is not
+reported, nor a computer while a host test or a measurement runs. Unplugged
+without an eject, the card reader ends as by an eject and the card goes back
+to the player; a USB Drive image stays offered. No code in the data path.
 
 ### 2.4 Mass storage (card reader)
 
@@ -389,6 +412,145 @@ player's **microphone** appears to the host as an audio input.
   volume and route changes, host suspend/resume, re-plug); Windows and
   macOS by the owner (user check). M13 measures its audio quality.
 
+**As built (UAC-1…4, 2026-12-25; the firmware feature `usb-audio` is off
+until it fits, and the personality itself has not run on the player yet).**
+Class, arithmetic and ring: `orpheus_usb::uac` (host-tested); player side:
+`fw/firmware/src/uac.rs`; screen: `orpheus-apps` `screens::soundcard`.
+UAC-0 measured the ground: isochronous OUT, feedback and IN at once at
+high speed, DAC and ADC together at any two rates.
+
+*Changes from the text above:*
+
+* **Volume goes through the host.** The controller has four data FIFOs:
+  playback, feedback, capture and one more; two interrupt endpoints cannot
+  share one (U-USB-16, measured). The one interrupt endpoint is the HID
+  consumer control's; the audio class's change notifications are not in
+  the descriptors. The player's volume keys are sent as HID Volume Up and
+  Down (menu: Mute); the host changes its own volume and sets the feature
+  unit, so both sides agree without a notification. A host that ignores
+  the keys: Up/Down on the sound card's screen set the player's own
+  volume, which the host then does not learn. **Lead's decision; the owner can
+  reverse it** (volume notifications instead of media keys): the endpoint
+  is the only thing to swap.
+* **No choice of the output route.** The Bluetooth module takes its audio
+  behind the headphone amplifier (U-BT-2): muting the amplifier would
+  silence Bluetooth too. The screen names the route.
+* **A packet passes a buffer and the CPU.** One DMA per packet between
+  the FIFO and a word-aligned buffer in SRAM0 (one DMA over several
+  packets does not work, UAC-0), then a conversion into the DAC's ring:
+  the width, the dither, the fades and the monitor touch every sample.
+* **No resampler.** The feedback works, so the adaptive fallback
+  (`uac::adaptive`) stays a host-tested module the firmware does not link.
+* **Memory**: no partition and no statics. While no music plays the
+  mode pool is idle; the card task lends its first 22 KiB
+  (`Use::SoundCard`, 02 §1.3) for as long as the personality runs, and
+  goes on with the rest: requests, playlists' jobs and Books. The DAC's ring
+  is 4 KiB of the PCM ring in SRAM3.
+  The packet handler runs in the USB interrupt, above the card task
+  (02 §3.8), and is resident until its overlay is joined (same place), with
+  everything it reaches, about 4 KB; it is written so that it cannot
+  panic, because the panics' text would add 12 KB (`check-resident`).
+
+*Details:*
+
+* Descriptors (golden: `crates/orpheus-usb/tests/uac/*.txt`): alternate
+  settings 1 (16 bit) and 2 (24 bit: 4-byte slots in UAC2, 3-byte in
+  UAC1); packets every 1 ms at both speeds, at most nominal + 1 frames;
+  playback 44.1/48 kHz, capture 16/48 kHz or, through the clock selector,
+  at the playback's rate (loopback). 96 kHz waits for U-AUD-2.
+* Ring: 1,024 frames, kept at 384 (8 ms at 48 kHz). Feedback: the rate
+  measured over about a second of bus frames plus 2 frames/s per frame of
+  distance, within ±1 %. Simulated ±2,000 ppm, 0.7 ms jitter, missed
+  readings.
+* **Gaps**: hosts pause (75 ms measured). A ring that runs low is faded out
+  over what is left, refilled to its target with the next packet and
+  faded in (2 ms); a ring too full fades out, drops packets down to its
+  target and fades in. Both are counted on the screen; a stop over half a
+  second is a pause and is not.
+* Volume: 0…−60 dB on the DAC's digital volume (0.375 dB steps); input
+  gain on the ADC's digital gain (0.526 dB), AGC off.
+* Monitor: the microphone is added to the ring 3 ms ahead of the DAC,
+  while the ADC runs at the playback's rate.
+* **The player's own voices** (the screen reader, an alarm; owner,
+  2026-12-25) are laid over the same 3 ms by the card task every 2 ms; no
+  packet waits for them. Speech is resampled from 16 kHz as over music
+  (04 §8) and follows Speech volume and Music while speaking: Lowered
+  (−12 dB), Paused (the player cannot pause a computer: silenced while the
+  reader speaks), Unchanged. The computer's level is applied where the DAC's
+  position is followed, thus with every packet: a card task held up leaves
+  a gap in the voice, never in the stream.
+  * *Two volumes, one DAC* (`orpheus_usb::uac::desk`): while the player
+    speaks the DAC is at the higher of the computer's volume and the
+    player's, and the lower one is scaled in the samples. With the
+    computer's the higher (its default is 0 dB) nothing about the DAC
+    changes. Otherwise its volume moves in silence: 2 ms fade-out, 3 ms
+    until it is played, fade-in; under 12 ms of the computer's sound are
+    missing at each end of what is said (simulated).
+  * *Recording*: the microphone and the radio come from the ADC, the
+    loopback source is read where packets are written, 3 ms and more
+    before the voice is laid over: none carries it, and the loopback is
+    not lowered either.
+  * Simulated (`sim/tests/soundcard.rs`, `under_the_speech`): real speech
+    over a stream at 44.1 and 48 kHz, clocks ±500 ppm apart, packets up to
+    0.7 ms and the card task up to 1 ms late: no gap, every sample of the
+    speech heard once.
+* The developer channel stays on EP0. Its WebUSB interface is left out
+  (`embassy-usb` is built for four interfaces, the card has four), so the
+  browser tools cannot open the player while it is a sound card.
+* **One user of the output and the microphone at a time.** What the user
+  starts last has them; the computer sees an ended card unplugged:
+
+  | | starts while the card is on | when the card starts |
+  |---|---|---|
+  | Music | the card ends | stops, its place kept |
+  | The Sequencer (a project opened) | the card ends | stops; the project is saved and closed |
+  | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
+  | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it; they and its monitor, the microphone in the headphones, stay off meanwhile) | ends, the file saved |
+  | Jack tools | the card ends | end |
+  | IR remote (it drives the jack) | the card ends when the app is opened | loses the output; its screen says so, OK takes it back |
+  | A book read aloud | the card ends | waits until the card ends |
+  | Remote (§4.3.1; makes no sound) | the card ends on Connect | loses the cable; its screen says so, OK takes it back |
+  | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
+  | Screen reader | speaks over the lowered computer, at the player's volume; the card stays | speaks on |
+  | Key click, the games' effects | silent | silent |
+
+  OK, Next and Prev with the screen off or the keys locked are the
+  computer's, as the volume keys are. In the firmware the card task sees
+  what needs its arena (music, recordings, Jack tools) and `Fw` the rest;
+  both call `uac::end`. Tests: `sim/tests/soundcard.rs`, `one_output`.
+* **The microphone is sent only while the panel shows it.** While a
+  computer records it, the status bar has a red microphone beside the
+  battery (the one icon that is never left out), a full screen a badge in
+  its corner. Until the frame with the icon is on the panel, and whenever
+  the panel is dark, the packets carry silence. A computer that begins to
+  record lights the screen, which then does not time out; the Power key
+  still darkens it. The radio and the played sound as sources need none of
+  this.
+* **With the screen reader on it is said as well** (`orpheus_ui::a11y::mic`;
+  2026-12-25), on every screen, locked or dark: "A computer is recording the
+  microphone", at once and over what is being said. The packets carry silence
+  until the first samples of the sentence have left the speech ring. "The
+  microphone is no longer recorded" follows when the recording has been over
+  for 1 s and the reader is quiet. For a program that opens and closes the
+  stream again and again that second doubles with every end said, to 32 s at
+  the most, until nothing changed for a minute; a beginning is said only
+  after an end was: at most a dozen sentences in ten minutes, simulated. In
+  the pauses the user was told "is recording", never the reverse. Cut off by
+  a key, the sentence comes again in the next quiet (after 3 s at the latest
+  while the computer waits for it). A reader turned on in a recording says it
+  after its own words. "Where am I" begins with it on every screen. The
+  screen turned off by hand still means silence. For the same reason the
+  card's screen no longer speaks when "In use" and "Ready" change by
+  themselves.
+* **Refusing it**: Menu › Source › No input (kept): the computer is offered
+  an output only. Mute input is for the moment: it is the feature unit's
+  mute, which the computer can take back.
+* Not measured: streaming at full speed (UAC1), drift over 5 minutes and
+  more, the analogue output, the microphone over USB. Run list:
+  `docs/status-inbox/UAC-2-device.md`; script `tools/uac/alsa_test.py`.
+* A USB MIDI interface (SEQ-2's clock output) needs a fifth endpoint and
+  has no FIFO left beside the duplex card.
+
 ## 3. Disk and CD emulation ("USB Drive" app)
 
 Purpose: boot a computer from an `.iso` or `.img` on the card.
@@ -456,6 +618,10 @@ correct sense data.
 
 ## 4. Bluetooth
 
+This section covers the player's interface to the stock module. The
+[ATS2851 firmware plan](10-bluetooth-controller.md) covers replacing
+the module software and adding optional personalities.
+
 ### 4.1 What is on the board
 
 An autonomous Bluetooth audio **transmitter** module (answers an identity
@@ -487,7 +653,9 @@ Crate `orpheus-bt` (protocol, host-testable) + `yoton-bsp::bt` (UART, pins).
 * **State machine**: Off → Starting (identity, settings) → Idle → Inquiry →
   Connecting → Connected → Streaming; paired-device list from the module;
   auto-reconnect to the last device with the stock configuration's limits (a
-  bounded number of attempts at power-on and on mode entry).
+  bounded number of attempts at power-on, on mode entry and after a Ready
+  event restarts an interrupted connection). Resume uses the new paired list
+  and respects explicit Disconnect and Forget.
 * **Audio**: nothing changes in the pipeline. The DAC plays as for headphones;
   the module is told to let the sound through (command 0x05 `15 00`) when
   playback starts; `14 00` silences it and is not sent (U-BT-7). Volume while
@@ -509,8 +677,11 @@ Crate `orpheus-bt` (protocol, host-testable) + `yoton-bsp::bt` (UART, pins).
   setting until known.
 * **Remote control**: headset keys (event 0x01: play, pause, stop, next,
   previous) go to the playback service; sink volume changes (0x25/0x26) update
-  the volume state; track title/artist/album are sent with command 0x31 at
-  each track change.
+  the volume state. Command 0x31 sends title, album, genre and artist in the
+  factory player's wire order at each track change. The player sends its
+  filename title and decoder duration, refreshes after reconnect, and clears
+  on stop. Artist, album and genre come from the matching library entry when
+  available.
 * **Radio and recorder monitor over Bluetooth** work for free if the module's
   tap is after the headphone mixer (FM is an analogue bypass into that mixer);
   to be observed, not designed.
@@ -592,6 +763,22 @@ relative mouse with wheel, optional absolute pointer), report builders, key
 press/release sequencing with auto-release on link loss, and a transport
 trait with three implementations: Bluetooth module (BT-4), USB (USB-5), and
 the simulator/WASM back end that renders what the computer would see.
+
+**As built (BT-4 host part, 2026-12-25)**, in `orpheus-hid`:
+
+* `combo`: the module's 83-byte descriptor and builders for its two reports
+  (keyboard: modifiers and three keys; consumer: one byte), ready for BT-3.
+* `keys::Keys`: one press at a time, held 24 ms, released by itself, 12 ms
+  apart, six waiting at most. `stop` drops what waits and releases; a lost
+  link forgets the queue and owes a release of both reports, sent first on
+  the next link. The property test `what_was_pressed_is_released` runs
+  random sequences of taps, stops, link losses and failed sends.
+* `Transport`: `report(&[u8])`. Back ends: the simulator's computer
+  (`host::RemoteHost`, names what it got), USB (`fw/firmware/src/remote.rs`,
+  a personality of its own, §2.3), and `keys::Bluetooth`, which answers
+  "not available" until BT-3 finds the command.
+* A computer that sleeps takes no reports. If it falls asleep within the
+  24 ms of a press, the release is the first report after it wakes.
 
 **Step 1 continued (2026-11-24, lead)**: with the module connected for
 audio, BlueZ's `ConnectProfile(0x1124)` **succeeds**: the host gets a HID
@@ -692,6 +879,51 @@ HOTP (RFC 4226) and TOTP (RFC 6238): SHA-1, SHA-256, SHA-512; 6 or 8 digits;
   and are zeroised on lock, screen-off and before any reboot into ADFU
   (the RAM survives resets).
 
+*As built (OTP-2b, 2026-12-25). The first four points are in every
+firmware; passphrases need the feature `otp-entry`, off in the firmware:*
+
+* **Journal sector.** Every change of the vault rewrites its one sector; a
+  power cut in between lost all accounts. With a second sector
+  (`layout::full::VAULT_JOURNAL`, `0x7D9000`, the last of the full layout's
+  reserved region; lead's decision, 2026-12-25) the new contents are
+  first written, read back and committed there, then copied, then the
+  journal is erased. The next start finishes what a cut left; a start
+  without a cut before it writes nothing, and there is no migration. A cut
+  leaves the old vault or the new one, never neither, and no copy that the
+  old PIN or passphrase opens. The vault sector's format has not changed.
+  No journal in the dual-boot layout (that sector is slot A's there).
+* **Whose sector.** The journal is written only over a blank sector, one
+  that begins with our magic, or one proven ours. Anything else is left
+  alone: the change is written straight to the vault sector, as before, and
+  the log says `vault: 0x7D9000 is not ours`. The proof is a mark in
+  reserved bytes of the vault sector (`0x060`, `7D9000=J`). A change
+  programs it, without an erase, while the journal sector is blank or
+  begins with our magic, and before that sector is written or erased. A cut
+  in the journal's own erase or first word can leave any bytes; with the
+  mark they are a cut journal, and the next start erases them. Older images
+  do not read the mark, and lose it with every write of theirs; the next
+  change here sets it again.
+* **Older images** (the other slot) do not know the journal. After a cut
+  they find the old vault or the new one, or, if the cut fell between the
+  vault sector's erase and its commit word, say "Vault damaged"; a start of
+  this firmware then brings it back. Do not wipe it there: a vault that is
+  only wiped comes back too; one newly made there stays, and so does every
+  other change the older image makes (the journal names the vault it
+  replaces and is dropped if that is no longer there).
+* **The present PIN or passphrase** is asked for before another one can be
+  set (lead's decision, 2026-12-25), in the service, not only on the screen.
+  It counts as an unlock attempt, with the same delays; a wrong one locks
+  the vault. Wipe vault… does not ask: it is offered on the locked pad too.
+* **PIN ↔ passphrase** re-encrypts the vault under a new salt and key and is
+  offered only with the journal. The header's `kind` byte (there since OTP-1)
+  says which it is; a firmware without the feature shows a passphrase vault
+  as "made by a newer firmware" and leaves it alone.
+* The passphrase goes through the same PBKDF2-HMAC-SHA-256 with the default
+  6,000 iterations; calibration at set-up is not built (needs the player).
+* A record's nonce now also depends on its plaintext, so a write repeated
+  after a cut cannot reuse a nonce with other contents even if the entropy
+  pool was poor.
+
 ### 5.3 Time
 
 TOTP needs UTC within a few seconds. Sources: the developer channel's TIME
@@ -722,7 +954,7 @@ test session.
   keep old copies. Or the PROVISION request of the developer channel
   (`cargo xtask dev otp-add 'otpauth://…'`; only while the vault is
   unlocked, added after an on-screen confirmation). Or manual entry with the
-  Base32 keyboard (not built yet).
+  Base32 keyboard (OTP-2b, 05 §7.9; off in the firmware).
 * Output: on screen; typed over the USB keyboard interface (boot-protocol
   keyboard, so it also works in firmware set-up screens and full-disk-
   encryption prompts), digits as top-row or keypad usages (setting, for
@@ -740,8 +972,8 @@ test session.
   are decrypted one at a time on demand, and changes borrow 3.8 KiB of the
   frame buffer for the moment of the write (wiped after, screen redrawn).
   The key derivation runs to the end in one UI step (≈ 0.3 s at 144 MHz).
-  Device id for the KDF: a fixed label until the eFuse words can be read
-  without PMU writes (§5.2; changing it later needs a new vault).
+  Device id for the KDF: a fixed label, which stays (lead, 2026-12-25:
+  another would orphan existing vaults; SECURITY.md). The eFuse words cannot be read without PMU writes anyway.
 
 ### 5.5 Later, optional: FIDO U2F / CTAP2
 

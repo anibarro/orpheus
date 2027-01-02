@@ -23,10 +23,10 @@ use orpheus_fm::fake::Scripted;
 use orpheus_fs::Volume;
 use orpheus_fs::host::{OverlayDisk, block_on};
 use orpheus_library::Library;
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_rec::name::Stamp;
 use orpheus_tape::deck::{Config, Deck, Note};
-use orpheus_tape::io::{Activity, Card, Catalog, End, READ_BYTES, Stage};
+use orpheus_tape::io::{Activity, Card, Catalog, End, OUT_BYTES, READ_BYTES, Stage};
 use orpheus_tape::live::Live;
 use orpheus_tape::split::{Rds, Source};
 
@@ -36,7 +36,7 @@ use crate::media::Media;
 pub const STATION_KHZ: u32 = 101_900;
 /// RT+ lags the music by this much.
 const LAG_MS: u64 = 2_500;
-const STAGE: usize = 32 * 1024;
+const STAGE: usize = 48 * 1024;
 
 /// One part of the programme.
 #[derive(Clone, Copy, Debug)]
@@ -179,7 +179,7 @@ impl Default for SimTape {
             card: None,
             stage: vec![0; STAGE],
             read: vec![0; READ_BYTES],
-            out: vec![0; MAX_BLOCK_BYTES],
+            out: vec![0; OUT_BYTES],
             cfg: Config::default(),
             scripted: false,
             prog_ms: 0,
@@ -271,6 +271,7 @@ impl SimTape {
                 self.log.push(format!("tape start {khz} {:?} {} Hz", cfg.format, cfg.rate));
             }
             Err((e, _)) => {
+                vol.set_write_prefix(None);
                 // No room for a minute of ring, or no card.
                 self.tell(if e == End::CardFull { TapeNote::CardFull } else { TapeNote::NoCard }, "");
                 self.log.push(format!("tape cannot start {e:?}"));
@@ -285,6 +286,13 @@ impl SimTape {
             self.phase = TapePhase::Stopping;
             self.log.push("tape stop".into());
             self.events.push(radio_event::TAPE);
+        }
+    }
+
+    pub fn give_up(&mut self) {
+        if let Some(l) = self.live.as_ref() {
+            l.borrow_mut().give_up();
+            self.log.push("tape give up".into());
         }
     }
 
@@ -445,7 +453,7 @@ impl SimTape {
                 break;
             }
         }
-        if finished.is_none() && self.phase == TapePhase::Stopping {
+        if finished.is_none() && self.phase == TapePhase::Stopping && self.now >= self.stall_until {
             for _ in 0..100_000 {
                 if let Some(e) = self.pump(&live, media, &mut cat) {
                     finished = Some(e);
@@ -501,10 +509,15 @@ impl SimTape {
     fn finish(&mut self, e: End, live: RefCell<Live>, media: &mut Media) {
         if let Some(card) = self.card.take() {
             let (deck, _, _) = block_on(card.close(media.volume()));
+            // The deck leaves the volume to `/.orpheus` alone; the simulator's
+            // other writers (the Recorder) expect it open.
+            media.volume().set_write_prefix(None);
             self.saved = deck.counts.saved;
         }
-        let _ = live;
         self.ended = Some(e);
+        if e == End::Stopped && live.borrow().has_gaps() {
+            self.tell(TapeNote::Gaps, "");
+        }
         self.phase = TapePhase::Off;
         self.song.clear();
         self.log.push(format!("tape end {e:?} saved={}", self.saved));

@@ -16,7 +16,7 @@ use orpheus_update::Error;
 use orpheus_update::install::{Installer, Phase};
 use orpheus_update::ofw::{self, CHANGES_MAX, HEADER_SIZE, IMAGE_MAX, check};
 use orpheus_update::sim::{SimNor, image, ofw_header};
-use orpheus_update::slots::{choose, stage2_pick};
+use orpheus_update::slots::{SUPERSEDED, choose, stage2_pick};
 use orpheus_update::wire::Status;
 use proptest::prelude::*;
 
@@ -36,7 +36,8 @@ fn assert_sane(h: &ofw::Header, s: &SlotHeader) {
     assert!(h.version_str().is_some());
     let res_end = u64::from(s.resident_off) + u64::from(s.resident_len);
     assert!(res_end <= u64::from(h.image_len));
-    let pages = (u64::from(s.code_pages) + u64::from(s.rodata_pages)) * u64::from(slot::PAGE_SIZE);
+    let banks: u64 = s.bank_pages.iter().map(|&p| u64::from(p)).sum();
+    let pages = (u64::from(s.code_pages) + u64::from(s.rodata_pages) + banks) * u64::from(slot::PAGE_SIZE);
     assert!(u64::from(s.pages_off) + pages <= u64::from(h.image_len));
     assert!(s.resident_off >= 0x1000 && s.pages_off >= 0x1000);
 }
@@ -192,7 +193,7 @@ proptest! {
     /// (or the old slot's magic word) is ever written; no program needs an
     /// erase.
     #[test]
-    fn update_requests_in_any_order(booted in 0u8..2, start in any::<bool>(),
+    fn update_requests_in_any_order(booted in 0u8..2, start in any::<bool>(), fallback in any::<bool>(),
                                     steps in prop::collection::vec(step(), 1..100)) {
         let old = image(1, 0x1800, 1);
         let new = image(2, 0x2400, 2);
@@ -201,6 +202,13 @@ proptest! {
         nor.load(SLOTS[old_slot], &old);
         let t = choose(true, Some(booted)).unwrap();
         let new_slot = usize::from(t.index);
+        // The running slot may be the superseded one stage 2 went back to
+        // because the image in the target slot kept crashing.
+        let bad = image(3, 0x2000, 1);
+        if fallback {
+            nor.load(SLOTS[old_slot], &SUPERSEDED.to_le_bytes());
+            nor.load(SLOTS[new_slot], &bad);
+        }
         let h = ofw_header(&new, "9.9", "");
         let mut ins = Installer::new(&h, &new[..128], t).unwrap();
         let mut cut = false;
@@ -262,9 +270,12 @@ proptest! {
         let picked = stage2_pick(&mut r);
         drop(r);
         match picked {
-            Some(i) if i == new_slot => prop_assert!(holds(&nor, new_slot, &new)),
+            Some(i) if i == new_slot => {
+                prop_assert!(holds(&nor, new_slot, &new) || fallback && holds(&nor, new_slot, &bad));
+            }
             Some(i) => {
                 prop_assert_eq!(i, old_slot);
+                nor.load(SLOTS[old_slot], &old[..4]);
                 prop_assert!(holds(&nor, old_slot, &old));
             }
             None => prop_assert!(false, "nothing bootable"),

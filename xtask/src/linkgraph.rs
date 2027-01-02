@@ -36,8 +36,14 @@ pub enum Kind {
 impl Kind {
     pub fn of_output(out: &str) -> Self {
         let is = |p: &str| out == p || out.starts_with(&format!("{p}."));
-        // `.px_gN`: cold code in the rodata window (PG-2).
-        if is(".text") || out.starts_with(".pg_") || out.starts_with(".px_") {
+        // `.px_gN`: cold code in the rodata window (PG-2); `.pb_bN`: code
+        // banks (PG-4); `.ovl_*`: an overlay (02 §3.8).
+        if is(".text")
+            || out.starts_with(".ovl_")
+            || out.starts_with(".pg_")
+            || out.starts_with(".px_")
+            || out.starts_with(".pb_")
+        {
             Self::Code
         } else if is(".rodata") || out.starts_with(".pr_") {
             Self::Rodata
@@ -67,8 +73,11 @@ pub struct Graph {
     /// for `B`/`B<cond>` (a tail call: the caller's frame is gone), not for
     /// `BL`/`BLX`. Sorted; self-calls kept (recursion).
     pub calls: Vec<Vec<(usize, bool)>>,
-    /// Node indices sorted by address (for lookups).
+    /// Node indices sorted by address (for lookups), without the overlay's.
     by_addr: Vec<usize>,
+    /// The overlay's (02 §3.8): linked over the mode pool, so their
+    /// addresses mean two things.
+    overlay: Vec<usize>,
     /// Allocated section contents of the ELF: (address, bytes).
     image: Vec<(u32, Vec<u8>)>,
     /// Mapping symbols `$t` (false) / `$d` (true), sorted by address.
@@ -85,6 +94,9 @@ struct MovHalf {
     imm: u16,
     sym: usize,
     sym_value: Option<u32>,
+    /// It lies in the overlay; its symbol does.
+    here: bool,
+    there: bool,
 }
 
 impl Graph {
@@ -98,7 +110,7 @@ impl Graph {
             .collect();
         nodes.sort_by_key(|s| (s.addr, s.size));
         let kinds = nodes.iter().map(|n| Kind::of_output(&n.out)).collect();
-        let by_addr = (0..nodes.len()).collect();
+        let (overlay, by_addr) = (0..nodes.len()).partition(|&n: &usize| nodes[n].out == crate::overlay::OUT);
         let mut image = Vec::new();
         for sec in file.sections() {
             let alloc =
@@ -112,6 +124,11 @@ impl Graph {
         }
         let mut mapping = Vec::new();
         for sym in file.symbols() {
+            // Not those of `.bss`: they would make data of an overlay's code.
+            let empty = |i| file.section_by_index(i).is_ok_and(|s| s.kind().is_bss());
+            if sym.section_index().is_some_and(empty) {
+                continue;
+            }
             match sym.name() {
                 Ok(n) if n == "$t" || n.starts_with("$t.") => mapping.push((sym.address() as u32, false)),
                 Ok(n) if n == "$d" || n.starts_with("$d.") => mapping.push((sym.address() as u32, true)),
@@ -125,6 +142,7 @@ impl Graph {
             nodes,
             kinds,
             by_addr,
+            overlay,
             image,
             mapping,
             unresolved: Vec::new(),
@@ -154,6 +172,7 @@ impl Graph {
             calls: e.iter().map(|v| v.iter().map(|&t| (t, false)).collect()).collect(),
             edges: e,
             by_addr,
+            overlay: Vec::new(),
             image: Vec::new(),
             mapping: Vec::new(),
             unresolved: Vec::new(),
@@ -176,10 +195,20 @@ impl Graph {
         self.bytes(addr, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    /// The node containing `addr`.
+    /// The node containing `addr`: in an overlay's memory its function, not
+    /// the pool under it.
     pub fn node_at(&self, addr: u32) -> Option<usize> {
-        let i = self.by_addr.partition_point(|&n| self.nodes[n].addr <= addr);
-        let n = *self.by_addr.get(i.checked_sub(1)?)?;
+        self.node_among(&self.overlay, addr).or_else(|| self.node_among(&self.by_addr, addr))
+    }
+
+    /// The node at `addr` for one who knows which of the two is meant.
+    fn node_in(&self, over: bool, addr: u32) -> Option<usize> {
+        self.node_among(if over { &self.overlay } else { &self.by_addr }, addr)
+    }
+
+    fn node_among(&self, sorted: &[usize], addr: u32) -> Option<usize> {
+        let i = sorted.partition_point(|&n| self.nodes[n].addr <= addr);
+        let n = *sorted.get(i.checked_sub(1)?)?;
         let s = &self.nodes[n];
         (addr - s.addr < s.size).then_some(n)
     }
@@ -192,10 +221,10 @@ impl Graph {
 
     /// The node a reference to `addr` means: Thumb code addresses have bit
     /// 0 set.
-    fn target_node(&self, addr: u32) -> Option<usize> {
-        match self.node_at(addr) {
+    fn target_node(&self, over: bool, addr: u32) -> Option<usize> {
+        match self.node_in(over, addr) {
             Some(n) if self.kinds[n] != Kind::Code || addr & 1 == 0 => Some(n),
-            _ => self.node_at(addr & !1),
+            _ => self.node_in(over, addr & !1),
         }
     }
 
@@ -209,17 +238,21 @@ impl Graph {
             if !alloc {
                 continue;
             }
+            let here = sec.name() == Ok(crate::overlay::OUT);
             for (off, r) in sec.relocations() {
                 let RelocationFlags::Elf { r_type } = r.flags() else { continue };
                 let place = u32::try_from(off)?;
-                let Some(from) = self.node_at(place) else { continue };
-                let (sym, sym_value) = match r.target() {
+                let Some(from) = self.node_in(here, place) else { continue };
+                let (sym, sym_value, there) = match r.target() {
                     RelocationTarget::Symbol(i) => {
                         let s = file.symbol_by_index(i)?;
                         let named = s.kind() != SymbolKind::Section && !s.is_undefined();
-                        (i.0, named.then(|| s.address() as u32))
+                        let there = s.section_index().is_some_and(|i| {
+                            file.section_by_index(i).is_ok_and(|s| s.name() == Ok(crate::overlay::OUT))
+                        });
+                        (i.0, named.then(|| s.address() as u32), there)
                     }
-                    _ => (usize::MAX, None),
+                    _ => (usize::MAX, None, here),
                 };
                 let target = match r_type {
                     rel::NONE | rel::V4BX | rel::PREL31 => continue,
@@ -252,6 +285,8 @@ impl Graph {
                                 imm,
                                 sym,
                                 sym_value,
+                                here,
+                                there,
                             });
                         }
                         continue;
@@ -260,7 +295,7 @@ impl Graph {
                 };
                 match target {
                     Some(t) => {
-                        if let Some(to) = self.target_node(t) {
+                        if let Some(to) = self.target_node(there, t) {
                             edges.push((from, to));
                             let branch = matches!(
                                 r_type,
@@ -284,14 +319,18 @@ impl Graph {
         movs.sort_by_key(|m| m.place);
         const WINDOW: u32 = 512;
         for (i, m) in movs.iter().enumerate().filter(|(_, m)| !m.movt) {
-            let node = self.node_at(m.place);
+            let node = self.node_in(m.here, m.place);
             let lo = movs.partition_point(|o| o.place + WINDOW < m.place);
             let hi = movs.partition_point(|o| o.place <= m.place + WINDOW);
             let partner = movs[lo..hi]
                 .iter()
                 .enumerate()
                 .filter(|(j, o)| {
-                    lo + j != i && o.movt && o.rd == m.rd && o.sym == m.sym && self.node_at(o.place) == node
+                    lo + j != i
+                        && o.movt
+                        && o.rd == m.rd
+                        && o.sym == m.sym
+                        && self.node_in(o.here, o.place) == node
                 })
                 .min_by_key(|(_, o)| o.place.abs_diff(m.place));
             let target = match partner {
@@ -300,7 +339,7 @@ impl Graph {
             };
             match (target, node) {
                 (Some(t), Some(from)) => {
-                    if let Some(to) = self.target_node(t) {
+                    if let Some(to) = self.target_node(m.there, t) {
                         edges.push((from, to));
                     }
                 }
@@ -386,7 +425,7 @@ impl Graph {
             if w == 0 {
                 continue;
             }
-            if let Some(n) = self.target_node(w) {
+            if let Some(n) = self.target_node(false, w) {
                 out.push((i, n));
             }
         }
@@ -456,6 +495,33 @@ impl Graph {
     fn table_branch_on_own_table(&self, pc: u32, hw1: u16, hw2: u16) -> bool {
         table_branch(hw1, hw2)
             && [pc + 4, pc + 6].iter().any(|&at| self.mapping.binary_search(&(at, true)).is_ok())
+    }
+
+    /// The instructions of code node `n`, `(address, halfwords)` (0 for the
+    /// second of a short one): a linear sweep, literal data skipped by the
+    /// mapping symbols.
+    pub fn instructions(&self, n: usize) -> Vec<(u32, u16, u16)> {
+        let s = &self.nodes[n];
+        let end = s.addr + s.size;
+        let mut out = Vec::new();
+        let mut pc = s.addr;
+        while pc + 2 <= end {
+            let i = self.mapping.partition_point(|&(a, _)| a <= pc);
+            if i > 0 && self.mapping[i - 1].1 {
+                match self.mapping.get(i) {
+                    Some(&(a, _)) if a < end => {
+                        pc = a;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(hw1) = self.hw(pc) else { break };
+            let len = thumb::insn_len(hw1);
+            out.push((pc, hw1, if len == 4 { self.hw(pc + 2).unwrap_or(0) } else { 0 }));
+            pc += len;
+        }
+        out
     }
 
     /// Indirect branches in code node `n` (skipping literal data by the

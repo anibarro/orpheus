@@ -111,7 +111,6 @@ pub struct TrackInfo<'a> { pub title: &'a str, pub artist: &'a str, pub album: &
     pub path: &'a str, pub size: u64, pub codec: &'a str, pub sample_rate: u32, pub bits: u8, pub channels: u8,
     pub bitrate_kbps: u16, pub gain_cdb: Option<i32> }
 pub struct QueueEntry<'a> { pub title: &'a str, pub artist: &'a str, pub duration_ms: u32 }
-pub struct LyricLine<'a> { pub time_ms: Option<u32>, pub text: &'a str }
 pub struct Bookmark<'a> { pub title: &'a str, pub position_ms: u32 }
 pub struct Levels { pub peak: [u8; 2], pub hold: [u8; 2], pub bands: [u8; 16] }
 pub enum ArtSize { Small /* 52×52 */, Full /* 128×128 */ }     // RGB565, decoded and scaled
@@ -125,8 +124,8 @@ pub trait PlayerService {
     fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>>;
     fn want_queue(&mut self, first: u32, count: u32); // → Event::Data(QUEUE)
     fn art(&self, size: ArtSize) -> Option<&[u16]>;
-    fn lyrics_count(&self) -> u32;
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>>;
+    fn lyrics(&self) -> Option<lyrics::View<'_>>;    // a page around the position; None: looked for
+    fn want_lyrics(&mut self);                       // → Event::Data(LYRICS)
     fn levels(&self) -> Levels;
     fn resume_title(&self) -> Option<&str>;
     fn bookmark_count(&self) -> u32;
@@ -237,8 +236,8 @@ Icons: 15 × 144 B rodata.
 Home order editing (only visibility); wallpaper choice; Diagnostics and
 firmware update show a "not available yet" notice; the Lock screen shows a
 numeric date (no month names yet); the 120 ms screen slide animation.
-Files: Rename…, New folder… and Add to playlist… wait for `TextEntry`
-(UI-6) and playlists; Mount on USB… for USB Drive (UI-6); properties do
+Files: Rename…, New folder… and Add to playlist… are to use `TextEntry`
+(OTP-2b, `Charset::FileName`) and wait for playlists; Mount on USB… for USB Drive (UI-6); properties do
 not show tags yet. Music: the tag-library lists (Artists, Albums, Songs,
 Genres, Playlists, Recently added) and "Go to album/artist" wait for the
 library index (04 §6.4); playlists open a notice; the folder stack is the

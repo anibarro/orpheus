@@ -5,7 +5,7 @@
 //! * [`player_queue`] — `/.orpheus/queue.bin` as found on the card. Oracles:
 //!   no panic; a file decodes only into a queue that fits, with its
 //!   identity matching its locators, and re-encodes to the same bytes;
-//!   locator lists encode and decode back, and no cut-short encoding
+//!   item lists encode and decode back, and no cut-short encoding
 //!   decodes.
 //! * [`player_resume`] — `/.orpheus/player.bin` (resume slots, bookmarks)
 //!   as found on the card, then the player driven by arbitrary commands and
@@ -18,8 +18,10 @@
 
 #![forbid(unsafe_code)]
 
-use orpheus_fs::Locator;
-use orpheus_player::image::{IMAGE_LEN, StoreImage, decode_queue, encode_queue, queue_file_len, queue_id};
+use orpheus_player::image::{
+    IMAGE_LEN, QUEUE_MAGIC, StoreImage, decode_queue, encode_queue, queue_file_len, queue_id,
+};
+use orpheus_player::queue::Item;
 use orpheus_player::store::{AUTO_MARKS_LEN, BOOKMARKS_LEN, RECORD_LEN};
 use orpheus_player::{
     Action, Actions, AutoMarks, Bookmarks, Command, Config, Event, Player, Repeat, ResumeRecord, TrackRef,
@@ -33,7 +35,7 @@ const CAPS: [usize; 4] = [256, 0, 1, 4096];
 pub fn player_queue(data: &[u8]) {
     let Some((&sel, file)) = data.split_first() else { return };
     let cap = CAPS[usize::from(sel & 3)];
-    let mut out = vec![Locator { dir: 0, index: 0 }; cap];
+    let mut out = vec![Item::EMPTY; cap];
     if let Some(h) = decode_queue(file, &mut out) {
         let n = h.len as usize;
         assert!(n <= cap, "{n} items decoded into {cap}");
@@ -41,15 +43,19 @@ pub fn player_queue(data: &[u8]) {
         assert_eq!(h.id, queue_id(h.serial, &out[..n]));
         let mut enc = vec![0u8; queue_file_len(n)];
         assert_eq!(encode_queue(h.serial, &out[..n], &mut enc), Some(enc.len()));
-        assert_eq!(&enc[..], &file[..enc.len()], "re-encoded queue file");
+        // (An older firmware's file comes back as a new one.)
+        if file.starts_with(&QUEUE_MAGIC) {
+            assert_eq!(&enc[..], &file[..enc.len()], "re-encoded queue file");
+        }
     }
-    // The other way: the input's bytes as locators.
-    let locs: Vec<Locator> = file
-        .chunks_exact(8)
+    // The other way: the input's bytes as items.
+    let locs: Vec<Item> = file
+        .chunks_exact(10)
         .take(300)
-        .map(|c| Locator {
+        .map(|c| Item {
             dir: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
             index: u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+            name: u16::from_le_bytes([c[8], c[9]]),
         })
         .collect();
     let serial = u32::from(sel) * 0x0101_0101;
@@ -57,7 +63,7 @@ pub fn player_queue(data: &[u8]) {
     let mut enc = vec![0u8; len];
     assert_eq!(encode_queue(serial, &locs, &mut enc[..len - 1]), None, "encoded into a short buffer");
     assert_eq!(encode_queue(serial, &locs, &mut enc), Some(len));
-    let mut back = vec![Locator { dir: 0, index: 0 }; locs.len().max(1)];
+    let mut back = vec![Item::EMPTY; locs.len().max(1)];
     let h = decode_queue(&enc, &mut back).expect("own encoding decodes");
     assert_eq!((h.len as usize, h.serial, h.id), (locs.len(), serial, queue_id(serial, &locs)));
     assert_eq!(&back[..locs.len()], &locs[..]);
@@ -124,6 +130,7 @@ fn command(o: &mut Ops<'_>) -> Command {
         18 => Command::SleepAfterTrack,
         19 => Command::Gapless(o.b() & 1 != 0),
         20 => Command::AutoBookmark(o.b() & 1 != 0),
+        21 => Command::StartAt(o.u32()),
         // As the firmware's queue edit sends it: the current track keeps
         // its position, which is inside the new queue (`queue::edit` only
         // removes tracks after it, so the queue is never empty).

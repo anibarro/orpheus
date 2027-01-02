@@ -10,7 +10,7 @@ use orpheus_ui::event::{Event, Instant, Key, ServiceEvent};
 use orpheus_ui::gfx::{DirtySet, Gfx};
 use orpheus_ui::input::{KeyMapper, ScreenTimer};
 use orpheus_ui::nav::Arg;
-use orpheus_ui::shell::{Requests, Shell, TICK_MS};
+use orpheus_ui::shell::{self, Requests, Shell};
 use yoton_bsp::display::{self, Backlight, Display, Duty};
 use yoton_bsp::settings::{NorRegion, Store};
 
@@ -34,6 +34,28 @@ fn map_key(k: HwKey) -> Key {
 
 fn now() -> Instant {
     Instant(TInstant::now().as_millis())
+}
+
+/// The last look at the keys, on the UI's clock.
+fn keys_seen() -> Instant {
+    let at = crate::KEYS_SEEN.load(core::sync::atomic::Ordering::Relaxed);
+    Instant(orpheus_input::time_of(at, atj2157_hal::time::now_us()))
+}
+
+/// A key edge from the queue, judged by when it was sampled.
+#[inline(never)]
+fn key_edge(ui: &mut Ui, e: orpheus_input::Edge) {
+    let us = atj2157_hal::time::now_us();
+    // The timers run from now: someone is there.
+    ui.timer.key(now().0);
+    // Key timing feeds the vault's entropy pool (salts, nonces).
+    ui.fw.auth.mix(&us.to_le_bytes());
+    // A key: a picture still coming is not waited for (the volume overlay
+    // can wait).
+    if e.down && !matches!(e.key, HwKey::VolUp | HwKey::VolDown) {
+        ui.fw.reclaim_picture();
+    }
+    reader::key_edge(ui, map_key(e.key), e.down, Instant(orpheus_input::time_of(e.at, us)));
 }
 
 struct Ui {
@@ -81,6 +103,11 @@ mod reader {
         /// The reader was on, the keys locked, at the last look.
         pub(super) on: bool,
         locked: bool,
+        /// UAC-4: says that a computer records the microphone.
+        #[cfg(feature = "usb-audio")]
+        mic: a11y::mic::MicNotice,
+        #[cfg(feature = "usb-audio")]
+        mic_told: bool,
     }
 
     impl A11y {
@@ -93,6 +120,10 @@ mod reader {
                 pause: services::SpeechPause::new(),
                 on: false,
                 locked: false,
+                #[cfg(feature = "usb-audio")]
+                mic: a11y::mic::MicNotice::new(),
+                #[cfg(feature = "usb-audio")]
+                mic_told: false,
             }
         }
     }
@@ -160,7 +191,12 @@ mod reader {
             Chord::WhereAmI if cfg.on => {
                 let a = &mut ui.a11y;
                 ui.shell.describe(&mut *ui.fw, &mut a.desc);
-                a.reader.where_am_i(&a.desc, &cfg, &mut a.speech);
+                let mic = orpheus_ui::shell::System::mic_wanted(&*ui.fw);
+                a.reader.where_am_i(&a.desc, mic, &cfg, &mut a.speech);
+                #[cfg(feature = "usb-audio")]
+                if mic {
+                    a.mic.named();
+                }
             }
             Chord::TimeBattery if cfg.on => {
                 let st = orpheus_ui::shell::System::status(&*ui.fw);
@@ -179,6 +215,7 @@ mod reader {
         // Settings › Accessibility › Keys with screen off.
         ui.shell.gate.reader_keys = cfg.on && cfg.dark_keys;
         let wk = if cfg.on { cfg.where_keys } else { a11y::WhereKeys::Off };
+        chord_due(ui, t);
         let edge = if down { ui.a11y.chords.press(k, t, wk) } else { ui.a11y.chords.release(k) };
         match edge {
             Edge::Pass if down => ui.mapper.press(k, t),
@@ -200,22 +237,40 @@ mod reader {
         }
     }
 
-    /// Each loop: a chord due, Music while speaking › Paused (TTS-3), the
-    /// reader's look at whatever changed by itself.
-    #[inline(never)]
-    pub(super) fn reader_loop(ui: &mut Ui, t: Instant) {
+    /// A chord held long enough at `t`.
+    pub(super) fn chord_due(ui: &mut Ui, t: Instant) {
         if let Some(c) = ui.a11y.chords.poll(t, ui.mapper.timing.hold) {
             chord(ui, c);
         }
+    }
+
+    /// Each loop: Music while speaking › Paused (TTS-3), the
+    /// reader's look at whatever changed by itself.
+    #[inline(never)]
+    pub(super) fn reader_loop(ui: &mut Ui, t: Instant) {
         let cfg = reader_cfg(ui.fw);
         let src = orpheus_apps::services::PlaybackService::playing(&*ui.fw).map(|p| p.source);
-        let speaking = cfg.on && crate::speech::speaking();
-        if let Some(cmd) = ui.a11y.pause.step(cfg.on && cfg.music == 1, speaking, src, t.0) {
+        // (Read aloud, BOOK-3, speaks with the reader off, too.)
+        let on = cfg.on || ui.fw.read_aloud_on();
+        let speaking = on && crate::speech::speaking();
+        if let Some(cmd) = ui.a11y.pause.step(on && cfg.music == 1, speaking, src, t.0) {
             orpheus_apps::services::PlayerService::command(&mut *ui.fw, cmd);
             ui.settle();
         }
+        #[cfg(feature = "usb-audio")]
+        {
+            let a = &mut ui.a11y;
+            a.mic_told = a.mic.step(t.0, crate::uac::mic_wanted(), &cfg, &mut a.speech);
+        }
         if cfg.on || ui.a11y.on {
             observe(ui, Cause::Other);
+        }
+        #[cfg(feature = "read-aloud")]
+        {
+            let home = ui.shell.top_id() == screens::HOME;
+            let key = ui.mapper.any_down();
+            ui.fw.read_step(home, key);
+            ui.settle();
         }
     }
 
@@ -227,12 +282,29 @@ mod reader {
     /// description and the timers' setting reads, and its code evicted the
     /// speech render's lines).
     pub(super) fn deadline(ui: &Ui, t: u64) -> Option<u64> {
-        let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 1));
-        if ui.a11y.on && crate::speech::speaking() && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
+        let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 5));
+        // (Not while a book is read aloud over music it holds: that lasts,
+        // and its end runs the loop.)
+        if (ui.a11y.on || ui.a11y.pause.holding())
+            && !(ui.fw.read_aloud_speaks() && ui.a11y.pause.holding())
+            && crate::speech::speaking()
+            && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
         {
             d = Some(d.map_or(t + 100, |d| d.min(t + 100)));
         }
+        #[cfg(feature = "usb-audio")]
+        if ui.a11y.on && crate::uac::is_on() {
+            // (Nothing else wakes the loop when a computer opens a stream.)
+            let look = ui.a11y.mic.next_look(t).map_or(t + 250, |l| l.min(t + 250));
+            d = Some(d.map_or(look, |d| d.min(look)));
+        }
         d
+    }
+
+    /// Whoever needs to hear that the microphone is recorded was told.
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn mic_told(ui: &Ui) -> bool {
+        ui.a11y.mic_told
     }
 
     /// The screen timers with the reader's keys with the screen off: the
@@ -257,12 +329,19 @@ mod reader {
         }
     }
 
+    pub(super) fn chord_due(_ui: &mut Ui, _t: Instant) {}
+
     pub(super) fn observe_key(_ui: &mut Ui, _k: Key, _p: KeyPhase) {}
 
     pub(super) fn reader_loop(_ui: &mut Ui, _t: Instant) {}
 
     pub(super) fn deadline(_ui: &Ui, _t: u64) -> Option<u64> {
         None
+    }
+
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn mic_told(_ui: &Ui) -> bool {
+        true
     }
 
     pub(super) fn timeouts(_fw: &Fw, t: Timeouts) -> Timeouts {
@@ -304,6 +383,27 @@ impl Ui {
             let r = self.shell.event(&mut *self.fw, ev, now());
             self.handle(r);
         }
+        seq_release();
+    }
+
+    /// Changed settings go to the NOR, at most `most`; the others keep
+    /// their marks for the next turn. (Without a store all go nowhere.)
+    async fn save_settings(&mut self, most: usize) {
+        for _ in 0..most {
+            let Some((k, v)) = self.fw.settings.pop_dirty() else { return };
+            // VER-12: a test session keeps every change in RAM (the
+            // reboot that ends the test brings the stored values back).
+            if session_on() {
+                SESSION_HELD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            let Some(store) = self.store.as_mut() else { continue };
+            let t0 = atj2157_hal::time::now_us();
+            let _ = store.set(k, &v).await;
+            let us = (atj2157_hal::time::now_us() - t0).min(0xFFFF) as u32;
+            SET_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            SET_LAST.store(u32::from(k) | us << 16, core::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     async fn after(&mut self, fb: &mut [u16]) {
@@ -319,29 +419,11 @@ impl Ui {
         }
         self.settle();
         // Settings changed by the screens go to NOR.
+        if self.fw.settings.is_dirty() {
+            crate::frame::Own(self.save_settings(orpheus_apps::settings::WRITES_A_TURN)).await;
+        }
         if let Some(store) = self.store.as_mut() {
-            let mut dirty = [(0u16, [0u8; 2]); 8];
-            let mut n = 0;
-            for d in self.fw.settings.take_dirty() {
-                if n < dirty.len() {
-                    dirty[n] = d;
-                    n += 1;
-                }
-            }
-            // VER-12: a test session keeps every change in RAM (the
-            // reboot that ends the test brings the stored values back).
             let session = session_on();
-            if session {
-                SESSION_HELD.fetch_add(n as u16, core::sync::atomic::Ordering::Relaxed);
-                n = 0;
-            }
-            for (k, v) in &dirty[..n] {
-                let t0 = atj2157_hal::time::now_us();
-                let _ = store.set(*k, v).await;
-                let us = (atj2157_hal::time::now_us() - t0).min(0xFFFF) as u32;
-                SET_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                SET_LAST.store(u32::from(*k) | us << 16, core::sync::atomic::Ordering::Relaxed);
-            }
             // A newly connected Bluetooth device becomes the reconnect target.
             if let Some(a) = self.fw.bt_to_save.take()
                 && !session
@@ -356,8 +438,24 @@ impl Ui {
                     let _ = store.set(orpheus_fm::presets::STORE_KEY, self.fw.presets.bytes()).await;
                 }
             }
+            // The stopwatch, Home's order, USB Drive's last images.
+            while let Some(key) = self.fw.kept.take_dirty() {
+                if session {
+                    SESSION_HELD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                } else {
+                    let _ = store.set(key, self.fw.kept.raw(key)).await;
+                }
+            }
         }
+        #[cfg(feature = "meas")]
+        self.measuring();
         while let Some(a) = self.fw.actions.pop() {
+            // Not while a measurement run has the player (its key script
+            // may get anywhere in the menus).
+            #[cfg(feature = "meas")]
+            if crate::meas::holds() {
+                continue;
+            }
             if let Action::Usb(m) = a {
                 // The card goes to the computer: the game in progress is
                 // saved first (its file is written before the hand-over).
@@ -373,18 +471,14 @@ impl Ui {
                     orpheus_apps::services::UsbMode::Keyboard => crate::usbdev::Personality::Keyboard,
                     // USB Drive: the image is in `crate::drive` already.
                     orpheus_apps::services::UsbMode::DiskImage => crate::usbdev::Personality::Image,
+                    #[cfg(feature = "usb-audio")]
+                    orpheus_apps::services::UsbMode::Audio => crate::usbdev::Personality::SoundCard,
                     _ => crate::usbdev::Personality::Dev,
                 };
                 // Settings › USB › Read-only card (VER-13).
                 crate::usbdev::MSC_READ_ONLY
                     .store(services::usb_card_read_only(&*self.fw), core::sync::atomic::Ordering::Relaxed);
-                // Charge only when nothing else is presented changes nothing:
-                // the link is not dropped for it.
-                if p != crate::usbdev::Personality::Dev
-                    || crate::usbdev::CURRENT.load(core::sync::atomic::Ordering::Relaxed) != 0
-                {
-                    crate::usbdev::MODE.signal(p);
-                }
+                crate::usbdev::MODE.signal(p);
             }
             match a {
                 Action::Storage(orpheus_apps::services::StorageRequest::RebuildLibrary) => {
@@ -400,6 +494,7 @@ impl Ui {
                 match p {
                     PowerRequest::Restart => self.restart().await,
                     PowerRequest::Recovery => {
+                        crate::frame::Own(self.save_settings(usize::MAX)).await;
                         // RAM survives the ROM's USB mode: no key in it.
                         crate::vault::wipe_secrets();
                         atj2157_hal::wdt::reboot(atj2157_hal::wdt::Target::Adfu)
@@ -427,7 +522,10 @@ impl Ui {
                 channels: g(0x0105) as u8,
                 replaygain: g(0x0106) as u8,
                 // Fade on pause, Resume at start-up (VER-13).
-                opts: opt::VALID | bit(0x0109, opt::FADE) | bit(0x0204, opt::RESUME),
+                opts: opt::VALID
+                    | bit(0x0109, opt::FADE)
+                    | bit(0x0204, opt::RESUME)
+                    | (g(0x0206) as u8 & 7) << opt::SPEED_SHIFT,
             };
             if self.sound != Some(snd) {
                 self.sound = Some(snd);
@@ -478,6 +576,19 @@ impl Ui {
     /// at start-up reopened the track at its start (2026-11-26).
     #[inline(never)]
     async fn save_for_shutdown(&mut self) {
+        // Settings whose turn had not come.
+        crate::frame::Own(self.save_settings(usize::MAX)).await;
+        // (An open project is saved when `PlayReq::Shutdown` takes its
+        // memory.)
+        seq_release();
+        // Silence at the jack first (M18).
+        #[cfg(feature = "jack")]
+        crate::jack::interrupt();
+        #[cfg(feature = "ir")]
+        crate::ir::ui_release();
+        // No key stays down on a computer (UI-6b).
+        #[cfg(feature = "remote")]
+        crate::remote::release_for_shutdown().await;
         // A recording is stopped and saved first (AU-13).
         crate::rec::stop_for_power_off().await;
         // The game in progress goes to its save file (05 §7.13).
@@ -486,6 +597,8 @@ impl Ui {
         crate::books::save_for_shutdown(1000).await;
         // The battery log's last row goes out with the card task's flush.
         crate::drain::power_off();
+        #[cfg(feature = "meas")]
+        crate::meas::power_off();
         crate::media::SHUT_DOWN.store(false, core::sync::atomic::Ordering::Release);
         crate::media::play(crate::media::PlayReq::Shutdown);
         for _ in 0..100 {
@@ -493,6 +606,20 @@ impl Ui {
                 break;
             }
             Timer::after_millis(10).await;
+        }
+    }
+
+    /// The screen as a measurement run wants it, and its notices.
+    #[cfg(feature = "meas")]
+    #[inline(never)]
+    fn measuring(&mut self) {
+        if let Some(on) = crate::meas::screen() {
+            self.shell.gate.screen_on = on;
+            self.shell.gate.locked = false;
+            self.shell.gate.saver = false;
+        }
+        if let Some(t) = crate::meas::notice() {
+            self.shell.notice(&mut *self.fw, t, 60_000, now());
         }
     }
 
@@ -512,6 +639,9 @@ impl Ui {
         if !self.fw.games().session.in_progress() && !self.fw.games_busy() {
             return;
         }
+        // The card task may be waiting for the IR remote's state.
+        #[cfg(feature = "ir")]
+        crate::ir::ui_release();
         self.fw.games_request(orpheus_apps::games::GamesRequest::Save);
         let t0 = now().0;
         while self.fw.games_busy() && now().0.saturating_sub(t0) < max_ms {
@@ -544,6 +674,7 @@ impl Ui {
             let mut g = Gfx::new(fb, &mut dirty, pal, None);
             self.shell.draw(&mut *self.fw, &mut g);
         }
+        seq_release();
         let t1 = atj2157_hal::time::now_us();
         T_DRAW.fetch_add((t1 - t0) as u32, core::sync::atomic::Ordering::Relaxed);
         // Flush the union of the dirty rows as one band (full width).
@@ -588,13 +719,27 @@ impl Ui {
 fn apply_backlight(ui: &mut Ui) {
     use core::sync::atomic::Ordering::Relaxed;
     let ringing = ui.fw.tools.ringing().is_some();
+    // The remote's countdown flashes it too (UI-6b).
+    #[cfg(feature = "remote")]
+    let ringing = ringing || orpheus_apps::remote::flash(&*ui.fw, now());
     let want = services::backlight(&*ui.fw, ui.screen_on, ringing, now().0);
+    #[cfg(feature = "meas")]
+    let want = crate::meas::light(want);
     let duty = want.map_or(0, Duty::get);
     let sh = crate::drain::shared();
     if sh.backlight.load(Relaxed) != duty {
         ui.bl.set(want);
         sh.backlight.store(duty, Relaxed);
     }
+}
+
+/// A measurement run has the player: no auto-off.
+fn measuring() -> bool {
+    #[cfg(feature = "meas")]
+    let on = crate::meas::holds();
+    #[cfg(not(feature = "meas"))]
+    let on = false;
+    on
 }
 
 /// The panel row the band `y0..y1` goes to, the band turned first when
@@ -644,29 +789,25 @@ fn dev_channel_held() -> bool {
     session_on() || test_look_on() || atj2157_hal::persist::test_request().is_some()
 }
 
-/// A computer came or went (05 §6.5, `orpheus_usb::connect`): the question
-/// or the setting's choice; the card back when the cable was pulled.
+/// The last `orpheus_usb::host::Link` + 1 for the UI task, 0 none.
+pub static HOST_LINK: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// A computer connected (Settings › USB › When connected: ask, or do what
+/// was chosen), or the cable is out. Not asked while a host test or a
+/// measurement runs: its keys expect the screens it opened.
 #[inline(never)]
-fn usb_connection(ui: &mut Ui, c: &mut orpheus_usb::connect::Connect) {
-    use orpheus_usb::connect::{Event as Link, Presents, Sample};
-    let s = Sample {
-        now_ms: now().0 as u32,
-        cable: state::snapshot().cable,
-        setups: atj2157_hal::usb::SETUPS.load(core::sync::atomic::Ordering::Relaxed),
-        presents: match crate::usbdev::CURRENT.load(core::sync::atomic::Ordering::Relaxed) {
-            0 => Presents::Nothing,
-            crate::usbdev::CURRENT_CARD_READER => Presents::Card,
-            _ => Presents::Other,
-        },
-        test: dev_channel_held(),
-    };
-    let Some(e) = c.step(s) else { return };
-    if e == (Link::Gone { take_card: true }) {
-        crate::usbdev::MODE.signal(crate::usbdev::Personality::Dev);
+fn host_link(ui: &mut Ui) {
+    let l = HOST_LINK.swap(0, core::sync::atomic::Ordering::Relaxed);
+    if l == 0 {
+        return;
     }
-    let host = e == Link::Computer;
-    let r = ui.shell.event(&mut *ui.fw, Event::Service(ServiceEvent::Usb { host }), now());
-    ui.handle(r);
+    let host = l == orpheus_usb::host::Link::Host as u8 + 1;
+    let held = dev_channel_held();
+    #[cfg(feature = "meas")]
+    let held = held || crate::meas::holds();
+    if !(host && held) {
+        ui.fw.pending.push(Event::Service(ServiceEvent::Usb { host }));
+    }
 }
 
 /// UI loop counters for STATS: iterations, microseconds of work, rows
@@ -716,6 +857,16 @@ fn apply_settings(ui: &mut Ui) {
     // A11Y-1: with the reader on and Keys with screen off, the backlight
     // timeout darkens without locking (Power still locks).
     let tm = reader::timeouts(ui.fw, tm);
+    // M16: a computer that records the microphone lights the screen, which
+    // stays on as long as it does.
+    #[cfg(feature = "usb-audio")]
+    let tm = {
+        ui.shell.mic_wakes(&*ui.fw);
+        tm.keep_on(crate::uac::mic_wanted())
+    };
+    // UI-6b: a show runs on the remote.
+    #[cfg(feature = "remote")]
+    let tm = orpheus_apps::remote::timeouts(&*ui.fw, tm);
     if ui.timer.step(&mut ui.shell.gate, tm, t) {
         ui.shell.invalidate();
     }
@@ -838,10 +989,10 @@ pub fn test_look(sid: orpheus_apps::settings::SettingId) -> Option<i16> {
     // them.
     let armed = look_armed_bit(sid.0)
         .is_some_and(|b| LOOK_ARMED.load(core::sync::atomic::Ordering::Relaxed) & b == 0);
-    // Books' reading settings (0x0F01–0x0F07): the reader's pages and the
-    // library's scope in the suite's shots.
+    // Books' reading settings (0x0F01–0x0F07; read aloud's 0x0F08, 0x0F09):
+    // the reader's pages and the library's scope in the suite's shots.
     let look = (0x0304..=0x030C).contains(&sid.0)
-        || (0x0F01..=0x0F07).contains(&sid.0)
+        || (0x0F01..=0x0F09).contains(&sid.0)
         || matches!(sid.0, 0x0401 | 0x0A01 | 0x0D03)
         || armed;
     (look && TEST_LOOK.load(core::sync::atomic::Ordering::Relaxed))
@@ -889,6 +1040,8 @@ static PENDING_SET: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 /// `PENDING_SET` value asking for the `settings changed` list (no setting
 /// has id 0xFFFF).
 const CHANGED_REQ: u32 = u32::MAX;
+/// `PENDING_SET` value asking for every setting to be written again as it is.
+const REWRITE_REQ: u32 = u32::MAX - 1;
 /// `PENDING_SET` value field asking for the setting's default
 /// (`settings default ID`; no setting uses i16::MIN).
 const DEFAULT_MARK: i16 = i16::MIN;
@@ -968,6 +1121,12 @@ pub fn settings_command(rest: &[u8]) -> bool {
         PENDING_SET.store(CHANGED_REQ, core::sync::atomic::Ordering::Relaxed);
         return true;
     }
+    if rest == b"rewrite" {
+        // Every setting is written again with the value it has: what a reset
+        // writes, and nothing is another value afterwards.
+        PENDING_SET.store(REWRITE_REQ, core::sync::atomic::Ordering::Relaxed);
+        return true;
+    }
     let Some(args) = rest.strip_prefix(b"test-set ") else { return false };
     let mut w = args.split(|&b| b == b' ').filter(|w| !w.is_empty());
     let (Some(id), Some(v)) = (w.next().and_then(parse_num), w.next().and_then(parse_num)) else {
@@ -1002,6 +1161,21 @@ pub fn request_screen_off() {
     });
 }
 
+/// How long the loop may rest when no event comes ([`shell::rest_ms`]);
+/// `since_key`: ms since the last key.
+#[inline(never)]
+fn rest(ui: &Ui, since_key: u64) -> u32 {
+    let p = &ui.fw.player;
+    shell::rest_ms(shell::Rest {
+        screen_on: ui.screen_on,
+        ticks: ui.shell.wants_ticks(&*ui.fw),
+        player: ui.shell.on_player(),
+        since_key,
+        playing: (p.source == orpheus_ui::event::Source::Playing)
+            .then(|| (p.position_ms, crate::media::speed())),
+    })
+}
+
 /// The UI task's side of the hooks (every loop).
 fn soak_hooks(ui: &mut Ui) {
     use orpheus_apps::services::SettingsService;
@@ -1015,6 +1189,13 @@ fn soak_hooks(ui: &mut Ui) {
                     r.s(b" ").h(u32::from(d.id.0)).s(b"=").i(v);
                 }
             }
+        });
+        return;
+    }
+    if p == REWRITE_REQ {
+        ui.fw.settings.mark_all();
+        crate::audio::reply(|r| {
+            r.s(b"rewrite: ").u(orpheus_apps::settings::STORED as u64);
         });
         return;
     }
@@ -1089,6 +1270,34 @@ const _: () = assert!(
     orpheus_apps::settings::STORE_KEYS + orpheus_apps::settings::MIN_FREE_STORE_KEYS
         <= orpheus_settings::MAX_KEYS
 );
+
+/// Records an older firmware left under keys this one no longer uses
+/// (`settings::MOVED`, `RETIRED`): read once, their words written, then
+/// removed. Cut in between, the next start does it again.
+#[inline(never)]
+async fn moved_settings(s: &mut Store<NorRegion, 4>, c: &mut orpheus_apps::settings::SettingsCache) {
+    use orpheus_apps::settings::{MOVED, RETIRED};
+    const _: () = assert!(MOVED.len() <= 32);
+    let mut b = [0u8; 8];
+    let mut read = 0u32;
+    for (i, &k) in MOVED.iter().enumerate() {
+        let r = s.get(k, &mut b).await.map(|l| l.map(|l| &b[..l.min(8)]));
+        read |= u32::from(c.take_moved(k, r)) << i;
+    }
+    for (k, v) in c.take_dirty() {
+        if s.set(k, &v).await.is_err() {
+            return;
+        }
+    }
+    for (i, &k) in MOVED.iter().enumerate() {
+        if read >> i & 1 != 0 {
+            let _ = s.remove(k).await;
+        }
+    }
+    for &k in RETIRED {
+        let _ = s.remove(k).await;
+    }
+}
 static mut UI_CELL: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
 
 /// Once, from the UI task.
@@ -1226,6 +1435,15 @@ fn enter_root(ui: &mut Ui) {
     ui.shell.enter_root(ui.fw);
 }
 
+/// The screens have done with the Sequencer's project: its player may go on
+/// (`audio::seq::release`). After every event and picture, before every
+/// wait.
+#[inline(always)]
+fn seq_release() {
+    #[cfg(feature = "seq")]
+    crate::audio::seq::release();
+}
+
 #[embassy_executor::task]
 pub async fn ui() {
     let Some(fb) = display::take_framebuffer() else { return };
@@ -1266,7 +1484,10 @@ pub async fn ui() {
                 }
             }
         }
-        STORE_KEYS.store(n as u16, core::sync::atomic::Ordering::Relaxed);
+        // In a frame and function of its own: once a start, and the task's
+        // poll is `idle-home`'s lines (hot.toml).
+        crate::frame::Own(moved_settings(s, &mut fw.settings)).await;
+        STORE_KEYS.store(s.keys().count() as u16, core::sync::atomic::Ordering::Relaxed);
         STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
     }
     // The radio presets: straight into their static (332 bytes).
@@ -1282,7 +1503,15 @@ pub async fn ui() {
             }
             _ => *fw.presets = orpheus_fm::Presets::new(),
         }
+        for key in orpheus_apps::kept::KEYS {
+            if let Ok(Some(_)) = s.get(key, fw.kept.raw(key)).await {
+                let crc = STORE_CRC.load(core::sync::atomic::Ordering::Relaxed);
+                let crc = orpheus_proto::hash::crc32_update(crc, fw.kept.raw(key));
+                STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
+    orpheus_apps::tools::restore_watch(fw, now().0);
     fw.init_player();
     fw.bt_boot(bt_last);
     fw.radio_boot();
@@ -1295,7 +1524,6 @@ pub async fn ui() {
     let fb = fb.as_mut_slice();
     ui.draw(fb).await;
     publish_top(ui);
-    let mut connect = orpheus_usb::connect::Connect::new();
     // Auto-off / low-battery timers (ms since boot).
     let mut last_key_ms = now().0;
     let mut low_since = 0u64;
@@ -1304,14 +1532,13 @@ pub async fn ui() {
         let t = now();
         let mut deadline = t.0 + 1000;
         if let Some(d) = ui.mapper.next_deadline() {
-            deadline = deadline.min(d.0);
+            // (Due, but the keys were not looked at since: soon again.)
+            deadline = deadline.min(d.0.max(t.0 + 5));
         }
         if let Some(d) = reader::deadline(ui, t.0) {
             deadline = deadline.min(d);
         }
-        if ui.shell.wants_ticks(&*ui.fw) {
-            deadline = deadline.min(t.0 + u64::from(TICK_MS));
-        }
+        deadline = deadline.min(t.0 + u64::from(rest(ui, t.0.saturating_sub(last_key_ms))));
         // UI-5d: the timer's end on time; the alert's backlight flashes.
         if let Some(end) = ui.fw.tools.timer.ends_at() {
             deadline = deadline.min(end.max(t.0 + 1));
@@ -1323,10 +1550,26 @@ pub async fn ui() {
         if ui.fw.auth_busy() {
             deadline = deadline.min(t.0 + 2);
         }
+        // Settings wait for their turn to be written.
+        if ui.fw.settings.is_dirty() {
+            deadline = deadline.min(t.0 + 20);
+        }
+        // The IR remote's macros and search, the end of a code.
+        #[cfg(feature = "ir")]
+        {
+            if orpheus_apps::ir::busy(&*ui.fw) {
+                deadline = deadline.min(t.0 + 20);
+            }
+            crate::ir::ui_release();
+        }
         let wait = Duration::from_millis(deadline.saturating_sub(t.0).max(1));
+        seq_release();
+        // WAITS: rest (until the next deadline of the UI itself)
         match select4(KEYS.receive(), BATTERY.receive(), Timer::after(wait), crate::media::READY.receive())
             .await
         {
+            // Shown by what follows, as after any wake-up.
+            Either4::Fourth(crate::media::tag::PLAYER) => {}
             Either4::Fourth(tag) => {
                 ui.fw.sync(tag);
                 let (first, count) = (ui.fw.browse.first, ui.fw.browse.n);
@@ -1334,18 +1577,9 @@ pub async fn ui() {
                 let r = ui.shell.event(&mut *ui.fw, ev, now());
                 ui.handle(r);
             }
-            Either4::First((k, down)) => {
-                let t = now();
-                last_key_ms = t.0;
-                ui.timer.key(t.0);
-                // Key timing feeds the vault's entropy pool (salts, nonces).
-                ui.fw.auth.mix(&atj2157_hal::time::now_us().to_le_bytes());
-                // A key: a picture still coming is not waited for (the
-                // volume overlay can wait).
-                if down && !matches!(k, HwKey::VolUp | HwKey::VolDown) {
-                    ui.fw.reclaim_picture();
-                }
-                reader::key_edge(ui, map_key(k), down, t);
+            Either4::First(e) => {
+                last_key_ms = now().0;
+                key_edge(ui, e);
             }
             Either4::Second(()) => {
                 let s = state::snapshot();
@@ -1356,7 +1590,6 @@ pub async fn ui() {
             }
             Either4::Third(()) => {}
         }
-        usb_connection(ui, &mut connect);
         // VER-7: the test look switched: every screen reloads and redraws.
         if test_look_on() != seen_look {
             seen_look = !seen_look;
@@ -1365,6 +1598,7 @@ pub async fn ui() {
             )));
             ui.shell.invalidate();
         }
+        host_link(ui);
         // VER-12: `settings test-set`, `ui screen-off`.
         soak_hooks(ui);
         // VER-13: rotation, keys when locked, the screen timers, the clock's
@@ -1378,8 +1612,17 @@ pub async fn ui() {
         ui.fw.sync_radio(now().0);
         ui.fw.sync_rec();
         ui.fw.sync_drive();
-        // SENS-1 / UI-5c: the Steps app counts while it is open.
-        let steps_open = ui.shell.top_id() == screens::STEPS;
+        #[cfg(feature = "seq")]
+        ui.fw.sync_seq();
+        #[cfg(feature = "jack")]
+        ui.fw.sync_jack();
+        #[cfg(feature = "usb-audio")]
+        ui.fw.sync_sound_card();
+        #[cfg(feature = "remote")]
+        ui.fw.sync_remote();
+        // SENS-1 / UI-5c: the Steps app counts while it is open; the motion
+        // check needs the sensor too.
+        let steps_open = matches!(ui.shell.top_id(), screens::STEPS | screens::CHECKS);
         ui.fw.sync_steps(steps_open);
         // UI-5d: an alert lights the screen (keys stay as they were).
         if ui.fw.sync_tools(now().0) == Some(orpheus_apps::services::tools_event::ALERT) {
@@ -1394,16 +1637,34 @@ pub async fn ui() {
         ui.fw.books_poll();
         // Settings › Storage: card work ended.
         ui.fw.care_poll();
-        while let Some((k, p)) = ui.mapper.poll(t) {
-            let r = ui.shell.key(&mut *ui.fw, k, p, t);
-            ui.handle(r);
-            ui.settle();
-            reader::observe_key(ui, k, p);
-        }
+        // The keys sampled meanwhile first: a release that waits ends a
+        // press before it is taken for a hold.
+        KeyMapper::pump(
+            ui,
+            keys_seen(),
+            |ui| &mut ui.mapper,
+            |ui| {
+                let Ok(e) = KEYS.try_receive() else { return false };
+                last_key_ms = now().0;
+                key_edge(ui, e);
+                true
+            },
+            |ui, k, p| {
+                let r = ui.shell.key(&mut *ui.fw, k, p, t);
+                ui.handle(r);
+                ui.settle();
+                reader::observe_key(ui, k, p);
+            },
+        );
+        // (No key is waiting now: a chord, too, is judged by what was seen.)
+        reader::chord_due(ui, keys_seen());
         if ui.shell.wants_ticks(&*ui.fw) {
             let r = ui.shell.tick(&mut *ui.fw, t);
             ui.handle(r);
         }
+        // The codes of the keys above go out at once.
+        #[cfg(feature = "ir")]
+        ui.fw.sync_ir(t.0 as u32);
         ui.after(fb).await;
         // A11Y-1: chords, the reader, Music while speaking (TTS-3).
         reader::reader_loop(ui, now());
@@ -1420,6 +1681,11 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
+                && !ui.fw.jack_busy()
+                && !ui.fw.seq_busy()
+                && !ui.fw.read_aloud_speaks()
+                && !crate::services::sound_card_on()
+                && !crate::services::show_running(ui.fw)
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();
@@ -1438,6 +1704,7 @@ pub async fn ui() {
                 && !st.cable
                 && t.saturating_sub(last_key_ms) >= mins * 60_000
                 && !crate::drain::stay()
+                && !measuring()
             {
                 atj2157_hal::log::line(b"pwr: auto-off");
                 ui.power_off().await;
@@ -1454,10 +1721,28 @@ pub async fn ui() {
                 low_since = 0;
             }
         }
+        #[cfg(feature = "read-aloud")]
+        if ui.screen_on && ui.fw.read_aloud_speaks() {
+            crate::speech::read::top_up().await;
+        }
         ui.draw(fb).await;
+        // Only what is on the panel counts, not a frame buffer lent out; with
+        // the screen reader on, what was said as well.
+        #[cfg(feature = "usb-audio")]
+        crate::uac::mic_shown(
+            ui.screen_on
+                && ui.shell.mic_shown()
+                && ui.fw.pic_lent.is_none()
+                && !ui.fw.otp_lent()
+                && reader::mic_told(ui),
+        );
         publish_top(ui);
         // The Books model goes back to the card task until the next loop.
         crate::books::ui_release();
         BUSY_US.fetch_add((atj2157_hal::time::now_us() - w0) as u32, core::sync::atomic::Ordering::Relaxed);
+        // The select above does not wait when a wake-up came meanwhile, and a
+        // round that draws nothing waits nowhere: the watchdog, the keys and
+        // USB get their turn here (BOOKLOOP).
+        orpheus_power::pace::others().await;
     }
 }

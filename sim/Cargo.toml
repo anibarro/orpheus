@@ -12,8 +12,9 @@ publish = false
 window = ["dep:minifb"]
 
 [dependencies]
-orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader"] }
-orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "screen-reader"] }
+orpheus-dsp = { path = "../crates/orpheus-dsp" }
+orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader", "text-trace"] }
+orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "game-sound", "books", "midi", "seq", "jack", "photos", "ir", "playlists", "sound-card", "remote", "screen-reader", "read-aloud", "speed", "voice-rec", "otp-entry", "names"] }
 # The screen reader's speech (A11Y-1): text to 16 kHz audio.
 orpheus-tts = { path = "../crates/orpheus-tts" }
 orpheus-books = { path = "../crates/orpheus-books" }
@@ -27,15 +28,20 @@ orpheus-audio = { path = "../crates/orpheus-audio" }
 orpheus-midi = { path = "../crates/orpheus-midi" }
 # The Sequencer's model, files and player, and the synth it plays on (SEQ-1).
 orpheus-seq = { path = "../crates/orpheus-seq" }
+orpheus-ir = { path = "../crates/orpheus-ir", features = ["receiver"] }
 orpheus-synth = { path = "../crates/orpheus-synth" }
+# The jack output engine (JACK-0).
+orpheus-jack = { path = "../crates/orpheus-jack" }
 orpheus-img = { path = "../crates/orpheus-img" }
+bytemuck = "1"
 orpheus-index = { path = "../crates/orpheus-index" }
 orpheus-library = { path = "../crates/orpheus-library" }
+orpheus-playlist = { path = "../crates/orpheus-playlist" }
 orpheus-steps = { path = "../crates/orpheus-steps" }
 orpheus-otp = { path = "../crates/orpheus-otp" }
 orpheus-hid = { path = "../crates/orpheus-hid" }
 embassy-futures = "0.1"
-orpheus-rec = { path = "../crates/orpheus-rec" }
+orpheus-rec = { path = "../crates/orpheus-rec", features = ["voice", "preroll", "monitor"] }
 # The radio's tape (UI-5e): the same live side and card side as the firmware's.
 orpheus-tape = { path = "../crates/orpheus-tape" }
 orpheus-usb = { path = "../crates/orpheus-usb" }
@@ -58,5 +64,8 @@ workspace = true
 # VER-13: the settings matrix reads tests/settings/effects.toml.
 toml = "0.8"
 proptest.workspace = true
+# The keys as the player samples them, late (UI-7).
+orpheus-input = { path = "../crates/orpheus-input" }
 orpheus-codec-flac = { path = "../crates/codecs/flac" }
+orpheus-codec-speex = { path = "../crates/codecs/speex" }
 orpheus-codec-wav = { path = "../crates/codecs/wav" }

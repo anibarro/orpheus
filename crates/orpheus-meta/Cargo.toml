@@ -6,8 +6,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["mp4"]
+# MP4 `ilst` tags and the playing time of MP4 and raw AAC files (AU-10). The
+# firmware has it only with its own feature `mp4` (about 4 KB of code).
+mp4 = []
+
 [dependencies]
 orpheus-audio = { path = "../orpheus-audio" }
+orpheus-ogg = { path = "../codecs/ogg" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../codecs/conformance" }

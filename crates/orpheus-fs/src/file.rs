@@ -2,14 +2,20 @@
 
 use crate::block::BlockDevice;
 use crate::cache::Kind;
-use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, EntryInfo, EntryLoc, Locator, NewEntry};
+use crate::dir::{
+    ATTR_ARCHIVE, ATTR_RO, DirEntry, DirSpec, EntryInfo, EntryLoc, Locator, NewEntry, TWIN_EXFAT, TWIN_FAT,
+};
 use crate::volume::{Link, Volume, ZERO};
-use crate::{Error, Result};
+use crate::{Error, Result, SECTOR_SIZE};
+
+pub mod replace;
 
 const CONTIG: u8 = 1;
 const WRITE: u8 = 2;
 const DIRTY: u8 = 4;
 const MODIFIED: u8 = 8;
+/// Another entry may name the same clusters ([`TWIN_FAT`]).
+const TWIN: u8 = 16;
 
 /// FAT file size limit.
 const FAT_MAX: u64 = 0xFFFF_FFFF;
@@ -58,10 +64,27 @@ pub struct File {
     loc: EntryLoc,
     flags: u8,
     attr: u8,
+    /// `Volume::replaced`'s stamp when the clusters above were known to be this file's.
+    stamp: u16,
+}
+
+/// What a handle knows of its clusters: a run of them that lie together. For
+/// a caller of [`Volume::read_near`] who opens or copies the handle anew
+/// each time and would walk the FAT from the file's start again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    idx: u32,
+    cluster: u32,
+    len: u32,
+}
+
+impl Run {
+    /// Nothing is known.
+    pub const NONE: Run = Run { idx: 0, cluster: 0, len: 0 };
 }
 
 impl File {
-    fn from_info(info: &EntryInfo, cbits: u32, exfat: bool, write: bool) -> File {
+    fn from_info(info: &EntryInfo, cbits: u32, exfat: bool, write: bool, stamp: u16) -> File {
         let mut clusters = info.size.div_ceil(1u64 << cbits).min(u64::from(u32::MAX)) as u32;
         if info.first_cluster != 0 && clusters == 0 {
             clusters = 1;
@@ -77,8 +100,25 @@ impl File {
             run_len: 0,
             loc: if exfat { info.start } else { info.main },
             flags: if exfat && (info.contig || info.first_cluster == 0) { CONTIG } else { 0 }
-                | if write { WRITE } else { 0 },
+                | if write { WRITE } else { 0 }
+                | if info.twin { TWIN } else { 0 },
             attr: info.attr,
+            stamp,
+        }
+    }
+
+    /// What the handle knows of its clusters.
+    #[must_use]
+    pub fn run(&self) -> Run {
+        Run { idx: self.run_idx, cluster: self.run_cluster, len: self.run_len }
+    }
+
+    /// Go on with what another handle of the same file knew ([`File::run`]),
+    /// both open since before the file last changed. [`Run::NONE`]: no change.
+    pub fn go_on(&mut self, r: Run) {
+        let fits = r.idx.checked_add(r.len).is_some_and(|e| e <= self.clusters);
+        if r.len > 0 && fits && (r.idx > 0 || r.cluster == self.first) {
+            (self.run_idx, self.run_cluster, self.run_len) = (r.idx, r.cluster, r.len);
         }
     }
 
@@ -156,6 +196,13 @@ pub struct ExtentIter {
     next_idx: u32,
 }
 
+/// How much of `left` bytes goes into a sector from byte `at` on. Compared
+/// as 64 bits: a `usize` of the player has 32, and what is left of a gap
+/// can be 4 GiB.
+fn in_sector(at: usize, left: u64) -> usize {
+    left.min(SECTOR_SIZE as u64 - at as u64) as usize
+}
+
 impl<D: BlockDevice> Volume<'_, D> {
     /// Open a file by path.
     pub async fn open(&mut self, path: &str, mode: OpenMode) -> Result<File, D::Error> {
@@ -181,30 +228,33 @@ impl<D: BlockDevice> Volume<'_, D> {
                 if write && info.attr & ATTR_RO != 0 {
                     return Err(Error::ReadOnly);
                 }
-                let mut f = File::from_info(&info, cbits, exfat, write);
+                let mut f = File::from_info(&info, cbits, exfat, write, self.replaced.stamp);
                 if mode == OpenMode::Truncate && f.size != 0 {
                     self.set_len(&mut f, 0).await?;
                 }
                 Ok(f)
             }
             (None, OpenMode::Read | OpenMode::ReadWrite) => Err(Error::NotFound),
-            (None, _) => {
-                self.begin_write().await?;
-                let mut parent = w.parent;
-                let now = self.now;
-                let ne = NewEntry {
-                    attr: ATTR_ARCHIVE,
-                    first: 0,
-                    size: 0,
-                    valid: 0,
-                    contig: false,
-                    created: now,
-                    modified: now,
-                };
-                let info = self.create_entry(&mut parent, w.name, ne).await?;
-                Ok(File::from_info(&info, cbits, exfat, true))
-            }
+            (None, _) => self.create_file(w.parent, w.name).await,
         }
+    }
+
+    /// An empty file `name` in `parent`.
+    async fn create_file(&mut self, mut parent: DirSpec, name: &str) -> Result<File, D::Error> {
+        self.begin_write().await?;
+        let now = self.now;
+        let ne = NewEntry {
+            attr: ATTR_ARCHIVE,
+            first: 0,
+            size: 0,
+            valid: 0,
+            contig: false,
+            created: now,
+            modified: now,
+            twin: false,
+        };
+        let info = self.create_entry(&mut parent, name, ne, EntryLoc::NONE).await?;
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.replaced.stamp))
     }
 
     /// Open a file by path, read-only, and say where its entry is: a
@@ -221,7 +271,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         let loc =
             Locator { dir: w.parent.first, index: info.index | if w.parent.contig { 1 << 31 } else { 0 } };
-        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false), loc))
+        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp), loc))
     }
 
     /// Open, read-only, the file whose entry `loc` points at, if it is
@@ -237,7 +287,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if info.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false))
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp))
     }
 
     /// Open a file found by `read_dir`/`stat`, read-only.
@@ -245,7 +295,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if e.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false))
+        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp))
     }
 
     /// Cluster holding file cluster index `idx`; updates the run cache.
@@ -312,8 +362,12 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
     }
 
-    /// Grow the chain until it has more than `upto` clusters.
-    async fn extend(&mut self, f: &mut File, upto: u32) -> Result<(), D::Error> {
+    /// Grow the chain until it has more than `upto` clusters; past `least` only
+    /// while it stays in one piece. (A write needs `least` next. Taking a
+    /// cluster elsewhere before it is written moved the run cache on, and the
+    /// chain was walked from the file's start for it: on a fragmented card one
+    /// sector read for each written, 2026-12-26.)
+    async fn extend(&mut self, f: &mut File, least: u32, upto: u32) -> Result<(), D::Error> {
         let exfat = self.g.is_exfat();
         while f.clusters <= upto {
             let idx = f.clusters;
@@ -322,6 +376,12 @@ impl<D: BlockDevice> Volume<'_, D> {
             } else {
                 Some(self.cluster_at(f, idx - 1).await?.ok_or(Error::Corrupt)?)
             };
+            if let Some(l) = last
+                && idx > least
+                && !self.is_free(l + 1).await?
+            {
+                break;
+            }
             let contig = f.flags & CONTIG != 0;
             let chain = !(exfat && (contig || last.is_none()));
             let near = last.map_or(self.next_free, |l| l + 1);
@@ -347,7 +407,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                             f.run_len = idx;
                         }
                     } else {
-                        self.fat_set(l, new).await?;
+                        self.link(l, new).await?;
                     }
                 }
             }
@@ -365,7 +425,12 @@ impl<D: BlockDevice> Volume<'_, D> {
     }
 
     /// Read at the current position; returns bytes read (0 at the end).
+    /// `NotFound`: the file's content was replaced ([`Volume::save`]) since
+    /// it was opened; open it again.
     pub async fn read(&mut self, f: &mut File, buf: &mut [u8]) -> Result<usize, D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
         if f.pos >= f.size {
             return Ok(0);
         }
@@ -397,7 +462,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 self.dev.read(lba, chunks).await.map_err(Error::Io)?;
                 len
             } else {
-                let m = (512 - byte).min(lim as usize);
+                let m = in_sector(byte, lim);
                 let i = self.cache.load(&mut self.dev, lba, Kind::Data, false).await?;
                 buf[done..done + m].copy_from_slice(&self.cache.data(i)[byte..byte + m]);
                 m
@@ -406,6 +471,142 @@ impl<D: BlockDevice> Volume<'_, D> {
             done += adv;
         }
         Ok(n)
+    }
+
+    /// Read `buf` full (or to the file's end) from the position of `f`, but
+    /// look at `sectors` sectors of the FAT at most to find the place, for
+    /// a caller who must give way. `None`: not there yet, or only just: the
+    /// way there and the data are never one step ([`Volume::far`] says which
+    /// is next). The handle knows how far it came, ask again with it (or
+    /// with a copy of it).
+    ///
+    /// [`Volume::read`] finds out first how far the clusters lie together
+    /// behind the position, for the sake of long reads; here the run in the
+    /// handle ends with what is read. So this is only for the one caller
+    /// that looks at a few places of a file while music plays (the
+    /// firmware's `prepare`), until `cluster_at` itself gives way: a file
+    /// read on from here with [`Volume::read`] costs shorter commands.
+    pub async fn read_near(
+        &mut self,
+        f: &mut File,
+        buf: &mut [u8],
+        sectors: u32,
+    ) -> Result<Option<usize>, D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
+        let n = (buf.len() as u64).min(f.size.saturating_sub(f.pos)) as usize;
+        let cbits = self.g.cbits();
+        let far = self.far(f);
+        let mut done = 0;
+        while done < n {
+            let want = (n - done) as u64;
+            // The first piece takes what steps it needs; the next cluster
+            // after a run that is known is one look away.
+            let max = if done == 0 { sectors } else { u32::MAX };
+            if !self.approach(f, want, max).await? || (far && done == 0) {
+                return Ok(None);
+            }
+            let idx = u32::try_from(f.pos >> cbits).map_err(|_| Error::Corrupt)?;
+            let left = (u64::from(Self::run_left(f, idx)) << cbits) - (f.pos & ((1 << cbits) - 1));
+            let to = done + want.min(left) as usize;
+            let got = self.read(f, &mut buf[done..to]).await?;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        Ok(Some(done))
+    }
+
+    /// Whether the FAT must be read to find the position of `f`: the next
+    /// [`Volume::read_near`] reads no data. No card access.
+    #[must_use]
+    pub fn far(&self, f: &File) -> bool {
+        f.pos >> self.g.cbits() != 0 && self.known(f, 1) == 0
+    }
+
+    /// How many of the next `n` bytes of `f` lie in the run its handle
+    /// knows: all of them when the file ends in it. No card access.
+    ///
+    /// For a reader of a stream beside music. [`Volume::read`] walks a run
+    /// it comes to in one go, to its end: 29 card commands in one refill at
+    /// a break of a 65 MB file. Read no more than this at once, and
+    /// [`Volume::find_on`] when it is less than wanted: then each read finds
+    /// its place known, and is as long as the file's pieces allow.
+    #[must_use]
+    #[inline]
+    pub fn known(&self, f: &File, n: usize) -> usize {
+        if f.flags & CONTIG != 0 || f.first == 0 {
+            return n;
+        }
+        let end = f.run_idx + f.run_len;
+        let idx = (f.pos >> self.g.cbits()) as u32;
+        if idx < f.run_idx || idx >= end {
+            // (At the file's end: a read of nothing.)
+            return if f.pos >= f.size { n } else { 0 };
+        }
+        if end >= f.clusters {
+            return n;
+        }
+        n.min(((u64::from(end) << self.g.cbits()) - f.pos).min(1 << 30) as usize)
+    }
+
+    /// Look the next `n` bytes of `f` up in the FAT, as far as they lie
+    /// together, and what else the sectors read for it say. Then as
+    /// [`Volume::known`], more than 0 if `n` is.
+    pub async fn find_on(&mut self, f: &mut File, n: usize) -> Result<usize, D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
+        if f.pos < f.size {
+            self.approach(f, n as u64, u32::MAX).await?;
+        }
+        Ok(self.known(f, n))
+    }
+
+    /// Walk the FAT towards the position of `f`, `sectors` of its sectors at
+    /// most, and from there on as far as `want` bytes lie together, and to
+    /// the end of the last sector looked at. True: the run in the handle
+    /// holds the position. The run never claims a cluster whose link was not
+    /// read.
+    async fn approach(&mut self, f: &mut File, want: u64, sectors: u32) -> Result<bool, D::Error> {
+        if f.flags & CONTIG != 0 || f.first == 0 {
+            return Ok(true);
+        }
+        let cbits = self.g.cbits();
+        let last = (f.pos + want.max(1) - 1).min(f.size.saturating_sub(1));
+        let idx = u32::try_from(f.pos >> cbits).map_err(|_| Error::Corrupt)?;
+        let end = u32::try_from(last >> cbits).map_err(|_| Error::Corrupt)?;
+        let (mut i, mut c, mut len) = if f.run_len > 0 && idx >= f.run_idx {
+            (f.run_idx, f.run_cluster, f.run_len)
+        } else {
+            (0, f.first, 1)
+        };
+        let (mut at, mut left) = (u32::MAX, sectors.max(1));
+        while i + len < f.clusters {
+            let (there, enough) = (idx - i < len, end - i < len);
+            let sector = self.g.fat_sector(c + len - 1);
+            if sector != at {
+                // (What a sector read for it says is used up.)
+                if enough || (left == 0 && !there) {
+                    break;
+                }
+                at = sector;
+                left = left.saturating_sub(1);
+            }
+            match self.fat_get(c + len - 1).await? {
+                Link::Next(n) if n == c + len => len += 1,
+                _ if there => break,
+                Link::Next(n) => (i, c, len) = (i + len, n, 1),
+                Link::End | Link::Free | Link::Bad => return Err(Error::Corrupt),
+            }
+        }
+        if !self.g.valid_cluster(c) || !self.g.valid_cluster(c + len - 1) {
+            return Err(Error::Corrupt);
+        }
+        (f.run_idx, f.run_cluster, f.run_len) = (i, c, len);
+        Ok(idx - i < len)
     }
 
     /// Read until `buf` is full or the end of the file.
@@ -434,7 +635,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 let last_needed =
                     u32::try_from((pos + (len - done) - 1) >> cbits).map_err(|_| Error::FileTooLarge)?;
                 let upto = last_needed.min(idx.saturating_add(255));
-                self.extend(f, upto).await?;
+                self.extend(f, idx, upto).await?;
             }
             let c = self.cluster_at(f, idx).await?.ok_or(Error::Corrupt)?;
             let in_cl = pos & cmask;
@@ -457,10 +658,11 @@ impl<D: BlockDevice> Volume<'_, D> {
                         }
                     }
                 }
+                self.cache.writes += if data.is_some() { 1 } else { k };
                 self.cache.invalidate_range(lba, k);
                 u64::from(k) * 512
             } else {
-                let m = (512 - byte).min(rem as usize);
+                let m = in_sector(byte, rem);
                 let fresh = pos - byte as u64 >= f.valid;
                 let i = self.cache.load(&mut self.dev, lba, Kind::Data, fresh).await?;
                 let s = self.cache.data_mut(i);
@@ -495,6 +697,10 @@ impl<D: BlockDevice> Volume<'_, D> {
         if buf.is_empty() {
             return Ok(0);
         }
+        // (New content that no entry names yet is nobody else's.)
+        if f.stamp != self.replaced.stamp && f.loc != EntryLoc::NONE {
+            self.still_there(f)?;
+        }
         let end = f.pos.checked_add(buf.len() as u64).ok_or(Error::FileTooLarge)?;
         if !self.g.is_exfat() && end > FAT_MAX {
             return Err(Error::FileTooLarge);
@@ -509,28 +715,25 @@ impl<D: BlockDevice> Volume<'_, D> {
         Ok(buf.len())
     }
 
-    /// Replace the whole content of `f` with `data` inside the clusters it
-    /// has, when they are as many as `data` needs (at least one): nothing
-    /// is freed or allocated, no data sector is read (the old content is
-    /// not kept), the size (exFAT: and the valid-data length) becomes
-    /// `data.len()`. The entry changes in `f` only: [`Volume::write_entry`]
-    /// or [`Volume::close`] after it. `Ok(false)`, with nothing changed,
-    /// when the clusters do not fit `data` (truncate and write instead).
+    /// Write `data` over the whole content of `f`, if that is safe: it is as
+    /// long and lies in one sector, so a power cut leaves the old content or
+    /// the new one. (A card may still damage the sector it writes when the
+    /// power goes: the file's own check, a CRC, stays needed.) Nothing is
+    /// freed or allocated, and the old sector is not read. The entry (the
+    /// time) changes in `f` only: [`Volume::write_entry`] or
+    /// [`Volume::close`] after it. `Ok(false)`, with nothing changed, when it
+    /// would not be safe: [`Volume::save`].
     ///
-    /// Where truncating and writing frees the old clusters and allocates
-    /// new ones (on a large, full card a search of the allocation table:
-    /// a games save was 452 bitmap reads on the owner's card, 2026-11-25),
-    /// this costs the data sectors and the entry. A power cut leaves the
-    /// old entry (size and time) with some or all of the new data sectors
-    /// (data reach the card before the entry): no cluster is ever in
-    /// question, the volume needs no repair; the file reads as the new
-    /// content cut or padded to the old size.
+    /// Where new content takes new clusters (on a large, full card a search
+    /// of the allocation table: a games save was 452 bitmap reads on the
+    /// owner's card, 2026-11-25), this costs the data sector and the entry.
     pub async fn rewrite(&mut self, f: &mut File, data: &[u8]) -> Result<bool, D::Error> {
         if f.flags & WRITE == 0 {
             return Err(Error::ReadOnly);
         }
-        let need = (data.len() as u64).div_ceil(u64::from(self.g.cluster_bytes()));
-        if data.is_empty() || f.first == 0 || u64::from(f.clusters) != need {
+        // (Two names of a rename cut off have the content together.)
+        let same = f.size == data.len() as u64 && f.flags & TWIN == 0;
+        if !same || data.len() > SECTOR_SIZE || f.first == 0 {
             return Ok(false);
         }
         self.begin_write().await?;
@@ -545,9 +748,56 @@ impl<D: BlockDevice> Volume<'_, D> {
         r.map(|()| true)
     }
 
-    /// Truncate or extend. exFAT extends by allocation only (the new range
+    /// Allocate clusters for the first `len` bytes ahead of writing them, so
+    /// that a stream (a recording) stays in one piece and its writes find
+    /// their clusters ready; the size does not change. A full card is an
+    /// error, and what was found so far stays reserved. [`Volume::set_len`]
+    /// to [`File::size`] gives back what was not used: do that before
+    /// closing. A power cut in between: on FAT the spare clusters stay with
+    /// the file (gone when it is deleted), on exFAT they are marked used
+    /// until a file system check.
+    pub async fn reserve(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
+        if f.flags & WRITE == 0 {
+            return Err(Error::ReadOnly);
+        }
+        if len == 0 || (!self.g.is_exfat() && len > FAT_MAX) {
+            return Err(Error::FileTooLarge);
+        }
+        let need = u32::try_from(len.div_ceil(1 << self.g.cbits())).map_err(|_| Error::FileTooLarge)?;
+        self.begin_write().await?;
+        self.extend(f, need - 1, need - 1).await
+    }
+
+    /// Truncate or extend. Clusters past the new end are released, also
+    /// those of [`Volume::reserve`] if the length does not change. exFAT extends by allocation only (the new range
     /// reads as zeros through the valid-data length); FAT zero-fills.
     pub async fn set_len(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
+        self.resize(f, len, true).await
+    }
+
+    /// Open a file to add to its end, creating it empty if missing.
+    ///
+    /// For the player's own logs. On exFAT a file can be longer than what
+    /// was ever written of it (its valid-data length); the player's logs
+    /// never are, so such an entry is damaged or another system's. The file
+    /// then ends where its content does, and that is where the next write
+    /// goes: filling a gap of gigabytes with zeros would hold the card for
+    /// minutes. The clusters behind are not freed: by a damaged length they
+    /// may be other files' (at worst they stay marked used until a file
+    /// system check). FAT has no such length.
+    pub async fn open_append(&mut self, path: &str) -> Result<File, D::Error> {
+        let mut f = self.open(path, OpenMode::Create).await?;
+        if f.valid < f.size {
+            let end = f.valid;
+            self.resize(&mut f, end, false).await?;
+        }
+        f.pos = f.size;
+        Ok(f)
+    }
+
+    /// [`Volume::set_len`]; without `free` a shorter file's last clusters
+    /// stay marked used.
+    async fn resize(&mut self, f: &mut File, len: u64, free: bool) -> Result<(), D::Error> {
         if f.flags & WRITE == 0 {
             return Err(Error::ReadOnly);
         }
@@ -561,7 +811,7 @@ impl<D: BlockDevice> Volume<'_, D> {
             if exfat {
                 let need = u32::try_from(len.div_ceil(1 << cbits)).map_err(|_| Error::FileTooLarge)?;
                 if need > 0 {
-                    self.extend(f, need - 1).await?;
+                    self.extend(f, need - 1, need - 1).await?;
                 }
                 f.size = len;
                 f.flags |= DIRTY | MODIFIED;
@@ -575,10 +825,10 @@ impl<D: BlockDevice> Volume<'_, D> {
             }
             return Ok(());
         }
-        if len == f.size {
+        let keep = len.div_ceil(1 << cbits) as u32;
+        if len == f.size && f.clusters <= keep {
             return Ok(());
         }
-        let keep = len.div_ceil(1 << cbits) as u32;
         let old = f.clusters;
         let contig = f.flags & CONTIG != 0;
         f.size = len;
@@ -601,16 +851,29 @@ impl<D: BlockDevice> Volume<'_, D> {
             };
             (last, tail)
         };
+        // Another name may have these clusters too (a rename cut off): none
+        // is freed, and with none left this entry shares nothing.
+        let twin = f.flags & TWIN != 0;
         if keep == 0 {
             f.first = 0;
+            f.flags &= !TWIN;
         }
         f.clusters = keep;
         f.run_len = 0;
         // Entry first (on disk), then release: a cut leaks, never cross-links.
         self.update_entry(f).await?;
         self.cache.flush(&mut self.dev).await?;
+        if twin {
+            return Ok(());
+        }
         if keep > 0 && !contig {
             self.fat_set(last, self.g.eoc()).await?;
+            // The new end on the card before any of the tail is free: the
+            // two can be in different FAT sectors, written in either order.
+            self.fat_sync(last).await?;
+        }
+        if !free {
+            return Ok(());
         }
         if contig {
             self.free_chain(tail, Some(old - keep)).await?;
@@ -639,6 +902,9 @@ impl<D: BlockDevice> Volume<'_, D> {
 
     /// Write the file's directory entry (size, first cluster, flags, time).
     async fn update_entry(&mut self, f: &mut File) -> Result<(), D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
         if f.flags & DIRTY == 0 {
             return Ok(());
         }
@@ -651,27 +917,29 @@ impl<D: BlockDevice> Volume<'_, D> {
             let contig = f.flags & CONTIG != 0;
             let ts = (u32::from(d) << 16) | u32::from(t);
             let tenms = self.now.tenms();
-            let sl = self.loc_next(f.loc).await?;
-            self.modify_entry(sl, |s| {
-                s[1] = (s[1] & !3) | u8::from(first != 0) | if contig && first != 0 { 2 } else { 0 };
-                s[8..16].copy_from_slice(&valid.to_le_bytes());
-                s[20..24].copy_from_slice(&first.to_le_bytes());
-                s[24..32].copy_from_slice(&size.to_le_bytes());
-            })
-            .await?;
-            self.modify_entry(f.loc, |e| {
-                if modified {
-                    e[4] |= ATTR_ARCHIVE;
-                    e[12..16].copy_from_slice(&ts.to_le_bytes());
-                    e[16..20].copy_from_slice(&ts.to_le_bytes());
-                    e[21] = tenms;
-                }
-            })
-            .await?;
-            self.exfat_fix_checksum(f.loc).await?;
+            let mut pair = self.exfat_pair(f.loc).await?;
+            let [e, s] = &mut pair;
+            s[1] = (s[1] & !3) | u8::from(first != 0) | if contig && first != 0 { 2 } else { 0 };
+            s[8..16].copy_from_slice(&valid.to_le_bytes());
+            s[20..24].copy_from_slice(&first.to_le_bytes());
+            s[24..32].copy_from_slice(&size.to_le_bytes());
+            if f.flags & TWIN == 0 {
+                e[6] &= !TWIN_EXFAT;
+            }
+            if modified {
+                e[4] |= ATTR_ARCHIVE;
+                e[12..16].copy_from_slice(&ts.to_le_bytes());
+                e[16..20].copy_from_slice(&ts.to_le_bytes());
+                e[21] = tenms;
+            }
+            self.exfat_put(f.loc, &mut pair).await?;
         } else {
             let size32 = size.min(FAT_MAX) as u32;
+            let twin = f.flags & TWIN != 0;
             self.modify_entry(f.loc, |e| {
+                if !twin {
+                    e[12] &= !TWIN_FAT;
+                }
                 e[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
                 e[26..28].copy_from_slice(&(first as u16).to_le_bytes());
                 e[28..32].copy_from_slice(&size32.to_le_bytes());
@@ -724,6 +992,15 @@ impl<D: BlockDevice> Volume<'_, D> {
             next_cluster: f.first,
             next_idx: 0,
         }
+    }
+
+    /// Where the clusters of `f` begin, those of [`Volume::reserve`] too:
+    /// the first sector and the number of sectors in one piece there (for
+    /// measurements that write inside a file they made). `None`: no cluster.
+    pub async fn first_run(&mut self, f: &File) -> Result<Option<(u32, u32)>, D::Error> {
+        let mut it = self.extents(f);
+        it.size = u64::from(f.clusters) << self.g.cbits();
+        Ok(self.next_extent(&mut it).await?.map(|e| (e.lba, e.sectors)))
     }
 
     /// Next contiguous run, or `None` after the last.
@@ -815,6 +1092,23 @@ mod tests {
         fn sector_count(&self) -> u32 {
             0
         }
+    }
+
+    /// VER-5, 2026-12-26: writing far behind a file's valid end on exFAT
+    /// fills the gap with zeros; begun inside a sector with exactly 4 GiB
+    /// (or a multiple) left, the length taken as `usize` was 0 on the
+    /// player, and the loop never went on. Found by reading. Without the fix
+    /// it fails where `usize` has 32 bits (i686, 07 §3.5), not on a 64-bit
+    /// host.
+    #[test]
+    fn regress_a_gap_of_4_gib_was_filled_for_ever() {
+        for left in [1 << 32, (1 << 32) + 1, 3 << 32, u64::MAX] {
+            assert_eq!(in_sector(100, left), 412, "{left:#x}");
+        }
+        assert_eq!(
+            (in_sector(0, 511), in_sector(500, 12), in_sector(500, 13), in_sector(511, 0)),
+            (511, 12, 12, 0)
+        );
     }
 
     /// RAM figures quoted in the README (host build; pointers are 8 bytes

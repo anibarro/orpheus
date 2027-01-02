@@ -1,0 +1,32 @@
+# cargo-fuzz target of orpheus-rec (nightly only; 07 §3.4, AU-13c):
+#   cd crates/orpheus-rec/fuzz && cargo +nightly fuzz run rec_session ../../../tests/fuzz-corpus/rec_session
+# The body lives in `src/lib.rs`; the crate's `tests/fuzz_corpus.rs`
+# replays the committed corpus and regression inputs through it on stable.
+[package]
+name = "orpheus-rec-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+orpheus-rec = { path = "..", features = ["preroll", "voice"] }
+orpheus-audio = { path = "../../orpheus-audio" }
+orpheus-codec-flac = { path = "../../codecs/flac" }
+orpheus-codec-wav = { path = "../../codecs/wav" }
+orpheus-codec-speex = { path = "../../codecs/speex" }
+
+# Its own workspace: not part of the host workspace (nightly only).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "rec_session"
+path = "fuzz_targets/rec_session.rs"
+test = false
+doc = false
+bench = false

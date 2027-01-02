@@ -9,7 +9,7 @@
 //! | `+0x00` | `request` | [`Request`] the next boot should honour (`0` = none) |
 //! | `+0x04` | `test_id` | FNV-1a hash of the HIL test name ([`crate::hash`]) |
 //! | `+0x08` | `flags` | [`FLAG_RETURN_ADFU`] … |
-//! | `+0x0C..+0x30` | `args[9]` | test arguments |
+//! | `+0x0C..+0x30` | `args[9]` | test arguments; the running firmware keeps `args[2]` ([`LastReset`]), `args[3]` (turns the playback loop gave thread mode) and `args[4..9]` (interrupt sample, playback breadcrumb) |
 //! | `+0x30` | `test_mode` | `"YTST"` arms test mode (legacy word, `0x137FF0`) |
 //! | `+0x34` | `adfu` | `"ADFU"`: stage 2 enters USB recovery (legacy, `0x137FF4`) |
 //! | `+0x38` | `boot_count` | `"BMY" << 8 \| tripped << 4 \| tries` (legacy, `0x137FF8`; [`crate::boot`]) |
@@ -34,6 +34,12 @@ pub const OFF_BOOT_INFO: usize = 0x3C;
 pub const ADDR_TEST_MODE: u32 = BASE + OFF_TEST_MODE as u32;
 pub const ADDR_ADFU: u32 = BASE + OFF_ADFU as u32;
 pub const ADDR_BOOT_COUNT: u32 = BASE + OFF_BOOT_COUNT as u32;
+
+/// What the running firmware is doing about the watchdog ([`LastReset`]).
+pub const ADDR_RUN: u32 = BASE + OFF_ARGS as u32 + 4 * 2;
+/// Turns the playback loop gave thread mode since the start
+/// (`orpheus_power::pace::Share`).
+pub const ADDR_TURNS: u32 = BASE + OFF_ARGS as u32 + 4 * 3;
 
 pub const TEST_MODE_MAGIC: u32 = magic(b"YTST");
 pub const ADFU_MAGIC: u32 = magic(b"ADFU");
@@ -101,6 +107,14 @@ pub const PATH_ADFU_MAILBOX: u8 = 4;
 pub const PATH_ADFU_COUNTER: u8 = 5;
 pub const PATH_ADFU_NOIMAGE: u8 = 6;
 pub const PATH_ADFU_PANIC: u8 = 7;
+/// Stage 1 runs, or the stage 2 it started has not decided yet: every stage
+/// 2 replaces it. A start that finds it there follows one that hung
+/// ([`crate::bootrec::SEEN`]).
+pub const PATH_STAGE1: u8 = 8;
+/// Stage 1 went to USB recovery because the start before it hung.
+pub const PATH_ADFU_HUNG: u8 = 9;
+/// Stage 1 went to USB recovery because it could read no whole stage 2.
+pub const PATH_ADFU_NOSTAGE2: u8 = 10;
 
 impl BootInfo {
     #[must_use]
@@ -189,6 +203,67 @@ pub const fn deliberate_reboot(adfu: bool) -> Reboot {
 #[must_use]
 pub const fn fault_reboot(test_mode: u32, flags: u32) -> Reboot {
     Reboot { clear_count: false, adfu: test_mode == TEST_MODE_MAGIC && flags & FLAG_RETURN_ADFU != 0 }
+}
+
+/// Why the player last reset, from the word at [`ADDR_RUN`]. Every reset of
+/// this chip is a watchdog expiry, so the firmware leaves a note: while it
+/// runs, what the watchdog's task waits for; before a reset it asks for,
+/// that it did. A note still saying "running" at the next start is a reset
+/// nobody asked for (2026-12-25: three such resets left no trace but a
+/// short uptime).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastReset {
+    /// No note: power was off, another image ran, or `dev ram` wrote the
+    /// mailbox.
+    Unknown,
+    /// Asked for (menu, update, `dev reboot`, switch-off on USB power).
+    Reboot,
+    /// After a fault record.
+    Fault,
+    /// The watchdog, waiting for [`Missing`].
+    Watchdog(Missing),
+}
+
+/// What had made no progress when the watchdog's task last looked. None of
+/// them: the task itself has not run since it last fed, so thread mode got
+/// no time (or hung in another task).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// The real-time executor.
+    pub rt: bool,
+    /// The interface's loop.
+    pub ui: bool,
+    /// USB, wedged.
+    pub usb: bool,
+}
+
+const RUN_TAG: u32 = 0x5257_0000;
+const RUN_REBOOT: u32 = 1 << 8;
+const RUN_FAULT: u32 = 1 << 9;
+
+impl LastReset {
+    #[must_use]
+    #[inline(always)]
+    pub const fn to_word(self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            Self::Reboot => RUN_TAG | RUN_REBOOT,
+            Self::Fault => RUN_TAG | RUN_FAULT,
+            Self::Watchdog(m) => RUN_TAG | m.rt as u32 | (m.ui as u32) << 1 | (m.usb as u32) << 2,
+        }
+    }
+    #[must_use]
+    pub const fn from_word(w: u32) -> Self {
+        if w & 0xFFFF_0000 != RUN_TAG {
+            return Self::Unknown;
+        }
+        match w & 0xFFFF {
+            RUN_REBOOT => Self::Reboot,
+            RUN_FAULT => Self::Fault,
+            b if b < 8 => Self::Watchdog(Missing { rt: b & 1 != 0, ui: b & 2 != 0, usb: b & 4 != 0 }),
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// The crash test's decision for the firmware started from `running`. At
@@ -333,6 +408,26 @@ mod tests {
             count = if r.clear_count { 0 } else { d.count };
         }
         assert_eq!(started, [Some(0), Some(0), Some(0), Some(1)]);
+    }
+
+    /// Regression (2026-12-25): a watchdog reset left no record, so three
+    /// resets of the player showed only as a short uptime.
+    #[test]
+    fn regress_a_watchdog_reset_leaves_a_note() {
+        for bits in 0..8 {
+            let m = Missing { rt: bits & 1 != 0, ui: bits & 2 != 0, usb: bits & 4 != 0 };
+            let w = LastReset::Watchdog(m);
+            assert_eq!(LastReset::from_word(w.to_word()), w);
+        }
+        for w in [LastReset::Reboot, LastReset::Fault, LastReset::Unknown] {
+            assert_eq!(LastReset::from_word(w.to_word()), w);
+        }
+        // Power was off (noise), or `dev ram` wrote test arguments there.
+        for w in [0, 300, 0xFFFF_FFFF, 0x5257_1000] {
+            assert_eq!(LastReset::from_word(w), LastReset::Unknown);
+        }
+        // The words the firmware keeps are none of the crash test's.
+        assert_eq!((ADDR_RUN, ADDR_TURNS), (0x137FD4, 0x137FD8));
     }
 
     #[test]

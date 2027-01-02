@@ -21,50 +21,56 @@ player builds in the background.
 OK on a song plays it, and the list it is in becomes the **queue** (the
 rest of the album or folder, in list order). OK on an artist, album or
 folder opens it. **Menu** on any of them: Play, Shuffle, Play next, Add to
-queue (up to 256 songs).
+queue (up to 256 songs). A song no longer on the card is passed over.
 
 ## The library
 
-The first time the player sees a card (or after you add music) it reads
-the tags of every file while you use it; until it is done the library
-entries show "Building library…" and Folders and Shuffle all still work.
-On a card with about 5,700 files the first build took about 11 minutes;
-later builds only read what changed. Settings › Storage › Rebuild library
-starts over.
+With a new card the player reads every file's tags, while no song is loaded
+(playing or paused). Until then the library entries show "Building library…";
+Folders and Shuffle all work. About 5,700 files took 11 minutes.
+
+After you used the player as a card reader it updates the library by itself.
+If you filled the card elsewhere, choose Settings › Storage › **Rebuild
+library**. That is the same update, not a start from nothing: only new and
+changed files are read; the others (same name, size and date) keep their entry.
 
 Files without tags show up as "Unknown artist", and albums take the folder
-name. The library is kept on the card in `/.orpheus/`; nothing else on the
-card is changed.
+name; so do Ogg Vorbis, Opus and Speex files, whose tags are not read yet. The
+library is kept on the card in `/.orpheus/`.
 
 ## Playing
 
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
-  files (below). AAC, ALAC, WavPack and APE are **in progress**.
-* **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
-  the first FLAC join after a queue starts can tick (known issue).
+  files (below). AAC and ALAC (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's
+  Audio decode right on the player; nobody has listened yet.
+* **WavPack** (`.wv`): lossless and hybrid, mono and stereo. `.wvc`
+  correction files are not used. DSD and surround do not play.
+* **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
+  3.99 or later. Extra High and Insane need more than the player has and are
+  skipped. Seeking is slower than in other formats.
+* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz.
+  Others are skipped with "Sample rate too high"; `ffmpeg`'s FLAC
+  above 48 kHz without a message ([known issues](../../CHANGELOG.md)).
+* **Gapless**: songs join without a gap (measured for MP3, FLAC, AAC, ALAC,
+  Vorbis and Opus). In Battery saver a short one can be heard.
 * **Resume**: the player remembers the queue and the position when it is
   switched off or restarted, and opens that track paused at the same
-  place (Settings › Playback › Resume at start-up).
-* **Shuffle and repeat**: Settings › Playback, or Menu on Now Playing.
+  place (Settings › Playback › Auto resume).
+* **Shuffle, repeat**: Settings › Playback, or Menu on Now Playing.
 * **A–B repeat** and the **sleep timer**: Menu on Now Playing.
-* Browsing while music plays does not interrupt it (measured: no dropouts
-  while scrolling a large folder during 48 kHz MP3 playback).
 
 What the player shows while playing is on [Now Playing](now-playing.md).
 
 ## MIDI files
 
 `.mid`, `.midi`, `.kar` and `.rmi` files play from Music and Files like
-any other song, with pause and seek. The player's own synthesiser plays
+any song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
-the 128 instruments), so they sound different from a computer or a
-keyboard. A heavy file makes the player run its processor
-faster (up to 288 MHz in [Automatic](power.md)); if even that is not
-enough, it leaves out the effects (chorus, delay, reverb) and then some
-notes rather than stop. The lyrics of `.kar` files show in the
-simulator; on the player that view is **in progress**.
+the 128 instruments), so they sound different from a computer.
+If a file is too heavy, the player leaves out the effects (chorus, delay,
+reverb), then some notes. The lyrics of `.kar` files show in the simulator only.
 
-## Not yet
+## Playlists and speed
 
-**In progress**: playlists (`.m3u`), Favourites, fades on skip, playback
-speed (hidden until it is built).
+Music › [Playlists](playlists.md), and [Speed](now-playing.md) in Now
+Playing's menu, both tested on the player, not yet judged by a person.

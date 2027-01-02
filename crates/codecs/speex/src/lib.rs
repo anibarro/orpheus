@@ -65,6 +65,11 @@
 //!   state carried through a long null-mode stretch (more than the
 //!   pre-roll) is likewise not reproduced.
 //!
+//! With the feature `encode` the crate also has an **encoder** ([`enc`]):
+//! wideband, three bit rates, for voice recordings. It is this project's
+//! own (analysis by synthesis written from the bit stream this decoder
+//! reads), not a port of libspeex's encoder.
+//!
 //! Memory: all state in the arena — the narrowband state (2.2 KiB), one
 //! high-band state per sub-band layer (0.7 KiB each), the frame buffer
 //! (`f32`, reused for the `i16` output in place), the QMF scratch and a
@@ -89,6 +94,8 @@ extern crate std;
 
 mod bits;
 mod dsp;
+#[cfg(feature = "encode")]
+pub mod enc;
 mod math;
 mod modes;
 mod nb;
@@ -153,6 +160,8 @@ pub const ARENA_MIN: usize = arena_for(0);
 
 #[derive(Debug, Clone, Copy)]
 struct Head {
+    /// Of the logical stream.
+    serial: u32,
     mode: u8,
     rate: u32,
     channels: u8,
@@ -235,6 +244,7 @@ fn parse_head(src: &dyn ByteSource) -> Result<Head, OpenError> {
         return Err(Unsupported::BadHeader.into());
     }
     Ok(Head {
+        serial: h.serial,
         mode: mode as u8,
         rate: rate as u32,
         // libspeex clamps the channel count to 1–2.
@@ -314,6 +324,7 @@ impl SpeexDecoder<'_> {
         }
         self.stereo = Stereo::new();
         self.loaded = false;
+        self.headers_left = 0;
     }
 
     /// Account for a packet the reader delivered: header skipping, offset
@@ -410,9 +421,6 @@ impl SpeexDecoder<'_> {
     /// without decoding them, as `decode` would go through them; returns
     /// the frames that would have produced output.
     fn skim_packet(&mut self, len: usize) -> u64 {
-        if len == 0 {
-            return 0;
-        }
         self.pkt_len = len.min(self.pkt.len());
         let buf = &self.pkt[..self.pkt_len];
         let mut bits = Bits::new(self.pkt_len);
@@ -447,7 +455,6 @@ impl SpeexDecoder<'_> {
     fn landed(&mut self, at: u64, target: u64) {
         self.loaded = false;
         self.discard = target.saturating_sub(at);
-        self.headers_left = 0;
         self.ended = false;
         self.seek = None;
     }
@@ -495,10 +502,8 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
         let mut reader = PacketReader::new();
         // `parse_head` saw the whole first page with a good CRC: the
         // identification packet comes out at once.
-        match reader.next_packet(src, pkt) {
-            Next::Packet(p) if p.bos => reader.select(p.serial),
-            _ => return Err(Unsupported::BadHeader.into()),
-        }
+        let _ = reader.next_packet(src, pkt);
+        reader.select(head.serial);
         let d = SpeexDecoder {
             head,
             reader,
@@ -541,9 +546,11 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
                 self.loaded = false;
                 match self.reader.next_packet(src, self.pkt) {
                     Next::Packet(p) => {
-                        if p.bos && Some(p.serial) != self.reader.selected() {
-                            // A chained stream: not followed.
-                            self.ended = true;
+                        if p.bos {
+                            // A chained stream: followed if it goes on under
+                            // the same serial number.
+                            self.ended = p.serial != self.head.serial;
+                            self.headers_left = 1 + self.head.extra_headers;
                             continue;
                         }
                         if !self.take_packet(&p, src.position()) || p.len == 0 {
@@ -591,7 +598,7 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
         loop {
             match st.phase {
                 SeekPhase::Start => {
-                    if self.offset.is_some() && self.audio_start.is_some() {
+                    if self.offset.is_some() {
                         st.phase = SeekPhase::Begin;
                     } else {
                         src.seek(self.stream_start)?;
@@ -635,9 +642,7 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
                         st.phase = SeekPhase::Skim { at: 0 };
                     } else {
                         let end = src.len().unwrap_or(audio).max(audio);
-                        // `open` selected the stream.
-                        let serial = self.reader.selected().unwrap_or(0);
-                        st.phase = SeekPhase::Bisect(Bisect::new(audio, end, tg as u64, serial));
+                        st.phase = SeekPhase::Bisect(Bisect::new(audio, end, tg as u64, self.head.serial));
                     }
                 }
                 SeekPhase::Bisect(mut b) => {
@@ -653,7 +658,7 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
                             let audio = self.audio_start.unwrap_or(self.stream_start);
                             let at = found.map(|(pos, g)| (pos, (g as i64).saturating_sub(offset)));
                             match at {
-                                Some((pos, at)) if at >= 0 && at as u64 <= st.target => {
+                                Some((pos, at)) if at >= 0 => {
                                     src.seek(pos)?;
                                     self.reader.restart(true);
                                     st.phase = SeekPhase::Skim { at: at as u64 };
@@ -676,14 +681,20 @@ impl<'a> Decoder<'a> for SpeexDecoder<'a> {
                     }
                     match self.reader.next_packet(src, self.pkt) {
                         Next::Packet(p) => {
-                            if p.bos && Some(p.serial) != self.reader.selected() {
+                            if p.bos && p.serial != self.head.serial {
                                 self.landed(at, st.target);
                                 self.ended = true;
                                 return Ok(SeekStep::Done(st.target));
                             }
-                            let frames = self.skim_packet(p.len);
-                            st.phase =
-                                SeekPhase::Skim { at: at + frames * frame_size(self.head.mode) as u64 };
+                            if p.bos {
+                                self.headers_left = 1 + self.head.extra_headers;
+                            } else if self.headers_left > 0 {
+                                self.headers_left -= 1;
+                            } else {
+                                let frames = self.skim_packet(p.len);
+                                st.phase =
+                                    SeekPhase::Skim { at: at + frames * frame_size(self.head.mode) as u64 };
+                            }
                         }
                         Next::NeedData(n) => {
                             self.seek = Some(st);

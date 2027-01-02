@@ -41,7 +41,7 @@ pub const REQ_UPDATE: u8 = 0x0D;
 #[inline(always)]
 #[must_use]
 pub fn stops_track_first(cmd: &[u8]) -> bool {
-    cmd.starts_with(b"playdir ")
+    cmd.starts_with(b"playdir ") || cmd == b"meas arm" || cmd.starts_with(b"meas read ")
 }
 
 /// Where the demo card tree (`cargo xtask demo-card`) lives on the card:
@@ -163,6 +163,88 @@ pub mod upload {
             let left = total - i * STAGE_HALF as u64;
             ((i & 1) as u8, left.min(STAGE_HALF as u64) as usize)
         })
+    }
+
+    /// Who may touch the staging halves (RAM-1): they are the decoder
+    /// arena, lent for one upload. The card task opens the gate, the USB
+    /// side enters it for as long as it writes a half (a chunk's copy, a
+    /// bulk transfer with its DMA), and the card task closes it and waits
+    /// until nobody is inside ([`Gate::busy`]) before the arena is used
+    /// for anything else.
+    ///
+    /// Two bits in one atomic, so that "is it open" and "I am inside" are
+    /// one step: an entry either comes before the close, which then sees
+    /// it, or finds the gate closed.
+    ///
+    /// Waiting for [`Gate::busy`] to end is a wait for [`Left`], which the
+    /// gate calls each time somebody has left: the firmware's sets a latched
+    /// signal, and the waiter looks again after each one. Never a timer: the
+    /// card task preempts the USB task it waits for (02 §3.2).
+    #[derive(Debug)]
+    pub struct Gate<L: Left> {
+        state: core::sync::atomic::AtomicU8,
+        left: core::marker::PhantomData<fn() -> L>,
+    }
+
+    /// What a [`Gate`] does each time somebody has left it, when it no
+    /// longer counts the one who left. (A type, not a function pointer: the
+    /// stack check follows it.)
+    pub trait Left {
+        fn left();
+    }
+
+    const OPEN: u8 = 1;
+    const INSIDE: u8 = 2;
+
+    /// Inside the gate; leaves when dropped.
+    #[derive(Debug)]
+    pub struct Inside<'a, L: Left>(&'a Gate<L>);
+
+    impl<L: Left> Default for Gate<L> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl<L: Left> Gate<L> {
+        #[must_use]
+        pub const fn new() -> Self {
+            Self { state: core::sync::atomic::AtomicU8::new(0), left: core::marker::PhantomData }
+        }
+
+        /// The card task: an upload starts. Not while somebody is inside.
+        pub fn open(&self) {
+            self.state.fetch_or(OPEN, core::sync::atomic::Ordering::AcqRel);
+        }
+
+        /// The card task: no more entries.
+        pub fn close(&self) {
+            self.state.fetch_and(!OPEN, core::sync::atomic::Ordering::AcqRel);
+        }
+
+        #[must_use]
+        pub fn is_open(&self) -> bool {
+            self.state.load(core::sync::atomic::Ordering::Acquire) & OPEN != 0
+        }
+
+        /// Somebody is inside: the halves are not the card task's yet.
+        #[must_use]
+        pub fn busy(&self) -> bool {
+            self.state.load(core::sync::atomic::Ordering::Acquire) & INSIDE != 0
+        }
+
+        /// The USB side: enter, if the gate is open and nobody is inside.
+        pub fn enter(&self) -> Option<Inside<'_, L>> {
+            use core::sync::atomic::Ordering::{AcqRel, Acquire};
+            self.state.compare_exchange(OPEN, OPEN | INSIDE, AcqRel, Acquire).ok().map(|_| Inside(self))
+        }
+    }
+
+    impl<L: Left> Drop for Inside<'_, L> {
+        fn drop(&mut self) {
+            self.0.state.fetch_and(!INSIDE, core::sync::atomic::Ordering::AcqRel);
+            L::left();
+        }
     }
 
     /// What to do with one chunk.
@@ -287,6 +369,24 @@ impl Info {
             build_id,
             reserved: u32::from_le_bytes([b[28], b[29], b[30], b[31]]),
         })
+    }
+}
+
+/// Code bank counters in `STATS` group 0 (PG-4, 02 §3.7), after the USB
+/// words; a request must ask for more than 128 bytes to get them.
+pub mod banks {
+    /// Calls through a link address and returns through a gate (one
+    /// exception each).
+    pub const W_CALLS: usize = 31;
+    /// Changes of the bank in the window: none in steady playback.
+    pub const W_CHANGES: usize = 32;
+    /// Words in group 0.
+    pub const WORDS: usize = 33;
+
+    /// `(calls, changes)`; `None` for firmware without them.
+    #[must_use]
+    pub fn from_words(w: &[u32]) -> Option<(u32, u32)> {
+        (w.len() >= WORDS).then(|| (w[W_CALLS], w[W_CHANGES]))
     }
 }
 
@@ -562,6 +662,115 @@ mod tests {
             assert_eq!(upload_cmd(other), UploadCmd::Abort, "{:?}", core::str::from_utf8(other));
         }
         const { assert!(UPLOAD_IDLE_MS >= 2_000 && UPLOAD_IDLE_MS <= 30_000) };
+    }
+
+    /// RAM-1, 2026-12-25 (found reading the code, not seen on a player): an
+    /// upload ended by another command only cleared its "uploading" flag;
+    /// the bulk transfer in progress kept its DMA on the staging half (up
+    /// to its 2 s limit) while the arena already belonged to the next user,
+    /// a decoder. The upload now closes the gate and waits until the USB
+    /// side is out.
+    #[test]
+    fn regress_upload_ended_under_a_transfer() {
+        use super::upload::Gate;
+        struct Nobody;
+        impl super::upload::Left for Nobody {
+            fn left() {}
+        }
+        let g = Gate::<Nobody>::new();
+        assert!(!g.is_open() && g.enter().is_none(), "closed until an upload opens it");
+        g.open();
+        let dma = g.enter().expect("open");
+        // One writer at a time.
+        assert!(g.enter().is_none());
+        // The upload ends in the middle of the transfer: nobody enters any
+        // more, and the arena is not free before the transfer has stopped.
+        g.close();
+        assert!(!g.is_open() && g.busy());
+        drop(dma);
+        assert!(!g.busy() && g.enter().is_none());
+        // The next upload.
+        g.open();
+        drop(g.enter().expect("open again"));
+        assert!(g.is_open() && !g.busy());
+    }
+
+    /// RAM-1, 2026-12-25 (seen on the player, 4 of 4): a bulk `fput` whose
+    /// host was killed, then any card command: the card task looked every
+    /// 500 us whether the USB task had left the gate, and each look evicted
+    /// the code line the USB task needed for its next instruction. It never
+    /// left, and the watchdog reset the player. The wait is for the gate's
+    /// own call now; this walks every order in which it can come, and none
+    /// is lost.
+    ///
+    /// The card task preempts the USB task between any two of its steps, so
+    /// it runs here at every point: before the leave, between the leave and
+    /// the call, right after the signal, and later.
+    #[test]
+    fn regress_upload_end_polled_for_the_usb_task() {
+        use super::upload::{Gate, Left};
+        use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+        /// The latched signal, and the waiter: 0 not begun, 1 asleep, 2 done.
+        static LEFT: AtomicBool = AtomicBool::new(false);
+        static WAITER: AtomicU8 = AtomicU8::new(0);
+        static EARLY: AtomicBool = AtomicBool::new(false);
+        struct Signal;
+        impl Left for Signal {
+            fn left() {
+                if EARLY.load(SeqCst) {
+                    run();
+                }
+                LEFT.store(true, SeqCst);
+                // The wake-up preempts the USB task at once, still in its
+                // leave.
+                wake();
+            }
+        }
+        static GATE: Gate<Signal> = Gate::new();
+        /// `end_staging`: close, then `while busy { left.wait() }`, up to
+        /// where it sleeps.
+        fn run() {
+            GATE.close();
+            while GATE.busy() {
+                if !LEFT.swap(false, SeqCst) {
+                    WAITER.store(1, SeqCst);
+                    return;
+                }
+            }
+            WAITER.store(2, SeqCst);
+        }
+        /// What the executor does: a sleeper runs on when the signal is set.
+        fn wake() {
+            if WAITER.load(SeqCst) == 1 && LEFT.swap(false, SeqCst) {
+                run();
+            }
+        }
+        // stale: signals of earlier leaves are still latched. leaves: the
+        // USB task comes and goes that often (chunks) before the last time.
+        for (stale, leaves, at) in
+            [false, true].into_iter().flat_map(|s| (0..3).flat_map(move |l| (0..3).map(move |a| (s, l, a))))
+        {
+            LEFT.store(stale, SeqCst);
+            WAITER.store(0, SeqCst);
+            EARLY.store(false, SeqCst);
+            GATE.open();
+            for _ in 0..leaves {
+                drop(GATE.enter().expect("open"));
+            }
+            let inside = GATE.enter().expect("open");
+            if at == 0 {
+                run();
+                assert_eq!(WAITER.load(SeqCst), 1, "it waits while somebody is inside");
+            }
+            EARLY.store(at == 1, SeqCst);
+            drop(inside);
+            wake();
+            if at == 2 {
+                run();
+            }
+            assert_eq!(WAITER.load(SeqCst), 2, "stale {stale}, leaves {leaves}, order {at}");
+            assert!(!GATE.busy() && GATE.enter().is_none());
+        }
     }
 
     /// A bulk upload's pieces cover the file exactly, half 0 first, the

@@ -4,7 +4,7 @@
 //!
 //! [`midi_parse`] — arbitrary bytes as a MIDI file (the first byte picks
 //! options: karaoke, effects, mute/solo, the seek target), through every
-//! layer: the parser event by event, the summary (scan, tempo map,
+//! layer: the parser event by event, the summary (scan,
 //! lyrics), and the player (open, render in odd blocks, seek, render
 //! again). Oracles: no panic; the parser makes progress (no more events
 //! than bytes plus two per track) and ends; the player's steps end;
@@ -28,13 +28,12 @@ pub fn midi_parse(data: &[u8]) {
     parse_only(file);
     let kar = opt & 1 != 0;
     let mut last_frame = 0;
-    if let Ok((info, map)) = summary(&mut SliceSource::new(file), 8000, kar, |l| {
+    if let Ok(info) = summary(&mut SliceSource::new(file), 8000, kar, |l| {
         assert!(l.frame >= last_frame, "lyrics in order");
         last_frame = l.frame;
     }) {
         assert!(last_frame <= info.end_frame);
         assert!(info.duration >= info.end_frame);
-        assert!(!map.points().is_empty());
         play(file, opt, info.duration);
     }
 }

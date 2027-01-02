@@ -1,9 +1,11 @@
 //! Key input: raw key edges with timestamps in, key phases out (05 §3).
 //! All hold and repeat thresholds live here and nowhere else.
 //!
-//! The firmware's input task calls [`KeyMapper::press`] / [`KeyMapper::release`]
-//! on debounced ladder edges, then drains [`KeyMapper::poll`] and sleeps until
-//! [`KeyMapper::next_deadline`]. [`KeyGate`] applies screen-off and lock rules.
+//! The UI loop gives debounced ladder edges, each with the time it happened,
+//! to [`KeyMapper::press`] / [`KeyMapper::release`], takes the phases with
+//! [`KeyMapper::pump`] and sleeps until [`KeyMapper::next_deadline`]. The
+//! mapper's clock is the last look at the keys, not the time it is asked: a
+//! loop that comes late takes no short press for a hold. [`KeyGate`] applies screen-off and lock rules.
 
 use crate::event::{Instant, Key, KeyPhase};
 
@@ -219,11 +221,40 @@ impl KeyMapper {
         }
     }
 
+    /// The UI loop's turn at the keys: the phases waiting, then edge by edge
+    /// what `edge` hands to the mapper (false: none is waiting), then what is
+    /// due at `seen`, the time of the last sample of the keys. So a hold
+    /// comes only after every release that happened before it.
+    pub fn pump<C: ?Sized>(
+        cx: &mut C,
+        seen: Instant,
+        mapper: impl Fn(&mut C) -> &mut KeyMapper,
+        mut edge: impl FnMut(&mut C) -> bool,
+        mut phase: impl FnMut(&mut C, Key, KeyPhase),
+    ) {
+        loop {
+            while let Some((k, p)) = mapper(cx).take() {
+                phase(cx, k, p);
+            }
+            if !edge(cx) {
+                break;
+            }
+        }
+        while let Some((k, p)) = mapper(cx).poll(seen) {
+            phase(cx, k, p);
+        }
+    }
+
     /// Next event, generating time-based ones due at `now`.
     pub fn poll(&mut self, now: Instant) -> Option<(Key, KeyPhase)> {
         if self.len == 0 {
             self.advance(now);
         }
+        self.take()
+    }
+
+    /// The next event waiting.
+    fn take(&mut self) -> Option<(Key, KeyPhase)> {
         if self.len == 0 {
             return None;
         }
@@ -302,6 +333,17 @@ pub enum Gate {
     Transport(Key, KeyPhase),
 }
 
+/// What an app asks of the keys (`System::key_rules`, UI-6b).
+#[cfg(feature = "key-rules")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyRules {
+    /// [`KeyGate::dark_keys`].
+    pub dark_keys: bool,
+    /// The volume keys go to a screen that wants them
+    /// (`Wants::volume_keys`); else they are the player's volume.
+    pub volume_to_screen: bool,
+}
+
 /// Screen-off and key-lock rules (05 §3 "Rules", §6.3).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KeyGate {
@@ -319,6 +361,11 @@ pub struct KeyGate {
     /// and the screen stays dark. Locked keys stay locked.
     #[cfg(feature = "screen-reader")]
     pub reader_keys: bool,
+    /// With the screen dark and the keys not locked, Next, Prev, OK, Up,
+    /// Down and the volume keys go to the UI and the screen stays dark (a
+    /// show runs on the presenter remote, UI-6b); the others wake it.
+    #[cfg(feature = "key-rules")]
+    pub dark_keys: bool,
     swallowed: u16,
 }
 
@@ -332,6 +379,8 @@ impl KeyGate {
             saver: false,
             #[cfg(feature = "screen-reader")]
             reader_keys: false,
+            #[cfg(feature = "key-rules")]
+            dark_keys: false,
             swallowed: 0,
         }
     }
@@ -389,6 +438,10 @@ impl KeyGate {
         if self.reader_keys && !self.locked {
             return Gate::Pass(k, p);
         }
+        #[cfg(feature = "key-rules")]
+        if self.dark_keys && !self.locked && !matches!(k, Key::Back | Key::Menu | Key::Power) {
+            return Gate::Pass(k, p);
+        }
         if self.allowed_locked(k) {
             return if matches!(k, Key::Prev | Key::Next | Key::Ok) {
                 Gate::Transport(k, p)
@@ -420,6 +473,13 @@ pub struct Timeouts {
 impl Timeouts {
     /// No timer runs (Always, Never): what a host test holds them at.
     pub const HELD: Timeouts = Timeouts { screen_off_ms: None, lock_ms: None, saver: false };
+
+    /// With `keep`, the screen does not go off by itself (a computer
+    /// records the microphone, which only a lit screen can show).
+    #[must_use]
+    pub const fn keep_on(self, keep: bool) -> Timeouts {
+        if keep { Timeouts { screen_off_ms: None, ..self } } else { self }
+    }
 }
 
 /// The backlight timeout and the lock delay (05 §6.3): the screen goes off
@@ -622,6 +682,24 @@ mod tests {
         m.press(Key::Up, Instant(0));
         m.press(Key::Prev, Instant(0));
         assert_eq!(drain(&mut m, 0), [(Key::Down, KeyPhase::Down), (Key::Next, KeyPhase::Down)]);
+    }
+
+    /// UI-6b: with the screen dark in a show the remote's keys pass and do
+    /// not wake it; Back and Menu do, and locked keys stay locked (the
+    /// Power key's own rules are the shell's).
+    #[cfg(feature = "key-rules")]
+    #[test]
+    fn dark_keys() {
+        let mut g = KeyGate::new();
+        (g.screen_on, g.dark_keys) = (false, true);
+        for k in Key::ALL {
+            let pass = !matches!(k, Key::Back | Key::Menu);
+            let mut g2 = g;
+            assert_eq!(matches!(g2.filter(k, KeyPhase::Down), Gate::Pass(..)), pass, "{k:?}");
+            let mut locked = g;
+            (locked.locked, locked.when_locked) = (true, LockedKeys::None);
+            assert_eq!(matches!(locked.filter(k, KeyPhase::Down), Gate::Pass(..)), k == Key::Power, "{k:?}");
+        }
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub enum Unit {
     /// rate (A11Y-1).
     #[cfg(feature = "screen-reader")]
     Quarters,
+    /// The signal generator's units (JACK-1).
+    #[cfg(feature = "jack")]
+    Jack(crate::jack::JackUnit),
+    /// The same, 0 shown as the screen reader's (BOOK-3).
+    #[cfg(feature = "read-aloud")]
+    QuartersOrReader,
 }
 
 /// Things a row does instead of holding a value.
@@ -70,6 +76,9 @@ pub enum Action {
     Recovery,
     /// The developer rows (hidden until unlocked in About; PWR-5).
     Developer,
+    /// The USB sound card's screen (UAC-4).
+    #[cfg(feature = "sound-card")]
+    SoundCard,
 }
 
 /// Read-only screens and values.
@@ -238,14 +247,52 @@ pub const OUTPUT: &[Choice] = ch![S(Str::Headphones), S(Str::AppBluetooth)];
 ///   stored FM radio reads as Microphone.
 pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B, 0x0801];
 
+/// Settings stored under their own key until 2026-12-30 and in a word's bits
+/// since (GAPS-1: with every feature the store's index had fewer than
+/// [`MIN_FREE_STORE_KEYS`] free). At the start a record an older firmware
+/// left is read once ([`SettingsCache::load_moved`]), its word written and
+/// the record removed, as the [`RETIRED`] ones are. An older firmware
+/// started after that shows these settings' defaults.
+pub const MOVED: &[u16] = &[
+    0x0802, 0x0803, 0x0804, 0x0806, 0x0807, 0x0808, 0x080B, 0x0809, 0x0D31, 0x0D32, 0x0D34, 0x0D35, 0x0D37,
+    0x0D38, 0x0D3A, 0x0D3B,
+];
+
+/// Now Playing › Speed (0x0206): the choices, percent.
+pub const SPEEDS: [u16; 8] = [50, 75, 90, 100, 110, 125, 150, 200];
+
+/// Bits of the playback options the UI publishes with the Sound settings
+/// (`firmware::media::opt`) that say something about the speed.
+pub const OPT_SPEED_SHIFT: u8 = 2;
+/// The options were published by the UI at all.
+pub const OPT_VALID: u8 = 0x80;
+
+/// The choice of [`SPEEDS`] that is heard where a track plays at `max`
+/// percent at most (0 or 255: any).
+#[must_use]
+pub fn speed_heard(choice: i16, max: u8) -> i16 {
+    let top = SPEEDS.iter().rposition(|&s| max == 0 || s <= u16::from(max)).unwrap_or(0);
+    choice.min(top as i16)
+}
+
+/// The playback speed (%) in published options: a choice of [`SPEEDS`], and
+/// 100 when nobody has chosen (without [`OPT_VALID`] the bits are empty, and
+/// an empty choice would be 0.5×).
+#[must_use]
+pub const fn speed_of_opts(opts: u8) -> u16 {
+    if opts & OPT_VALID == 0 { 100 } else { SPEEDS[(opts >> OPT_SPEED_SHIFT & 7) as usize] }
+}
+
 /// Settings-store key of the last connected Bluetooth device (6 bytes, as
 /// the module sends the address; the firmware's `bt::LAST_KEY`).
 pub const BT_LAST_KEY: u16 = 0x06F0;
 
 /// Store keys the firmware keeps beside the stored settings: the
-/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`])
-/// and the [`RETIRED`] keys an older firmware may have left.
-pub const OTHER_STORE_KEYS: usize = 2 + RETIRED.len();
+/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`]),
+/// what apps keep ([`crate::kept::KEYS`]). What an older firmware left
+/// ([`RETIRED`], [`MOVED`]) is removed at the start, and the store gives a
+/// removed key's place away when it needs one.
+pub const OTHER_STORE_KEYS: usize = 2 + crate::kept::KEYS.len();
 
 /// Store keys in use at most: every stored setting and the others.
 pub const STORE_KEYS: usize = STORED + OTHER_STORE_KEYS;
@@ -282,6 +329,8 @@ pub mod id {
     pub const LOCK_DELAY: SettingId = SettingId(0x0303);
     pub const THEME: SettingId = SettingId(0x0304);
     pub const ACCENT: SettingId = SettingId(0x0305);
+    /// Settings › Display › Wallpaper: 1 the picture last set in Pictures.
+    pub const WALLPAPER: SettingId = SettingId(0x0306);
     pub const SCREEN_SAVER: SettingId = SettingId(0x0307);
     pub const ANIMATIONS: SettingId = SettingId(0x0308);
     pub const ROTATE: SettingId = SettingId(0x0309);
@@ -316,6 +365,9 @@ pub mod id {
     pub const FILES_SORT: SettingId = SettingId(0x0D01);
     pub const SHOW_HIDDEN: SettingId = SettingId(0x0D02);
     pub const NP_VIEW: SettingId = SettingId(0x0D03);
+    /// Pictures › Menu › Thumbnails: 1 (default) the grid, 0 the list.
+    #[cfg(feature = "photos")]
+    pub const PICTURE_GRID: SettingId = SettingId(0x0D04);
     /// Custom 1 bands 0..5, then Custom 2 bands 0..5.
     pub const EQ_BAND0: SettingId = SettingId(0x0D10);
     pub const SPEED: SettingId = SettingId(0x0206);
@@ -361,9 +413,20 @@ pub mod id {
     pub const REC_GAIN_MODE: SettingId = SettingId(0x0804);
     pub const REC_VOX: SettingId = SettingId(0x0806);
     pub const REC_SPLIT: SettingId = SettingId(0x0807);
+    #[cfg(feature = "voice-rec")]
     pub const REC_MONITOR: SettingId = SettingId(0x0808);
     pub const REC_LOWCUT: SettingId = SettingId(0x0809);
     pub const REC_GAIN: SettingId = SettingId(0x080A);
+    /// The two seconds before the start (AU-13c).
+    #[cfg(feature = "voice-rec")]
+    pub const REC_PRE: SettingId = SettingId(0x080B);
+    /// The word the alarms' sound is packed into.
+    pub const ALARM_WORD: SettingId = SettingId(0x0D3C);
+    /// How loud the alarms and the timer are ([`crate::tools::LOUDNESS`]).
+    pub const ALARM_VOLUME: SettingId = SettingId(0x0D45);
+    pub const ALARM_RISING: SettingId = SettingId(0x0D46);
+    /// What alarm `i` plays (`ALARM_SOUND0 + i`): [`super::ALARM_SOUNDS`].
+    pub const ALARM_SOUND0: SettingId = SettingId(0x0D48);
     /// Alarm `i` (05 §7.8, UI-5d): `ALARM0 + 3i` minutes after midnight,
     /// `+ 1` repeat days (bit 0 Monday … bit 6 Sunday, 0 once), `+ 2` on.
     pub const ALARM0: SettingId = SettingId(0x0D30);
@@ -466,7 +529,7 @@ const PLAYBACK: &[Setting] = &[
 ];
 
 /// The Home-screen mask with every app shown (`App::ALL`'s bits).
-pub const HOME_ALL: i16 = (1 << crate::App::COUNT) - 1;
+pub const HOME_ALL: i16 = ((1i32 << crate::App::COUNT) - 1) as i16;
 
 const DISPLAY: &[Setting] = &[
     // The stock levels (U-PWM-3); 0x0301 (1–16) is retired.
@@ -502,7 +565,7 @@ const DISPLAY: &[Setting] = &[
         0,
     ),
     c(0x0305, Str::Accent, ch![S(Str::Blue), S(Str::Green), S(Str::Pink), S(Str::Red), S(Str::Grey)], 0),
-    c(0x0306, Str::Wallpaper, ch![S(Str::None_)], 0),
+    c(0x0306, Str::Wallpaper, WALLPAPERS, 0),
     c(0x0307, Str::ScreenSaver, ch![S(Str::Off), S(Str::Clock)], 0),
     t(0x0308, Str::Animations, 1),
     t(0x0309, Str::Rotate, 0),
@@ -572,24 +635,40 @@ const RECORDING: &[Setting] = &[
     // Source (0x0801) retired 2026-11-28 (UI-5e): the radio is recorded
     // by the Radio app's tape; the Recorder records the microphone.
     // The formats built (AU-13); MP3 and Opus are not.
-    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0),
-    c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1),
-    c(0x0804, Str::GainMode, ch![S(Str::Manual), S(Str::Auto)], 1),
+    #[cfg(not(feature = "voice-rec"))]
+    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0).packed(0x0D52, 0, 2),
+    #[cfg(feature = "voice-rec")]
+    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC"), Lit("Speex")], 0)
+        .packed(0x0D52, 0, 2),
+    c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1).packed(0x0D52, 2, 2),
+    c(0x0804, Str::GainMode, ch![S(Str::Manual), S(Str::Auto)], 1).packed(0x0D52, 4, 1),
     r(0x080A, Str::InputGain, -12, 12, 1, Unit::Db, 0),
-    c(0x0806, Str::VoiceActivation, ch![S(Str::Off), Lit("−50 dB"), Lit("−40 dB"), Lit("−30 dB")], 0),
-    c(0x0807, Str::AutoSplit, ch![S(Str::Off), Mins(15), Mins(30), Mins(60)], 0),
-    t(0x0808, Str::Monitor, 0),
-    t(0x0809, Str::LowCut, 0),
+    c(0x0806, Str::VoiceActivation, ch![S(Str::Off), Lit("−50 dB"), Lit("−40 dB"), Lit("−30 dB")], 0)
+        .packed(0x0D52, 5, 2),
+    c(0x0807, Str::AutoSplit, ch![S(Str::Off), Mins(15), Mins(30), Mins(60)], 0).packed(0x0D52, 7, 2),
+    // Without the feature it would do nothing (before AU-13c it was shown
+    // all the same).
+    #[cfg(feature = "voice-rec")]
+    t(0x0808, Str::Monitor, 0).packed(0x0D52, 9, 1),
+    #[cfg(feature = "voice-rec")]
+    t(0x080B, Str::PreRecord, 0).packed(0x0D52, 10, 1),
+    t(0x0809, Str::LowCut, 0).packed(0x0D52, 11, 1),
     i(0x0805, Str::Folder, Info::RecFolder),
 ];
 
+/// What a connected computer gets (Settings › USB › When connected).
+const WHEN_CONNECTED: &[Choice] = &[
+    S(Str::Ask),
+    S(Str::ChargeOnly),
+    S(Str::FileTransfer),
+    S(Str::Keyboard),
+    S(Str::LastImage),
+    #[cfg(feature = "sound-card")]
+    S(Str::UsbAudio),
+];
+
 const USB: &[Setting] = &[
-    c(
-        0x0901,
-        Str::WhenConnected,
-        ch![S(Str::Ask), S(Str::ChargeOnly), S(Str::FileTransfer), S(Str::Keyboard), S(Str::LastImage)],
-        0,
-    ),
+    c(0x0901, Str::WhenConnected, WHEN_CONNECTED, 0),
     t(0x0902, Str::ReadOnlyCard, 0),
     t(0x0903, Str::DevChannel, 1),
     // USB-5 / OTP-2: the computer's layout for typed codes, digits from
@@ -597,6 +676,8 @@ const USB: &[Setting] = &[
     c(0x0904, Str::KbdLayout, ch![S(Str::KbdUs), S(Str::KbdUk), S(Str::KbdDe), S(Str::KbdFr)], 0),
     t(0x0905, Str::KeypadDigits, 0),
     t(0x0906, Str::EnterAfterCode, 1),
+    #[cfg(feature = "sound-card")]
+    a(0x0907, Str::UsbAudio, Action::SoundCard),
 ];
 
 const LANGUAGE: &[Setting] =
@@ -701,6 +782,12 @@ pub const EQ_GAINS: [[i8; 5]; 9] = [
     [-2, 0, 3, 4, 1],
 ];
 
+/// Display › Wallpaper.
+#[cfg(feature = "photos")]
+const WALLPAPERS: &[Choice] = ch![S(Str::None_), S(Str::PicOfCard)];
+#[cfg(not(feature = "photos"))]
+const WALLPAPERS: &[Choice] = ch![S(Str::None_)];
+
 /// Steps › Units.
 pub const STEP_UNITS: &[Choice] = ch![S(Str::Kilometres), S(Str::Miles)];
 /// Steps › Count in background.
@@ -708,12 +795,21 @@ pub const STEP_BACKGROUND: &[Choice] = ch![S(Str::Off), S(Str::WhileOn)];
 /// Steps › Sensitivity.
 pub const STEP_SENSITIVITY: &[Choice] = ch![S(Str::Low), S(Str::Medium), S(Str::High)];
 
+/// Alarm › Alarm volume: as the player ([`crate::tools::loudness`]), or a
+/// step of the player's volume.
+pub const ALARM_VOLUMES: &[Choice] =
+    ch![S(Str::AlarmAsPlayer), Lit("10"), Lit("15"), Lit("20"), Lit("25"), Lit("30")];
+/// Alarm › Sound: the music where it stopped, the radio's last station.
+pub const ALARM_SOUNDS: &[Choice] = ch![S(Str::AlarmBeep), S(Str::AppMusic), S(Str::AppRadio)];
+
 /// Settings that belong to apps rather than to a Settings group (stored
 /// like the others; edited in the apps).
 pub const APP_ITEMS: &[Setting] = &[
     c(0x0D01, Str::SortBy, ch![S(Str::SortName), S(Str::SortDate), S(Str::SortSize)], 0),
     t(0x0D02, Str::ShowHidden, 0),
     c(0x0D03, Str::NpView, NP_VIEWS, 0),
+    #[cfg(feature = "photos")]
+    t(0x0D04, Str::PicGrid, 1),
     r(0x0D10, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
     r(0x0D11, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
     r(0x0D12, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
@@ -727,6 +823,8 @@ pub const APP_ITEMS: &[Setting] = &[
     r(0x0D50, Str::AppRadio, 6500, 10800, 5, Unit::None, 8750),
     // The radio tape's settings, packed (UI-5e).
     r(0x0D51, Str::TapeSettingsDots, i16::MIN, i16::MAX, 1, Unit::None, TAPE_WORD_DEFAULT),
+    // The Recorder's small settings (GAPS-1, 2026-12-30): Standard, Auto.
+    r(0x0D52, Str::GRecording, i16::MIN, i16::MAX, 1, Unit::None, 1 << 2 | 1 << 4),
     // Steps (UI-5c).
     r(0x0D20, Str::DailyGoal, 1000, 30000, 500, Unit::None, 10000),
     r(0x0D21, Str::StrideLength, 30, 150, 1, Unit::Cm, 70),
@@ -736,17 +834,28 @@ pub const APP_ITEMS: &[Setting] = &[
     c(0x0D25, Str::Sensitivity, STEP_SENSITIVITY, 1),
     // Alarms (UI-5d): time (minutes), repeat days, on.
     r(0x0D30, Str::TabAlarm, 0, 1439, 1, Unit::None, 7 * 60),
-    r(0x0D31, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F),
-    t(0x0D32, Str::TabAlarm, 0),
+    r(0x0D31, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F).packed(0x0D3D, 0, 7),
+    t(0x0D32, Str::TabAlarm, 0).packed(0x0D3D, 7, 1),
     r(0x0D33, Str::TabAlarm, 0, 1439, 1, Unit::None, 7 * 60 + 30),
-    r(0x0D34, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F),
-    t(0x0D35, Str::TabAlarm, 0),
+    r(0x0D34, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F).packed(0x0D3D, 8, 7),
+    t(0x0D35, Str::TabAlarm, 0).packed(0x0D3D, 15, 1),
     r(0x0D36, Str::TabAlarm, 0, 1439, 1, Unit::None, 9 * 60),
-    r(0x0D37, Str::RepeatDays, 0, 127, 1, Unit::None, 0x60),
-    t(0x0D38, Str::TabAlarm, 0),
+    r(0x0D37, Str::RepeatDays, 0, 127, 1, Unit::None, 0x60).packed(0x0D3E, 0, 7),
+    t(0x0D38, Str::TabAlarm, 0).packed(0x0D3E, 7, 1),
     r(0x0D39, Str::TabAlarm, 0, 1439, 1, Unit::None, 12 * 60),
-    r(0x0D3A, Str::RepeatDays, 0, 127, 1, Unit::None, 0),
-    t(0x0D3B, Str::TabAlarm, 0),
+    r(0x0D3A, Str::RepeatDays, 0, 127, 1, Unit::None, 0).packed(0x0D3E, 8, 7),
+    t(0x0D3B, Str::TabAlarm, 0).packed(0x0D3E, 15, 1),
+    // Two alarms' days and on (GAPS-1, 2026-12-30: eight store keys before).
+    r(0x0D3D, Str::RepeatDays, i16::MIN, i16::MAX, 1, Unit::None, 0x1F1F),
+    r(0x0D3E, Str::RepeatDays, i16::MIN, i16::MAX, 1, Unit::None, 0x0060),
+    // Their sound (GAPS-1).
+    r(0x0D3C, Str::AlarmVolume, 0, i16::MAX, 1, Unit::None, 0),
+    c(0x0D45, Str::AlarmVolume, ALARM_VOLUMES, 0).packed(0x0D3C, 0, 3),
+    t(0x0D46, Str::AlarmRising, 0).packed(0x0D3C, 3, 1),
+    c(0x0D48, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 4, 2),
+    c(0x0D49, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 6, 2),
+    c(0x0D4A, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 8, 2),
+    c(0x0D4B, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 10, 2),
     // Timer presets (UI-5d): seconds, newest first.
     r(0x0D40, Str::TabTimer, 0, 32400, 1, Unit::None, 60),
     r(0x0D41, Str::TabTimer, 0, 32400, 1, Unit::None, 180),
@@ -813,9 +922,10 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 /// The item lists by the high byte of their keys: groups `0x01..=0x0C`
 /// in [`GROUPS`]' order, the apps' items `0x0D`, the games' `0x0E`, the
 /// reading settings `0x0F` (Books), Accessibility `0x10`, the Sequencer's
-/// `0x11` (with the `seq` feature only: the firmware's tables stay as
-/// they were) (a test holds every key to its list's byte). Plain slices,
-/// so a lookup touches one list and no closure.
+/// `0x11`, the Jack tools' `0x12`, the infrared remote's `0x13`, the USB
+/// sound card's `0x14` (empty without their features) (a test holds every
+/// key to its list's byte). Plain slices, so a lookup touches one list and
+/// no closure.
 static LISTS: [&[Setting]; LIST_COUNT] = {
     #[cfg(feature = "games")]
     let games: &'static [Setting] = &crate::games::SETTINGS;
@@ -825,6 +935,22 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let books: &'static [Setting] = &crate::books::SETTINGS;
     #[cfg(not(feature = "books"))]
     let books: &'static [Setting] = &[];
+    #[cfg(feature = "seq")]
+    let seq: &'static [Setting] = &crate::seq::SETTINGS;
+    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card", feature = "remote")))]
+    let seq: &'static [Setting] = &[];
+    #[cfg(feature = "jack")]
+    let jack: &'static [Setting] = &crate::jack::SETTINGS;
+    #[cfg(all(not(feature = "jack"), any(feature = "sound-card", feature = "remote")))]
+    let jack: &'static [Setting] = &[];
+    #[cfg(feature = "ir")]
+    let ir: &'static [Setting] = &crate::ir::SETTINGS;
+    #[cfg(all(not(feature = "ir"), any(feature = "sound-card", feature = "remote")))]
+    let ir: &'static [Setting] = &[];
+    #[cfg(feature = "sound-card")]
+    let card: &'static [Setting] = &crate::soundcard::SETTINGS;
+    #[cfg(all(not(feature = "sound-card"), feature = "remote"))]
+    let card: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -842,13 +968,31 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         games,
         books,
         ACCESSIBILITY,
-        #[cfg(feature = "seq")]
-        &crate::seq::SETTINGS,
+        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card", feature = "remote"))]
+        seq,
+        #[cfg(any(feature = "jack", feature = "sound-card", feature = "remote"))]
+        jack,
+        #[cfg(any(feature = "ir", feature = "sound-card", feature = "remote"))]
+        ir,
+        #[cfg(any(feature = "sound-card", feature = "remote"))]
+        card,
+        #[cfg(feature = "remote")]
+        &crate::remote::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = 16 + cfg!(feature = "seq") as usize;
+const LIST_COUNT: usize = if cfg!(feature = "remote") {
+    21
+} else if cfg!(feature = "sound-card") {
+    20
+} else if cfg!(feature = "ir") {
+    19
+} else if cfg!(feature = "jack") {
+    18
+} else {
+    16 + cfg!(feature = "seq") as usize
+};
 
 /// Stored items before each list (the cache index of its first stored
 /// item), computed at build time.
@@ -879,15 +1023,14 @@ fn list_of(id: SettingId) -> Option<usize> {
 }
 
 /// Settings kept (stored, with their key and value) but offered in no
-/// menu: Speed (0x0206) until the time stretch it needs exists (04 §5.1;
-/// owner 2026-11-26: "take speed off the menu for now"); Output (0x0604)
-/// because the YM03 has no route to choose: the Bluetooth module takes
-/// its audio after the headphone amplifier (U-BT-2), so the jack and a
-/// connected sink always carry the same sound and neither can be muted
-/// alone (VER-13, 2026-11-27).
+/// menu: Output (0x0604), because the YM03 has no route to choose: the
+/// Bluetooth module takes its audio after the headphone amplifier (U-BT-2),
+/// so the jack and a connected sink always carry the same sound and neither
+/// can be muted alone (VER-13, 2026-11-27); Speed (0x0206) in a build
+/// without the time stretch (feature `speed`, AU-6).
 #[must_use]
 pub const fn hidden(id: SettingId) -> bool {
-    id.0 == 0x0206 || id.0 == 0x0604
+    id.0 == 0x0604 || (id.0 == 0x0206 && !cfg!(feature = "speed"))
 }
 
 /// Look an item up by key.
@@ -915,8 +1058,35 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
-/// `seq`, the screen reader's speech rate and word with `screen-reader`).
-pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED;
+/// `seq`, the screen reader's speech rate and word with `screen-reader`,
+/// the signal generator's with `jack`, the IR remote's with `ir`, the USB
+/// sound card's word with `sound-card`, Pictures' view with `photos`, the
+/// presenter remote's four with `remote`).
+pub const STORED: usize = 88
+    + PHOTOS_STORED
+    + GAMES_STORED
+    + BOOKS_STORED
+    + SEQ_STORED
+    + READER_STORED
+    + JACK_STORED
+    + IR_STORED
+    + CARD_STORED
+    + REMOTE_STORED;
+/// Pictures › Thumbnails.
+const PHOTOS_STORED: usize = cfg!(feature = "photos") as usize;
+#[cfg(feature = "remote")]
+const REMOTE_STORED: usize = crate::remote::STORED_SETTINGS;
+#[cfg(not(feature = "remote"))]
+const REMOTE_STORED: usize = 0;
+#[cfg(feature = "jack")]
+const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
+#[cfg(not(feature = "jack"))]
+const JACK_STORED: usize = 0;
+#[cfg(feature = "ir")]
+const IR_STORED: usize = crate::ir::STORED_SETTINGS;
+#[cfg(not(feature = "ir"))]
+const IR_STORED: usize = 0;
+const CARD_STORED: usize = cfg!(feature = "sound-card") as usize;
 #[cfg(feature = "screen-reader")]
 const READER_STORED: usize = 2;
 #[cfg(not(feature = "screen-reader"))]
@@ -1040,6 +1210,16 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
                 out.push_i32(i32::from(v));
                 out.push_str(" m/s");
             }
+            #[cfg(feature = "jack")]
+            Unit::Jack(u) => crate::jack::push_unit(out, v, u),
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader if v <= 0 => {
+                out.push_str(lang.get(Str::BooksAsReader));
+            }
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader => {
+                format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out);
+            }
             #[cfg(feature = "screen-reader")]
             // Saturating: any i16 may be shown (VER-3, 2026-11-27).
             Unit::Quarters => format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out),
@@ -1051,7 +1231,7 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
 pub fn format_choice<const N: usize>(ch: Choice, lang: Lang, out: &mut StrBuf<N>) {
     match ch {
         Choice::S(s) => {
-            out.push_str(lang.get(s));
+            out.push_str_or_ellipsis(lang.get(s));
         }
         Choice::Lit(l) => {
             out.push_str(l);
@@ -1098,6 +1278,11 @@ pub struct SettingsCache {
 
 const DIRTY_WORDS: usize = STORED.div_ceil(32);
 
+/// Settings the UI's loop writes to the NOR in one turn; the rest in the
+/// turns after it. A store's sector filled up is erased beside music: a few
+/// writes a turn keep a reset's erases apart.
+pub const WRITES_A_TURN: usize = 4;
+
 /// Whether bit `i` of `d` is set.
 fn bit(d: &[u32; DIRTY_WORDS], i: usize) -> bool {
     d.get(i / 32).is_some_and(|w| w & (1 << (i % 32)) != 0)
@@ -1128,6 +1313,25 @@ impl SettingsCache {
         {
             *slot = v;
         }
+    }
+
+    /// Take the record an older firmware left under one of [`MOVED`]: after
+    /// every [`Self::load`], so that it wins over the word (it is there only
+    /// if that firmware ran last). The word is then dirty.
+    pub fn load_moved(&mut self, key: u16, bytes: &[u8]) {
+        let id = SettingId(key);
+        if let Some(v) = decode(id, bytes) {
+            self.set(id, v);
+        }
+    }
+
+    /// [`Self::load_moved`] with what reading the record gave. True if the
+    /// record may go once the words are written: one that could not be read
+    /// stays for the next start.
+    pub fn take_moved<E>(&mut self, key: u16, read: Result<Option<&[u8]>, E>) -> bool {
+        let Ok(Some(bytes)) = read else { return false };
+        self.load_moved(key, bytes);
+        true
     }
 
     #[must_use]
@@ -1171,7 +1375,11 @@ impl SettingsCache {
     /// Back to defaults; every item is marked for writing.
     pub fn reset(&mut self) {
         *self = SettingsCache::new();
-        // Every stored item, whatever their number.
+        self.mark_all();
+    }
+
+    /// Every stored item is written again, whatever their number.
+    pub fn mark_all(&mut self) {
         for i in 0..STORED {
             self.dirty[i / 32] |= 1 << (i % 32);
         }
@@ -1184,6 +1392,16 @@ impl SettingsCache {
             let v = self.vals.get(i).copied().unwrap_or(s.default);
             (s.id.0, encode(v))
         })
+    }
+
+    /// The next pending write as [`Self::take_dirty`] gives it; the others
+    /// stay marked.
+    pub fn pop_dirty(&mut self) -> Option<(u16, [u8; 2])> {
+        let (w, d) = self.dirty.iter_mut().enumerate().find(|(_, d)| **d != 0)?;
+        let i = w * 32 + d.trailing_zeros() as usize;
+        *d &= *d - 1;
+        let s = all().filter(|s| s.stored()).nth(i)?;
+        Some((s.id.0, encode(self.vals.get(i).copied().unwrap_or(s.default))))
     }
 
     #[must_use]
@@ -1341,6 +1559,76 @@ mod tests {
         const { assert!(STORE_KEYS + MIN_FREE_STORE_KEYS <= orpheus_settings::MAX_KEYS) };
     }
 
+    use orpheus_settings::{Nor, SECTOR};
+
+    /// The settings' sectors.
+    struct Ram(Vec<u8>);
+    impl Nor for Ram {
+        type Error = ();
+        async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+            buf.copy_from_slice(&self.0[off as usize..off as usize + buf.len()]);
+            Ok(())
+        }
+        async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+            for (m, d) in self.0[off as usize..].iter_mut().zip(data) {
+                *m &= *d;
+            }
+            Ok(())
+        }
+        async fn erase(&mut self, off: u32) -> Result<(), ()> {
+            self.0[off as usize..(off + SECTOR) as usize].fill(0xFF);
+            Ok(())
+        }
+    }
+
+    /// Found by reading, 2026-12-31: the UI's loop took the marks of all
+    /// settings and wrote the first eight. After "Reset to defaults" the
+    /// rest came back with their old values at the next start.
+    ///
+    /// Written a few a turn, all are at their defaults after a start, and
+    /// the store (all its keys in use) erases a sector at most once in many
+    /// turns.
+    #[test]
+    fn regress_a_reset_wrote_only_eight_settings() {
+        use embassy_futures::block_on;
+        use orpheus_settings::Store;
+        let mut s = block_on(Store::<Ram, 4>::mount(Ram(std::vec![0xFF; 4 * SECTOR as usize]))).unwrap();
+        for k in 0..(STORE_KEYS - STORED - 1) as u16 {
+            block_on(s.set(0x1F00 + k, &[1, 2])).unwrap();
+        }
+        block_on(s.set(orpheus_fm::presets::STORE_KEY, &[0x5A; orpheus_fm::presets::BYTES])).unwrap();
+        let keys: Vec<&Setting> = all().filter(|s| s.stored()).collect();
+        // From wherever the sector is filled up to.
+        for before in 0..40 {
+            for d in &keys {
+                block_on(s.set(d.id.0, &encode(d.default ^ 1))).unwrap();
+            }
+            for _ in 0..before {
+                block_on(s.set(0x1F00, &[3, 4])).unwrap();
+            }
+            let mut c = SettingsCache::new();
+            c.reset();
+            let (mut turn, mut erased) = (0u32, Vec::new());
+            while c.is_dirty() {
+                turn += 1;
+                let e = s.erases;
+                for (k, v) in core::iter::from_fn(|| c.pop_dirty()).take(WRITES_A_TURN) {
+                    block_on(s.set(k, &v)).unwrap();
+                }
+                if s.erases != e {
+                    erased.push(turn);
+                }
+            }
+            assert_eq!(turn as usize, STORED.div_ceil(WRITES_A_TURN));
+            assert!(erased.windows(2).all(|w| w[1] - w[0] >= 10), "erased in turns {erased:?}");
+            let mut b = [0; 2];
+            for d in &keys {
+                assert_eq!(block_on(s.get(d.id.0, &mut b)).unwrap(), Some(2));
+                assert_eq!(decode(d.id, &b), Some(d.default), "{:#06x}", d.id.0);
+            }
+        }
+    }
+
     /// 2026-11-26 (SEQ-2): with every app's settings (games, Salvo,
     /// Bricks, Books, Sequencer) the settings used 128 of the store's 128
     /// index keys, and with the Bluetooth address, the radio presets and
@@ -1357,26 +1645,7 @@ mod tests {
     #[test]
     fn regress_full_feature_settings_tree_fits_with_headroom() {
         use embassy_futures::block_on;
-        use orpheus_settings::{MAX_KEYS, MAX_VALUE, Nor, SECTOR, Store};
-
-        struct Ram(Vec<u8>);
-        impl Nor for Ram {
-            type Error = ();
-            async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
-                buf.copy_from_slice(&self.0[off as usize..off as usize + buf.len()]);
-                Ok(())
-            }
-            async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
-                for (m, d) in self.0[off as usize..].iter_mut().zip(data) {
-                    *m &= *d;
-                }
-                Ok(())
-            }
-            async fn erase(&mut self, off: u32) -> Result<(), ()> {
-                self.0[off as usize..(off + SECTOR) as usize].fill(0xFF);
-                Ok(())
-            }
-        }
+        use orpheus_settings::{MAX_KEYS, MAX_VALUE, SECTOR, Store};
 
         // With every feature (as `cargo test --workspace` builds it: the
         // simulator turns them all on) this is the full tree.
@@ -1397,8 +1666,12 @@ mod tests {
 
         let presets = [0x5Au8; orpheus_fm::presets::BYTES];
         let mut s = block_on(Store::<Ram, 4>::mount(Ram(std::vec![0xFF; 4 * SECTOR as usize]))).unwrap();
-        for &k in RETIRED {
+        // What an older firmware left, and what the start does with it.
+        for &k in RETIRED.iter().chain(MOVED) {
             block_on(s.set(k, &encode(10))).unwrap();
+        }
+        for &k in RETIRED.iter().chain(MOVED) {
+            block_on(s.remove(k)).unwrap();
         }
         let mut c = SettingsCache::new();
         c.reset();
@@ -1409,8 +1682,12 @@ mod tests {
         }
         block_on(s.set(BT_LAST_KEY, &[1, 2, 3, 4, 5, 6])).unwrap();
         block_on(s.set(orpheus_fm::presets::STORE_KEY, &presets)).unwrap();
-        assert_eq!(s.indexed(), STORE_KEYS);
-        assert!(MAX_KEYS - s.indexed() >= MIN_FREE_STORE_KEYS);
+        let mut kept = crate::kept::Kept::new();
+        for k in crate::kept::KEYS {
+            block_on(s.set(k, kept.raw(k))).unwrap();
+        }
+        assert_eq!(s.keys().count(), STORE_KEYS);
+        assert!(MAX_KEYS - s.keys().count() >= MIN_FREE_STORE_KEYS);
 
         // The free keys are usable: new settings, then every value and the
         // presets rewritten through several compactions.
@@ -1442,6 +1719,49 @@ mod tests {
         assert_eq!(get(&mut s, BT_LAST_KEY), Some(std::vec![1, 2, 3, 4, 5, 6]));
         assert_eq!(get(&mut s, orpheus_fm::presets::STORE_KEY).map(|v| v.len()), Some(presets.len() - 5));
         assert_eq!(s.indexed(), STORE_KEYS + MIN_FREE_STORE_KEYS);
+    }
+
+    /// GAPS-1 (2026-12-30): what an older firmware stored under a key of its
+    /// own arrives in the word, wins over an older word, and is written with
+    /// it; nothing else is.
+    #[test]
+    fn a_setting_moved_into_a_word_keeps_its_value() {
+        for &k in MOVED {
+            let id = SettingId(k);
+            let Some(d) = def(id) else { continue };
+            let (word, ..) = d.pack.expect("in a word");
+            assert_eq!(SettingsCache::new().get(id), d.default, "{k:#06x}: the word's default");
+            let up = d.step(d.default, 1);
+            let v = if up == d.default { d.step(d.default, -1) } else { up };
+            assert_ne!(v, d.default, "{k:#06x}");
+            let mut c = SettingsCache::new();
+            c.load(k, &encode(v));
+            assert_eq!(c.get(id), d.default, "{k:#06x}: not in the first pass");
+            c.load(word.0, &encode(def(word).unwrap().default));
+            c.load_moved(k, &encode(v));
+            assert_eq!(c.get(id), v, "{k:#06x}");
+            for &o in MOVED.iter().filter(|&&o| o != k) {
+                let o = SettingId(o);
+                assert_eq!(c.get(o), SettingsCache::new().get(o), "{:#06x} by {k:#06x}", o.0);
+            }
+            assert_eq!(c.take_dirty().map(|(k, _)| k).collect::<Vec<_>>(), [word.0]);
+            let mut c = SettingsCache::new();
+            c.load_moved(k, &encode(999));
+            assert_eq!(c.get(id), d.default, "{k:#06x}: out of range");
+        }
+    }
+
+    /// 2026-12-30: a record of an older firmware that could not be read at
+    /// the first start of the new one was removed all the same: an alarm
+    /// would have been lost to one read error.
+    #[test]
+    fn regress_a_moved_setting_that_could_not_be_read_was_removed() {
+        let mut c = SettingsCache::new();
+        assert!(!c.take_moved(0x0D32, Err::<Option<&[u8]>, _>(())));
+        assert!(!c.take_moved(0x0D32, Ok::<_, ()>(None)));
+        assert_eq!(c.take_dirty().count(), 0);
+        assert!(c.take_moved(0x0D32, Ok::<_, ()>(Some(&encode(1)[..]))));
+        assert_eq!(c.get(SettingId(0x0D32)), 1);
     }
 
     /// The cache's write marks cover every stored item, however many
@@ -1482,7 +1802,11 @@ mod tests {
         // The games' (the reading settings of Books are packed too: their
         // own test, `books::tests::settings_table`).
         let packed: Vec<&Setting> = all().filter(|s| s.pack.is_some() && s.id.0 >> 8 == 0x0E).collect();
-        assert_eq!(packed.len(), 22 + if cfg!(feature = "bricks") { 7 } else { 0 });
+        assert_eq!(
+            packed.len(),
+            22 + if cfg!(feature = "bricks") { 7 } else { 0 }
+                + if cfg!(feature = "game-sound") { 3 } else { 0 }
+        );
         let mut used = std::collections::BTreeMap::<u16, u16>::new();
         for s in &packed {
             let (w, shift, bits) = s.pack.unwrap();
@@ -1611,6 +1935,27 @@ mod tests {
         assert_eq!(c.take_dirty().count(), 0, "a stored Source is skipped");
     }
 
+    /// GAPS-1: the alarms' sound lives in bits of one word: every value of
+    /// each keeps the others.
+    #[test]
+    fn alarm_sound_packed() {
+        let word = id::ALARM_WORD;
+        let all: Vec<&Setting> = super::all().filter(|s| s.pack.is_some_and(|(w, ..)| w == word)).collect();
+        assert_eq!(all.len(), 6);
+        let mut c = SettingsCache::new();
+        for (i, s) in all.iter().enumerate() {
+            assert_eq!(c.get(s.id), 0);
+            for v in [1, 2, 5].into_iter().filter(|&v| s.validate(v) == v) {
+                assert!(c.set(s.id, v));
+                for (j, o) in all.iter().enumerate().filter(|(j, _)| *j != i) {
+                    assert_eq!(c.get(o.id), i16::from(j < i), "{:#06x}", o.id.0);
+                }
+            }
+            c.set(s.id, 1);
+        }
+        assert!(c.take_dirty().all(|(k, _)| k == word.0), "one word is stored");
+    }
+
     /// UI-5e: the tape's settings live in bits of the word 0x0D51 (Buffer
     /// on its own key), in the Radio group after Seek sensitivity, set and
     /// read without touching each other; the defaults are FLAC, 44.1 kHz,
@@ -1714,6 +2059,41 @@ mod tests {
         let mut d = SettingsCache::new();
         d.load(0x030C, &w[0].1);
         assert_eq!(d.get(id::LIST_ROLL), 0, "persisted off");
+    }
+
+    #[test]
+    fn speed_heard_is_the_choice_or_the_most() {
+        for (max, top) in [(0, 7), (255, 7), (200, 7), (150, 6), (110, 4), (100, 3)] {
+            for v in 0..8 {
+                assert_eq!(speed_heard(v, max), v.min(top), "{v} {max}");
+            }
+        }
+    }
+
+    #[test]
+    fn speeds_are_the_choices() {
+        let Kind::Choice(c) = def(id::SPEED).unwrap().kind else { panic!() };
+        assert_eq!(c.len(), SPEEDS.len());
+        for (c, s) in c.iter().zip(SPEEDS) {
+            assert!(matches!(c, Choice::Speed(v) if *v == s));
+        }
+        assert_eq!(SPEEDS[def(id::SPEED).unwrap().default as usize], 100);
+        assert_eq!(hidden(id::SPEED), !cfg!(feature = "speed"));
+    }
+
+    /// 2026-12-25: the developer command `sound …` published the Sound
+    /// settings with empty options, which read as the first speed: every
+    /// track after it went through the time stretch at 0.5× (twice the line
+    /// loads, Max instead of Mid, a 96 kHz WAV given up).
+    #[test]
+    fn regress_sound_test_command_set_half_speed() {
+        assert_eq!(speed_of_opts(0), 100);
+        for o in 0..OPT_VALID {
+            assert_eq!(speed_of_opts(o), 100, "{o:#x} was not published by the UI");
+        }
+        for (i, s) in SPEEDS.into_iter().enumerate() {
+            assert_eq!(speed_of_opts(OPT_VALID | (i as u8) << OPT_SPEED_SHIFT | 3), s);
+        }
     }
 
     #[test]
@@ -1879,7 +2259,7 @@ mod persistence {
             let rec: Vec<_> = old.take_dirty().collect();
             let mut c = SettingsCache::new();
             // Keys of no setting (removed items, the old key ranges).
-            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x1201, 0xFFFF] {
+            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x12FF, 0x1F01, 0xFFFF] {
                 assert!(def(SettingId(k)).is_none());
                 c.load(k, &encode(1));
             }

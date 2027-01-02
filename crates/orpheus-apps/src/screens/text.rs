@@ -113,6 +113,12 @@ impl TextScreen {
     }
 
     fn go<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, to: u32) {
+        if self.loading {
+            // The page was never drawn, so `to` is this page: ask for its
+            // text again (the last request may have been lost).
+            cx.svc.want_text(self.top);
+            return;
+        }
         if to != self.top && to < self.size {
             self.push_history();
             self.top = to;

@@ -17,11 +17,27 @@ pub mod games;
 pub mod icons;
 #[cfg(test)]
 mod id_tests;
+#[cfg(feature = "ir")]
+pub mod ir;
+#[cfg(feature = "jack")]
+pub mod jack;
+pub mod kept;
+pub mod lyrics;
+#[cfg(feature = "names")]
+pub mod names;
+#[cfg(feature = "photos")]
+pub mod photos;
+#[cfg(feature = "read-aloud")]
+pub mod read_aloud;
+#[cfg(feature = "remote")]
+pub mod remote;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;
 pub mod services;
 pub mod settings;
+#[cfg(feature = "sound-card")]
+pub mod soundcard;
 pub mod strings;
 pub mod tools;
 
@@ -30,6 +46,9 @@ pub use services::Services;
 pub use strings::{Lang, Str};
 
 use orpheus_ui::icons::Icon2;
+
+#[cfg(feature = "otp-entry")]
+pub mod auth_draft;
 
 /// True if `word` fits in `w` pixels, or is CJK (which breaks anywhere).
 #[doc(hidden)]
@@ -65,6 +84,10 @@ pub enum App {
     /// synth is not, SYN-3).
     #[cfg(feature = "seq")]
     Sequencer,
+    /// Jack tools (05 §7.17, §7.19, M18): the signal generator and the
+    /// peripheral control.
+    #[cfg(feature = "jack")]
+    JackTools,
 }
 
 impl App {
@@ -72,7 +95,8 @@ impl App {
     pub const COUNT: usize = 11
         + cfg!(feature = "games") as usize
         + cfg!(feature = "books") as usize
-        + cfg!(feature = "seq") as usize;
+        + cfg!(feature = "seq") as usize
+        + cfg!(feature = "jack") as usize;
 
     pub const ALL: [App; App::COUNT] = [
         App::Music,
@@ -92,6 +116,8 @@ impl App {
         App::Books,
         #[cfg(feature = "seq")]
         App::Sequencer,
+        #[cfg(feature = "jack")]
+        App::JackTools,
     ];
 
     /// Home's grid order: [`App::ALL`] with Settings last (Prev on Home's
@@ -113,6 +139,8 @@ impl App {
         App::Books,
         #[cfg(feature = "seq")]
         App::Sequencer,
+        #[cfg(feature = "jack")]
+        App::JackTools,
         App::Settings,
     ];
 
@@ -136,6 +164,8 @@ impl App {
             App::Books => Str::AppBooks,
             #[cfg(feature = "seq")]
             App::Sequencer => Str::AppSequencer,
+            #[cfg(feature = "jack")]
+            App::JackTools => Str::AppJackTools,
         }
     }
 
@@ -159,6 +189,8 @@ impl App {
             App::Books => &icons::BOOKS,
             #[cfg(feature = "seq")]
             App::Sequencer => &icons::SEQUENCER,
+            #[cfg(feature = "jack")]
+            App::JackTools => &icons::JACK_TOOLS,
         }
     }
 
@@ -195,6 +227,11 @@ impl App {
             // Not in the firmware yet (SEQ-1: no synth on the player).
             #[cfg(feature = "seq")]
             App::Sequencer => false,
+            // Not in the firmware yet (its feature `jack` is off: no room; an
+            // image built with it shows the app all the same,
+            // `app_available`).
+            #[cfg(feature = "jack")]
+            App::JackTools => false,
         }
     }
 
@@ -224,6 +261,11 @@ mod tests {
             if a == App::Sequencer {
                 continue;
             }
+            // Not in the shipped firmware (its feature `jack` is off).
+            #[cfg(feature = "jack")]
+            if a == App::JackTools {
+                continue;
+            }
             assert!(a.on_player(), "{a:?} missing from the player's Home");
         }
     }
@@ -245,5 +287,115 @@ mod tests {
         };
         assert!(fits(&mut g, services::PLAYER_HARDWARE));
         assert!(!fits(&mut g, "Yoton YM03 (ATJ2157)"), "the old string");
+    }
+
+    /// 2026-12-26, on the player: "Could not be cha…", "Added to the
+    /// playl…", "Already in Favouri…": a toast had one line for 110 pixels.
+    /// It takes a second one now ([`orpheus_ui::widgets::overlay::Toast`]);
+    /// what Orpheus says itself must fit the two.
+    #[test]
+    fn regress_toasts_were_cut_off() {
+        use orpheus_ui::event::Instant;
+        use orpheus_ui::widgets::overlay::Toast;
+        let mut fb = std::vec![0u16; orpheus_ui::gfx::FB_PIXELS];
+        let mut d = DirtySet::new();
+        let mut g = Gfx::new(&mut fb, &mut d, Theme::Dark.palette(Accent::Blue), None);
+        let mut two = 0;
+        for s in [
+            Str::AddedToQueue,
+            Str::ApeLevelTooHigh,
+            Str::BookmarkAdded,
+            Str::BookmarksNotSaved,
+            Str::GameNotSaved,
+            Str::BooksBookmarkAdded,
+            Str::BooksBookmarksFull,
+            Str::BooksEnd,
+            Str::BooksNoBookmarks,
+            Str::BooksNoContents,
+            Str::BtDisconnected,
+            Str::BtDisconnectFirst,
+            Str::BtTurnOn,
+            Str::BuildingLibrary,
+            Str::CardFormatted,
+            Str::CardRemoved,
+            Str::CheckFailed,
+            Str::CouldNotChange,
+            Str::Deleted,
+            Str::DeveloperOn,
+            Str::Done,
+            Str::DriveForcedRo,
+            Str::DriveNoFolder,
+            Str::GameNextGame,
+            #[cfg(feature = "ir")]
+            Str::IrAdded,
+            #[cfg(feature = "ir")]
+            Str::IrCardError,
+            #[cfg(feature = "ir")]
+            Str::IrNoOutput,
+            #[cfg(feature = "ir")]
+            Str::IrRemoved,
+            #[cfg(feature = "jack")]
+            Str::JackGuard,
+            #[cfg(feature = "jack")]
+            Str::JackNoProfiles,
+            #[cfg(feature = "jack")]
+            Str::JackSaved,
+            #[cfg(feature = "jack")]
+            Str::JackSaveFailed,
+            Str::NoCard,
+            Str::NoPresets,
+            Str::NoRecordings,
+            Str::NoStations,
+            Str::NothingPlaying,
+            Str::NotYet,
+            Str::PlayingNext,
+            Str::PresetsFull,
+            Str::QueueFull,
+            Str::RadioOff,
+            Str::RecStopFirst,
+            #[cfg(feature = "remote")]
+            Str::RemBusy,
+            Str::Started,
+            Str::StorageBusy,
+            Str::TapeGapsShort,
+            Str::TapeStarted,
+            Str::TapeStopped,
+            Str::TrackMissing,
+            Str::SongNotFound,
+            Str::UpdBattery,
+            Str::UpdKeepOn,
+            Str::AddedToPlaylist,
+            Str::AddedFavourites,
+            Str::AlreadyFavourite,
+            Str::RemovedFromPlaylist,
+            Str::NothingToPlay,
+            #[cfg(feature = "names")]
+            Str::Renamed,
+            #[cfg(feature = "names")]
+            Str::FolderMade,
+            #[cfg(feature = "names")]
+            Str::NameExists,
+        ] {
+            let text = Lang::ENGLISH.get(s);
+            let mut t = Toast::new(text.into(), Instant(0));
+            assert_eq!(t.text.as_str(), text, "longer than a toast holds");
+            assert!(t.fits(&mut g), "{text}");
+            t.draw(&mut g);
+            two += u32::from(t.two);
+            assert!(t.rect().y >= orpheus_ui::gfx::CONTENT.y);
+        }
+        assert!(two >= 3, "{two}");
+        // A recording that lost sound (the file's name after it may be cut).
+        for s in [Str::RecSaved, Str::RecCardFull] {
+            let text = std::format!("{} · {} 999", Lang::ENGLISH.get(s), Lang::ENGLISH.get(Str::RecGaps));
+            assert!(Toast::new(text.as_str().into(), Instant(0)).fits(&mut g), "{text}");
+        }
+        let en = |s| Lang::ENGLISH.get(s);
+        let text =
+            std::format!("{} · {} 999 · {}", en(Str::RecSaved), en(Str::RecGaps), en(Str::RecTryAdpcm));
+        assert!(Toast::new(text.as_str().into(), Instant(0)).fits(&mut g), "{text}");
+        assert!(
+            !Toast::new("Three lines would be needed for all of this one".into(), Instant(0)).fits(&mut g)
+        );
     }
 }

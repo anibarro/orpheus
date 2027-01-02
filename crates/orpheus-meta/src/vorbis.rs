@@ -5,7 +5,7 @@ use orpheus_audio::SeekSource;
 
 use crate::io::{goto, peek};
 use crate::text::Encoding;
-use crate::{BUF, Located, Lyrics, LyricsKind, MetaError, Opts, Progress, SCRATCH, Tags, apply_key, tryp};
+use crate::{BUF, Located, Lyrics, LyricsKind, Progress, SCRATCH, Tags, apply_key, tryp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum C {
@@ -31,10 +31,8 @@ impl Comment {
         &mut self,
         src: &mut dyn SeekSource,
         tags: &mut Tags,
-        _opts: &Opts,
         scratch: &mut [u8; BUF],
-        fill: bool,
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             let pos = src.position();
             match self.phase {
@@ -42,7 +40,7 @@ impl Comment {
                     let v = tryp!(peek(src, 4));
                     let vl = u64::from(v.u32_le(0).unwrap_or(u32::MAX));
                     if pos + 4 + vl > self.end || goto(src, pos + 4 + vl).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     self.phase = C::Count;
                 }
@@ -54,13 +52,13 @@ impl Comment {
                 }
                 C::Item => {
                     if self.left == 0 || pos + 4 > self.end {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     let v = tryp!(peek(src, 4));
                     let len = v.u32_le(0).unwrap_or(u32::MAX) as usize;
                     let next = pos + 4 + len as u64;
                     if next > self.end {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     let want = len.min(SCRATCH);
                     let v = tryp!(peek(src, 4 + want));
@@ -81,12 +79,12 @@ impl Comment {
                             }
                         } else {
                             let value = Encoding::Utf8.decode(&item[eq + 1..], Default::default());
-                            apply_key(tags, key, value.as_str(), fill);
+                            apply_key(tags, key, value.as_str(), false);
                         }
                     }
                     self.left -= 1;
                     if goto(src, next).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
             }

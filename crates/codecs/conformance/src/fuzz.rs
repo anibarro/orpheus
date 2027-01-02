@@ -5,7 +5,7 @@
 //! contract (`NeedData` that cannot be satisfied, an empty PCM block), or a
 //! stream that does not end within the iteration budget.
 
-use orpheus_audio::{Format, SeekStep};
+use orpheus_audio::{ContainerInfo, Format, SeekStep};
 
 use crate::drive::{self, Cfg, Fail, Next};
 use crate::rng::Rng;
@@ -31,7 +31,8 @@ fn run(file: &[u8], cfg: &Cfg, seek_after: Option<(u32, u64)>) -> Result<(), Fai
     } else {
         orpheus_audio::SliceSource::ring(file, cfg.ring)
     };
-    let (format, hint) = drive::probe(&mut src, cfg, None)?;
+    let (format, mp4) = drive::probe(&mut src, cfg, None)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, _, _) = drive::open(&mut src, cfg, format, &hint, &mut arena)?;
     let (mut out, mut corrupt, mut ns) = (Vec::new(), 0u32, 0u128);
@@ -117,6 +118,29 @@ pub fn speex(data: &[u8]) {
     decode_with(data, Some(Format::Ogg(orpheus_audio::OggCodec::Speex)));
 }
 
+/// Raw AAC (ADTS).
+pub fn aac(data: &[u8]) {
+    decode_with(data, Some(Format::Adts));
+}
+
+/// MP4: the container, the codec in it (AAC or ALAC), its tags.
+pub fn mp4(data: &[u8]) {
+    decode_with(data, Some(Format::Mp4));
+    if let Some((&sel, file)) = data.split_first()
+        && file.len() > 2
+    {
+        meta_of(Format::Mp4, sel, &file[2..]);
+    }
+}
+
+pub fn wavpack(data: &[u8]) {
+    decode_with(data, Some(Format::WavPack));
+}
+
+pub fn ape(data: &[u8]) {
+    decode_with(data, Some(Format::Ape));
+}
+
 /// The Ogg packet readers alone (zero-copy and reassembling), over a
 /// simulated ring.
 pub fn ogg(data: &[u8]) {
@@ -174,6 +198,30 @@ pub fn probe(data: &[u8]) {
     let src = orpheus_audio::SliceSource::new(data);
     let _ = orpheus_audio::probe(&src, Some(b"mp3"));
     let _ = orpheus_audio::probe(&src, None);
+    ahead(data);
+}
+
+/// The file taken apart ahead, as the player reads it (8 KiB at a time):
+/// its format and plan, an MP4's boxes, an Ogg file's length. It ends, and
+/// a length is one the file has data for.
+fn ahead(file: &[u8]) {
+    let len = file.len() as u64;
+    let mut a = orpheus_codecs::ahead::Ahead::new();
+    for alone in [false, true] {
+        if alone {
+            a.begin_length();
+        } else {
+            a.begin();
+        }
+        let mut reads = 0;
+        while let Some(at) = a.next_read() {
+            reads += 1;
+            assert!(reads <= 80, "the file is read for ever");
+            let at = usize::try_from(at).unwrap_or(usize::MAX).min(file.len());
+            a.window(&file[at..file.len().min(at + 8192)], len, None);
+        }
+        assert!(a.frames().is_none_or(|n| n > 0 && n <= (len * u64::from(u32::MAX)) / 8));
+    }
 }
 
 /// A named target body.
@@ -183,23 +231,27 @@ pub type Target = (&'static str, fn(&[u8]));
 /// refill size. It must finish without breaking the `NeedData` contract
 /// and with a bounded number of `Continue`s.
 pub fn meta(data: &[u8]) {
-    use orpheus_audio::{ByteSource, SliceSource};
-    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
     let Some((&sel, file)) = data.split_first() else { return };
     let format = [Format::Mpeg, Format::Flac, Format::Wav, Format::Aiff][usize::from(sel & 3)];
-    let chunk = CHUNKS[usize::from(sel >> 2) % CHUNKS.len()];
+    meta_of(format, sel >> 2, file);
+}
+
+fn meta_of(format: Format, sel: u8, file: &[u8]) {
+    use orpheus_audio::{ByteSource, SliceSource};
+    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
+    let chunk = CHUNKS[usize::from(sel) % CHUNKS.len()];
     let mut src = SliceSource::ring(file, 32 * 1024);
     let mut r = TagReader::new(format, Opts::default());
     let mut tags = Tags::default();
     let mut continues = 0usize;
     for _ in 0..drive::budget(file.len()) {
         match r.step(&mut src, &mut tags) {
-            Ok(MetaStep::Done) | Err(_) => return,
-            Ok(MetaStep::Continue) => {
+            MetaStep::Done => return,
+            MetaStep::Continue => {
                 continues += 1;
                 assert!(continues <= file.len() + 16, "tag reader spins");
             }
-            Ok(MetaStep::NeedData(n)) => {
+            MetaStep::NeedData(n) => {
                 assert!(n > src.available() && !src.at_end(), "tag reader NeedData contract");
                 if chunk == 0 { src.refill() } else { src.trickle(chunk) }
             }
@@ -241,6 +293,10 @@ pub const TARGETS: &[Target] = &[
     ("vorbis", vorbis),
     ("opus", opus),
     ("speex", speex),
+    ("aac", aac),
+    ("mp4", mp4),
+    ("wavpack", wavpack),
+    ("ape", ape),
     ("ogg", ogg),
     ("probe", probe),
     ("meta", meta),

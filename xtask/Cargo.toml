@@ -8,10 +8,13 @@ publish = false
 
 [dependencies]
 orpheus-proto.workspace = true
+orpheus-audio = { path = "../crates/orpheus-audio" }
 orpheus-host = { path = "../crates/orpheus-host" }
 orpheus-update = { path = "../crates/orpheus-update", features = ["std"] }
 orpheus-pager = { path = "../crates/orpheus-pager", features = ["sim"] }
 orpheus-power = { path = "../crates/orpheus-power" }
+# MEAS-4: the plan file, the log's columns.
+orpheus-meas = { path = "../crates/orpheus-meas" }
 anyhow = "1"
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 toml = "0.8"
@@ -35,7 +38,7 @@ orpheus-web = { path = "../sim/web" }
 # (expected frames), key indices of the developer channel, reply checks.
 orpheus-sim = { path = "../sim" }
 # VER-13: the settings tree with every feature (the matrix tool).
-orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "seq", "screen-reader"] }
+orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "seq", "jack", "ir", "playlists", "sound-card", "remote", "screen-reader", "speed", "otp-entry"] }
 orpheus-input = { path = "../crates/orpheus-input" }
 orpheus-midi = { path = "../crates/orpheus-midi" }
 orpheus-synth = { path = "../crates/orpheus-synth" }
@@ -46,3 +49,10 @@ orpheus-tts = { path = "../crates/orpheus-tts", features = ["build"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# U-AUD-15: `jack-measure` on what the engine makes.
+orpheus-jack = { path = "../crates/orpheus-jack" }
+# MEAS-4: `meas run` against the simulated player.
+orpheus-meas = { path = "../crates/orpheus-meas", features = ["sim"] }
+orpheus-fs = { path = "../crates/orpheus-fs", features = ["std"] }

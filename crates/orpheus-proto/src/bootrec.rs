@@ -19,6 +19,22 @@ pub const ENTRY_OFFSET: u32 = 0x10;
 /// Where our stage 1 moves itself: outside the RAM the ROM works in, below
 /// stage 2.
 pub const RUN: u32 = 0x0010_2000;
+/// The guard against a boot code that hangs. The ROM arms the watchdog
+/// (11.2 s) before it starts stage 1, so a hang ends in a reset; without a
+/// guard the same code would hang again, for ever. Stage 1 therefore leaves
+/// `PATH_STAGE1` in the upper half of the boot-info word
+/// (`crate::mailbox`), which stage 2 overwrites as soon as it has decided.
+/// If stage 1 finds its own mark at the next start, it goes to USB
+/// recovery. SRAM0 keeps its content over a watchdog reset, not over a
+/// power-off; [`SEEN`] tells the two apart: it holds [`SEEN_MAGIC`] once
+/// stage 1 has run since the player was switched on, so that the random
+/// content after power-on is no mark. In the area that survives a reset,
+/// below the fault record.
+pub const SEEN: u32 = 0x0013_7CFC;
+/// The address of the watchdog's register, which stage 1 has at hand.
+pub const SEEN_MAGIC: u32 = 0xC003_001C;
+/// What the ROM and stage 1 write there: on, reset after 11.2 s, fed.
+pub const WATCHDOG: u32 = 0x1D;
 /// Header byte 2 of a 512-byte record, and byte 3.
 pub const TYPE_512: u8 = 0xA5;
 pub const BYTE3: u8 = 0x01;

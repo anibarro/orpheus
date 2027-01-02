@@ -78,11 +78,21 @@ impl SpeechService for Capture {
 // ------------------------------------------------------------ the lint
 
 const PLAY: &str = "set:queue=takk set:track=1 set:pos=47000";
+/// A photograph in the viewer (AU-14b).
+const PHOTO: &str = "set:photocard=1 next*5 ok wait:600 prev*2 ok wait:100 expect-screen:PictureViewer";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
+const JACK: &str = "set:jack=on set:0x121D=1";
 const GRID: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait:50 expect-screen:SeqGrid";
+const REMOTE: &str = "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present";
 const DRIVE: &str = "down*2 next ok wait:100 expect-screen:UsbDrive";
 const GAMES: &str = "set:games=on set:gameseed=7 prev*3 ok wait:100 expect-screen:Games";
+
+/// The Authenticator with its typed parts (OTP-2b).
+const TYPED: &str = "set:otpentry=on goto:Authenticator wait:100";
+/// Up to a new account's secret.
+const TO_SECRET: &str = "set:vault=unlocked set:otpentry=on goto:Authenticator wait:100 menu down ok wait:50 \
+     ok hold:ok wait:50 ok hold:ok wait:50";
 
 /// (what, journey from a fresh simulator): together every screen.
 fn lint_journeys() -> Vec<(&'static str, String)> {
@@ -99,9 +109,12 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("notice", "set:card=absent ok expect-screen:Notice".into()),
         ("music", "ok wait:100 expect-screen:Music".into()),
         ("bookmarks", "ok wait:100 up ok wait:100 expect-screen:Bookmarks".into()),
-        ("folders", "ok down*8 ok wait:100 expect-screen:Folders".into()),
+        ("folders", "ok down*7 ok wait:100 expect-screen:Folders".into()),
         ("library", "set:library=ready ok down ok wait:100 expect-screen:MusicLibrary".into()),
         ("library albums", "set:library=ready ok down ok wait:100 ok wait:100 expect-screen:MusicLibrary".into()),
+        ("playlists", "set:playlists=demo ok down*6 ok wait:100 expect-screen:MusicLibrary".into()),
+        ("playlist entries", "set:playlists=demo ok down*6 ok wait:100 down*4 ok wait:100 down".into()),
+        ("add to playlist", "set:playlists=demo ok down*6 ok wait:100 down*4 menu down*4 ok wait:100".into()),
         ("now playing", format!("{PLAY} goto:NowPlaying wait:100")),
         ("now playing views", format!("{PLAY} goto:NowPlaying wait:100 down wait:50")),
         ("up next", format!("{PLAY} goto:NowPlaying wait:100 down*3 wait:100")),
@@ -110,10 +123,17 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("equaliser", "goto:Equaliser wait:50".into()),
         ("files", "next ok wait:100 expect-screen:Files".into()),
         ("files big", "next ok down*2 ok ok wait:600".into()),
-        ("properties", "next ok wait:100 menu down*2 ok wait:100 expect-screen:Properties".into()),
+        ("properties", "next ok wait:100 menu down*5 ok wait:100 expect-screen:Properties".into()),
         ("text", "next ok ok wait:100 ok wait:200 expect-screen:TextViewer".into()),
         ("pictures", "next*5 ok wait:100 expect-screen:Pictures".into()),
         ("picture", "next*5 ok wait:100 ok wait:100 expect-screen:PictureViewer".into()),
+        ("picture list", "set:0x0D04=0 next*5 ok wait:100 expect-screen:Pictures".into()),
+        ("photo folder", "set:photocard=1 next*5 ok wait:600 ok wait:300 expect-screen:Pictures".into()),
+        ("photo menu", "set:photocard=1 next*5 ok wait:600 next*2 menu".into()),
+        ("photo full size", format!("{PHOTO} ok*2 wait:100")),
+        ("photo viewer menu", format!("{PHOTO} menu")),
+        ("photo delete", format!("{PHOTO} menu up ok wait:50")),
+        ("wallpaper setting", "prev ok down*2 ok down*5 ok wait:100".into()),
         ("radio", "next*2 ok wait:1100 expect-screen:Radio".into()),
         (
             "presets",
@@ -126,7 +146,7 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("bt paired", "set:bt=on next*3 ok wait:100 down*3 ok expect-screen:BtPaired".into()),
         ("recorder", "next*4 ok wait:200 expect-screen:Recorder".into()),
         ("recording", "set:recsignal=tone next*4 ok wait:200 ok wait:1500".into()),
-        ("recordings", "next*4 ok wait:200 menu down*7 ok wait:200 expect-screen:Recordings".into()),
+        ("recordings", "next*4 ok wait:200 menu down*8 ok wait:200 expect-screen:Recordings".into()),
         ("steps", "set:steps=4321 next*6 ok expect-screen:Steps".into()),
         ("steps week", "set:week=3000/9000/12000/500/7000/0/4321 next*6 ok next".into()),
         ("stopwatch", "next*7 ok wait:100 expect-screen:Stopwatch".into()),
@@ -137,6 +157,18 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("authenticator", "set:vault=unlocked goto:Authenticator wait:100".into()),
         ("authenticator code", "set:vault=unlocked goto:Authenticator wait:100 ok wait:50".into()),
         ("authenticator pad", "goto:Authenticator wait:100".into()),
+        ("authenticator set-up", format!("{TYPED} wait:50")),
+        ("passphrase", format!("set:vault=phrase-locked {TYPED}")),
+        ("passphrase typed", format!("set:vault=phrase-locked {TYPED} ok*3 next")),
+        ("new passphrase", format!("{TYPED} next ok wait:50 ok hold:ok wait:50")),
+        ("account by hand", format!("set:vault=unlocked {TYPED} menu down ok wait:50")),
+        ("account symbols", format!("set:vault=unlocked {TYPED} menu down ok wait:50 menu down*2")),
+        ("account secret", format!("{TO_SECRET} ok*2")),
+        ("account form", format!("{TO_SECRET} ok*8 hold:ok wait:50 down*3")),
+        ("account check", format!("{TO_SECRET} ok*8 hold:ok wait:50 up ok wait:50")),
+        ("change PIN", "set:vault=unlocked goto:Authenticator wait:100 menu down*4 ok wait:50".into()),
+        ("current passphrase", format!("set:vault=phrase {TYPED} menu down*7 ok wait:50 next ok wait:50")),
+        ("rename", format!("set:vault=unlocked {TYPED} menu down*3 ok wait:50")),
         ("usb drive", DRIVE.into()),
         ("drive files", format!("{DRIVE} ok wait:100 expect-screen:DriveFiles")),
         ("drive options", format!("{DRIVE} ok wait:100 expect-screen:DriveFiles down ok expect-screen:DriveOptions")),
@@ -147,6 +179,16 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                  expect-screen:DriveStatus"
             ),
         ),
+        ("sound card notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        (
+            "sound card",
+            "set:uachost=both goto:SoundCard wait:50 ok set:usb=host wait:200 expect-screen:SoundCard".into(),
+        ),
+        ("remote", "goto:Remote wait:50 expect-screen:Remote".into()),
+        ("remote keys", "goto:RemoteKeys wait:50 expect-screen:RemoteKeys".into()),
+        ("remote key", "goto:RemoteKeys wait:50 ok wait:50 expect-screen:RemoteKey".into()),
+        ("presenting", format!("{REMOTE} ok next down wait:100 expect-screen:Present")),
+        ("presenting, no cable", format!("{REMOTE} ok set:usb=off wait:100 expect-screen:Present")),
         ("settings", "prev ok expect-screen:Settings".into()),
         ("choice", "prev ok down*2 ok down*3 ok expect-screen:Choice".into()),
         ("slider", "prev ok down*2 ok ok expect-screen:Slider".into()),
@@ -157,7 +199,7 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("home apps", "prev ok down*2 ok down*11 ok expect-screen:HomeApps".into()),
         ("developer", "prev ok down*11 ok ok expect-screen:Info ok*5 wait:200 back up ok expect-screen:Developer".into()),
         ("update", "prev ok down*11 ok down ok wait:300 expect-screen:UpdateFirmware".into()),
-        ("reset dialog", "prev ok down*11 ok down*4 ok".into()),
+        ("reset dialog", "prev ok down*11 ok down*3 ok".into()),
         ("format dialog", "prev ok down*10 ok down*4 ok".into()),
         ("speech rate", "prev ok up ok down*4 ok expect-screen:Slider".into()),
         ("games", GAMES.into()),
@@ -199,6 +241,28 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                 .into(),
         ),
         ("seq keys", format!("{GRID} down*8 menu down*10 ok wait:50 expect-screen:SeqKeys")),
+        ("jack tools", format!("{JACK} goto:JackTools")),
+        (
+            "jack profiles",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 expect-screen:Peripherals"),
+        ),
+        ("jack generator", format!("{JACK} goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack sweep", format!("{JACK} set:0x1201=7 goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack presets", format!("{JACK} goto:JackTools ok wait:50 menu ok wait:50 expect-screen:JackPresets")),
+        ("jack settings", format!("{JACK} goto:JackTools ok wait:50 menu down ok wait:50 expect-screen:JackSettings")),
+        (
+            "jack profile",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 down*3 ok wait:50 expect-screen:Peripheral"),
+        ),
+        (
+            "jack profile error",
+            format!("{JACK} set:profile=nope goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral"),
+        ),
+        ("ir remotes", "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList".into()),
+        ("ir remote", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*4 ok wait:50 expect-screen:IrRemote ok wait:300".into()),
+        ("ir list", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir favourites", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir search", "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch".into()),
     ];
     for g in 0..13 {
         v.push(("settings group", format!("prev ok down*{g} ok expect-screen:SettingsGroup")));
@@ -280,6 +344,15 @@ const ALL_SCREENS: &[&str] = &[
     "SeqSong",
     "SeqKeys",
     "SeqLive",
+    "JackTools",
+    "Generator",
+    "JackPresets",
+    "JackSettings",
+    "Peripherals",
+    "Peripheral",
+    "IrList",
+    "IrRemote",
+    "IrSearch",
 ];
 
 /// What the reader would say on entering what `s` shows, at `v`.
@@ -418,7 +491,7 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "dialog",
-            "set:0x1004=1 wait:2500 prev ok down*11 ok down*4 wait:2500 ok wait:4000 prev wait:1500 back wait:2500",
+            "set:0x1004=1 wait:2500 prev ok down*11 ok down*3 wait:2500 ok wait:4000 prev wait:1500 back wait:2500",
         ),
         (
             "lock",
@@ -432,7 +505,21 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
             "screen_off",
             "set:0x1004=1 set:timers=run set:0x0302=0 wait:2500 wait:4000 next wait:2500 ok wait:2500 back wait:2000",
         ),
+        (
+            "photos",
+            "set:photocard=1 set:0x1004=1 wait:2500 next*5 ok wait:2500 next*10 wait:2500 prev ok wait:2500 ok*2 \
+             wait:2500 next wait:1500 menu up wait:1500 ok wait:3000",
+        ),
         ("interrupt", "set:0x1004=1 wait:300 ok wait:200 down down down wait:2500"),
+        // The USB sound card (UAC-4): in use, its volume, its menu, where am
+        // I, and stopped by ear alone.
+        (
+            "sound_card",
+            "set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 \
+             down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back \
+             wait:2500 chord:back+ok:800 wait:8000 back wait:4000 prev wait:1500 ok wait:3000 back wait:4000 ok \
+             wait:4000",
+        ),
     ]
 }
 
@@ -586,7 +673,7 @@ fn earcons_for_roles_and_events() {
     for want in [Earcon::ReaderOn, Earcon::Enter, Earcon::Wrap, Earcon::Back, Earcon::Menu] {
         assert!(e.contains(&want), "{want:?} in {e:?}");
     }
-    let d = sim("set:0x1004=1 wait:500 prev ok down*11 ok down*4 ok wait:300");
+    let d = sim("set:0x1004=1 wait:500 prev ok down*11 ok down*3 ok wait:300");
     assert!(earcons(&d).contains(&Earcon::Dialog), "{:?}", earcons(&d));
     // A switch: Settings › Display › List roll-around.
     let mut sw = sim("set:0x1004=1 wait:500 prev ok down*2 ok wait:300");

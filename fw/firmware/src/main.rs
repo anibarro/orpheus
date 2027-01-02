@@ -32,10 +32,22 @@ mod drive;
 mod fm;
 mod frame;
 mod games;
+#[cfg(feature = "ir")]
+mod ir;
+#[cfg(feature = "jack")]
+mod jack;
 mod kbd;
 mod library;
+mod lyrics;
+#[cfg(feature = "meas")]
+mod meas;
 mod media;
+#[cfg(feature = "photos")]
+mod photos;
 mod pictures;
+#[cfg(feature = "playlists")]
+mod playlists;
+mod pool;
 mod rec;
 mod sensor;
 mod services;
@@ -60,8 +72,12 @@ mod speech {
         });
     }
 }
+#[cfg(feature = "remote")]
+mod remote;
 mod state;
 mod tape;
+#[cfg(feature = "usb-audio")]
+mod uac;
 mod ui;
 mod update;
 mod usbdev;
@@ -75,13 +91,24 @@ use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Ticker, Timer};
 use orpheus_power::{gauge, governor};
 use orpheus_proto::layout;
+use orpheus_proto::mailbox::{LastReset, Missing};
 use orpheus_proto::slot::{LAYOUT_FULL, SlotHeader};
 use static_cell::StaticCell;
 use yoton_bsp::charger::{self, Charger};
 use yoton_bsp::keys;
 
 /// Key edges from the ladders and from the developer channel.
-pub static KEYS: Channel<CriticalSectionRawMutex, (orpheus_input::Key, bool), 16> = Channel::new();
+pub static KEYS: Channel<CriticalSectionRawMutex, orpheus_input::Edge, 16> = Channel::new();
+/// When the keys were last sampled (`orpheus_input::stamp`), the edges it
+/// made sent: how far the UI may judge a hold (`KeyMapper::pump`).
+pub static KEYS_SEEN: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// An edge that did not come from the keys (the developer channel, a
+/// measurement), now.
+pub fn send_key(key: orpheus_input::Key, down: bool) -> bool {
+    let at = orpheus_input::stamp(atj2157_hal::time::now_us());
+    KEYS.try_send(orpheus_input::Edge { key, down, at }).is_ok()
+}
 /// Battery/cable changes for the UI.
 pub static BATTERY: Channel<CriticalSectionRawMutex, (), 2> = Channel::new();
 
@@ -96,6 +123,10 @@ async fn input() {
     let mut ear = (false, 0u8);
     loop {
         ticker.next().await;
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::tick();
+        }
         let s = keys::sample();
         let level = s.ladder1 & 0x3FF;
         let sensed = if level >= 592 { Some(false) } else { keys::earphones_present(s).then_some(true) };
@@ -105,10 +136,12 @@ async fn input() {
                 state::EARPHONES.store(x, core::sync::atomic::Ordering::Relaxed);
             }
         }
-        let (ev, n) = deb.feed(keys::decode(s));
+        let at = orpheus_input::stamp(atj2157_hal::time::now_us());
+        let (ev, n) = deb.feed(keys::decode(s), at);
         if n > 0 {
             send_keys(&ev[..n]);
         }
+        KEYS_SEEN.store(at, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -120,7 +153,11 @@ async fn input() {
 #[inline(never)]
 fn send_keys(ev: &[orpheus_input::Edge]) {
     for e in ev {
-        let _ = KEYS.try_send((e.key, e.down));
+        #[cfg(feature = "meas")]
+        if meas::owner_key(e.key, e.down) {
+            continue;
+        }
+        let _ = KEYS.try_send(*e);
     }
 }
 
@@ -167,6 +204,10 @@ async fn power() {
         if drain::active() {
             drain_sample(mv, i, pct, charge);
         }
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::second(mv, gauge::raw_to_mv(i.battery_raw), pct);
+        }
         if pct != last_pct {
             last_pct = pct;
             let _ = BATTERY.try_send(());
@@ -210,9 +251,10 @@ async fn watchdog() {
     // USB-W1: USB liveness, here because this task runs whatever the USB
     // task does; sets `wdt::USB_WEDGED` only when recoveries cannot help.
     let mut usb_live = orpheus_usb::liveness::Liveness::new();
+    let mut usb_host = orpheus_usb::host::HostWatch::new();
     loop {
         Timer::after_millis(1000).await;
-        usbdev::liveness_tick(&mut usb_live);
+        usbdev::liveness_tick(&mut usb_live, &mut usb_host);
         h.check();
         if GOV_ON.load(core::sync::atomic::Ordering::Relaxed) {
             gov.step();
@@ -244,6 +286,10 @@ pub static GOV_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Settings › Power › Power mode as the governor follows it (Automatic
 /// under a host test, `ui::POWER_MODE`).
 pub fn power_mode() -> governor::PowerMode {
+    #[cfg(feature = "meas")]
+    if let Some(p) = meas::power_mode() {
+        return p;
+    }
     governor::PowerMode::from_setting(i16::from(
         crate::ui::POWER_MODE.load(core::sync::atomic::Ordering::Relaxed),
     ))
@@ -253,7 +299,8 @@ pub fn power_mode() -> governor::PowerMode {
 /// unless the mode pins it (`governor::raise_for_floor`; Battery saver
 /// stays at its minimum, and nothing changes with the governor off).
 pub fn raise_to_floor(floor: u8) {
-    if !GOV_ON.load(core::sync::atomic::Ordering::Relaxed) {
+    // (Pinned by the card reader: a switch would cut its transfers.)
+    if !GOV_ON.load(core::sync::atomic::Ordering::Relaxed) || clock_cap() < Level::Max {
         return;
     }
     if let Some(l) = governor::raise_for_floor(power_mode(), clock::current(), Level::from_floor(floor)) {
@@ -286,6 +333,13 @@ impl Governor {
         // TTS-3: at least Mid while speech sounds (04 §8 budgets).
         let f = governor::with_speech(CLOCK_FLOOR.load(Relaxed), speech::speaking());
         let playing = audio::PLAYING.load(Relaxed);
+        // A track's change is near: the highest level (`with_join`).
+        let (source, pos_ms, len_ms) = critical_section::with(|cs| {
+            let p = media::PLAYER.borrow(cs).borrow();
+            (p.source, p.position_ms, p.duration_ms)
+        });
+        let join = playing && source == orpheus_ui::event::Source::Playing && !audio::PAUSED.load(Relaxed);
+        let f = if join { governor::with_join(f, pos_ms, len_ms) } else { f };
         let mut active = periph::ALWAYS;
         if hal::usb::vbus_present() {
             active |= periph::USB;
@@ -302,6 +356,7 @@ impl Governor {
             floor: governor::floor_level(f, playing, audio::PAUSED.load(Relaxed)),
             active,
             cap: clock_cap(),
+            high_rate: playing && audio::HIGH_RATE.load(Relaxed),
         };
         if let Some(l) = self.g.step(input, power_mode()) {
             clock::set_level(l);
@@ -309,31 +364,11 @@ impl Governor {
     }
 }
 
-#[inline(never)]
-fn log_stuck() {
-    let mut l = log::LineBuf::new();
-    l.push_str("fw: main stuck at ");
-    // SAFETY: an aligned word of the persistent area.
-    l.push_hex(unsafe { core::ptr::read_volatile(hal::rt::THREAD_PC as *const u32) });
-    l.emit();
-}
-
 /// RT executor heartbeat (the audio task may sleep for long periods).
 #[embassy_executor::task]
 async fn rt_beat() {
-    use core::sync::atomic::Ordering::Relaxed;
-    // The UI loop's last beat, and how many of ours ago it was. The main
-    // executor stuck for 3 s: where, into the log, which the watchdog's
-    // reset keeps (2026-12-31: a restart after a USB replug left no trace).
-    let (mut ui, mut still) = (0, 0u8);
     loop {
         wdt::beat(&wdt::RT_BEAT);
-        let now = wdt::UI_BEAT.load(Relaxed);
-        still = if now == ui { still.saturating_add(1) } else { 0 };
-        ui = now;
-        if still == 12 || still == 16 {
-            log_stuck();
-        }
         Timer::after_millis(250).await;
     }
 }
@@ -396,11 +431,52 @@ fn start_pager() -> bool {
             if hdr.layout == LAYOUT_FULL {
                 nor::allow_full_layout();
             }
-            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages);
+            let banks =
+                orpheus_pager::Banks { first: hdr.bank_first, pages: hdr.bank_window, size: hdr.bank_pages };
+            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages, banks);
             true
         }
         _ => false,
     }
+}
+
+/// The boot log's line on how the start before ended
+/// (`mailbox::LastReset`): for a watchdog reset the last interrupted place
+/// (`exc=0`: thread mode), what the watchdog's task waited for, the
+/// playback loop's breadcrumb and the turns it gave thread mode.
+#[inline(never)]
+fn last_reset(note: LastReset, (pc, exc): (u32, u32), turns: u32) {
+    let mut l = log::LineBuf::new();
+    l.push_str("last reset: ");
+    match note {
+        LastReset::Unknown => l.push_str("not recorded"),
+        LastReset::Reboot => l.push_str("asked for"),
+        LastReset::Fault => l.push_str("fault"),
+        LastReset::Watchdog(m) => {
+            l.push_str("watchdog, pc=")
+                .push_hex(pc)
+                .push_str(" exc=")
+                .push_u32(exc)
+                .push_str(", waiting for");
+            for (missing, who) in [(m.rt, " rt"), (m.ui, " ui"), (m.usb, " usb")] {
+                if missing {
+                    l.push_str(who);
+                }
+            }
+            if m == Missing::default() {
+                l.push_str(" thread mode");
+            }
+            l.emit();
+            l = log::LineBuf::new();
+            l.push_str("last reset: mark=")
+                .push_u32(audio::last_mark() & 0xFF)
+                .push_str(" job=")
+                .push_u32(audio::last_mark() >> 8 & 0xFF)
+                .push_str(" turns=")
+                .push_u32(turns)
+        }
+    };
+    l.emit();
 }
 
 static MAIN: StaticCell<executor::MainExecutor> = StaticCell::new();
@@ -414,18 +490,31 @@ extern "C" fn main() -> ! {
     // Keep the previous boot's last interrupt sample (rt::SAMPLE_*) for
     // post-mortems of watchdog resets: 0x137FDC = exception, 0x137FE0 = PC.
     // SAFETY: persistent-area words, before any interrupt runs.
-    unsafe {
+    let at = unsafe {
         let e = core::ptr::read_volatile(hal::rt::SAMPLE_EXC as *const u32);
         let p = core::ptr::read_volatile(hal::rt::SAMPLE_PC as *const u32);
         core::ptr::write_volatile(0x0013_7FDC as *mut u32, e);
         core::ptr::write_volatile(0x0013_7FE0 as *mut u32, p);
-    }
+        (p, e)
+    };
+    let (note, turns) = (wdt::take_note(), wdt::take_turns());
     pager::arm_deny();
     log::init();
     let paged = start_pager();
     hal::init();
     clock::set_level(Level::Base);
+    start(paged, note, at, turns)
+}
+
+/// The rest of the start-up. Paged (PG-4, 2026-12-25: with the spawns it was
+/// most of `main`'s 1,188 resident bytes, which run once): everything
+/// here comes after the pager.
+#[inline(never)]
+fn start(paged: bool, note: LastReset, at: (u32, u32), turns: u32) -> ! {
     log::line(if paged { b"fw: start (paged)" } else { b"fw: start (no pages)" });
+    if paged {
+        last_reset(note, at, turns);
+    }
     // PG-2: how the stack guard is kept (01 §9 U-DWT-2).
     log::line(match hal::rt::guard() {
         hal::rt::Guard::Watchpoint => b"fw: stack guard: DWT watchpoint and canary",
@@ -445,8 +534,7 @@ extern "C" fn main() -> ! {
         log::line(b"fw: crash test: this start fails");
         wdt::reboot_after_fault();
     }
-    // Also the battery logger's shared state (`drain::init`): main is
-    // resident, its callees here are not.
+    // Also the battery logger's shared state (`drain::init`).
     audio::init_chain();
     // The Books model and card side (statics both tasks use).
     books::init();

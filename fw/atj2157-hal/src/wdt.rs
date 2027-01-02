@@ -5,7 +5,7 @@
 //! sends it to the boot ROM's USB recovery.
 
 use atj2157_pac::rtc::{self, wd};
-use orpheus_proto::mailbox;
+use orpheus_proto::mailbox::{self, LastReset, Missing};
 
 /// Feed the watchdog.
 #[inline]
@@ -34,6 +34,32 @@ fn read_word(addr: u32) -> u32 {
     unsafe { core::ptr::read_volatile(addr as *const u32) }
 }
 
+/// Leave a note for the next start (`mailbox::LastReset`).
+fn note(r: LastReset) {
+    write_word(mailbox::ADDR_RUN, r.to_word());
+}
+
+/// At start-up: the note the start before left, replaced by this one's
+/// ("running, nothing missing").
+pub fn take_note() -> LastReset {
+    let r = LastReset::from_word(read_word(mailbox::ADDR_RUN));
+    note(LastReset::Watchdog(Missing::default()));
+    r
+}
+
+/// Count a turn the playback loop gave thread mode (the next start's
+/// `last reset` line shows it).
+pub fn note_turn() {
+    write_word(mailbox::ADDR_TURNS, read_word(mailbox::ADDR_TURNS).wrapping_add(1));
+}
+
+/// At start-up: the turns of the start before; counted from 0 again.
+pub fn take_turns() -> u32 {
+    let n = read_word(mailbox::ADDR_TURNS);
+    write_word(mailbox::ADDR_TURNS, 0);
+    n
+}
+
 /// What the boot stage should start after the reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -47,6 +73,7 @@ pub enum Target {
 pub fn reboot(target: Target) -> ! {
     // A deliberate reboot is not a failed start (fault reboots go through
     // `reboot_after_fault` and keep the count).
+    note(LastReset::Reboot);
     reboot_as(mailbox::deliberate_reboot(target == Target::Adfu))
 }
 
@@ -83,6 +110,7 @@ fn reboot_keep_count(target: Target) -> ! {
 pub fn reboot_after_fault() -> ! {
     let flags = read_word(mailbox::BASE + mailbox::OFF_FLAGS as u32);
     let test = read_word(mailbox::ADDR_TEST_MODE);
+    note(LastReset::Fault);
     reboot_as(mailbox::fault_reboot(test, flags))
 }
 
@@ -132,8 +160,10 @@ impl Health {
             self.rt = rt;
             self.ui = ui;
             feed();
+            note(LastReset::Watchdog(Missing::default()));
             true
         } else {
+            note(LastReset::Watchdog(Missing { rt: rt == self.rt, ui: ui == self.ui, usb: !usb_ok }));
             false
         }
     }

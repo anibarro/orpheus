@@ -180,7 +180,13 @@ impl<S: Services + ?Sized> Screen<S> for ChargingScreen {
 pub struct LockScreen {
     since: Instant,
     lang: Lang,
-    drawn_minute: Option<u8>,
+    /// Minute, battery percent and title (its hash) on the panel.
+    drawn: Option<(u8, u8, u32)>,
+    /// The wallpaper was asked for; it is in the frame buffer.
+    #[cfg(feature = "photos")]
+    asked: bool,
+    #[cfg(feature = "photos")]
+    arrived: bool,
 }
 
 /// Append the date in the configured format.
@@ -223,21 +229,58 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
                 cx.svc.power(PowerRequest::LockNoticeDone);
                 Nav::Pop
             }
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == crate::services::data::PICTURE && self.asked => {
+                use crate::services::PicState;
+                self.asked = false;
+                match cx.svc.picture_state() {
+                    // (Failed: perhaps in the middle; the text over it.)
+                    PicState::Shown(_) | PicState::Failed(_) => self.arrived = true,
+                    PicState::Pending => cx.ui.redraw(),
+                    _ => {}
+                }
+                Nav::Stay
+            }
             _ => Nav::Stay,
         }
     }
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let t = cx.svc.now();
-        if dirty == Dirty::Changed && self.drawn_minute == Some(t.minute) {
+        let b = cx.svc.battery();
+        let playing = cx.svc.playing();
+        let now = (t.minute, b.percent, playing.as_ref().map_or(0, |p| super::player::hash(p.title)));
+        #[cfg(feature = "photos")]
+        let over = core::mem::take(&mut self.arrived) && dirty == Dirty::Changed;
+        #[cfg(not(feature = "photos"))]
+        let over = false;
+        if dirty == Dirty::Changed && self.drawn == Some(now) && !over {
             return;
         }
-        g.clear(Role::Bg);
+        if !over {
+            g.clear(Role::Bg);
+        }
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
+        // Over the wallpaper all text is in the text colour: the dim one
+        // would not have the contrast.
+        #[cfg(feature = "photos")]
+        let dim = {
+            use crate::photos;
+            let (r, alpha) = (g.bounds(), photos::wallpaper(cx.svc));
+            let there = over
+                || alpha != 0 && (dirty == Dirty::All || !self.asked) && {
+                    let st = photos::show_wallpaper(cx.svc, g, r, alpha);
+                    self.asked = st == crate::services::PicState::Pending;
+                    matches!(st, crate::services::PicState::Shown(_))
+                };
+            if over {
+                g.mark(r);
+            }
+            if there { text } else { dim }
+        };
         // Top: lock and battery.
         g.icon(6, 5, &ui_icons::LOCK, dim);
-        let b = cx.svc.battery();
         let mut pct = StrBuf::<8>::new();
         pct.push_u32(u32::from(b.percent));
         pct.push_str(" %");
@@ -253,12 +296,12 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
         let mut date = StrBuf::<24>::new();
         push_date(&mut date, &t, cx.svc.setting(id::DATE_FORMAT));
         g.text_in(0, 78, SCREEN_W, date.as_str(), FontId::Ui, dim, Align::Center);
-        if let Some(p) = cx.svc.playing() {
+        if let Some(p) = playing {
             g.text_in(8, 98, SCREEN_W - 16, p.title, FontId::Ui, text, Align::Center);
         }
         let hint = self.lang.get(Str::PressPowerToUnlock);
         g.text_in(4, 121, SCREEN_W - 8, hint, FontId::Ui, dim, Align::Center);
-        self.drawn_minute = Some(t.minute);
+        self.drawn = Some(now);
     }
 
     fn wants(&self) -> Wants {
@@ -291,8 +334,6 @@ pub enum Notice {
     CardUnreadable,
     /// The app is not built yet.
     NotYet(App),
-    /// A Settings entry not built yet.
-    NotYetSettings,
     BatteryLow,
     /// No app opens this file type.
     Unsupported,
@@ -305,7 +346,6 @@ impl Notice {
             Notice::NoCard => 0x100,
             Notice::CardUnreadable => 0x200,
             Notice::NotYet(a) => 0x300 | a as u32,
-            Notice::NotYetSettings => 0x400,
             Notice::BatteryLow => 0x500,
             Notice::Unsupported => 0x600,
         }
@@ -320,8 +360,7 @@ impl Notice {
                 Notice::NotYet(App::from_index(u8::try_from(a & 0xFF).unwrap_or(0)).unwrap_or(App::Settings))
             }
             5 => Notice::BatteryLow,
-            6 => Notice::Unsupported,
-            _ => Notice::NotYetSettings,
+            _ => Notice::Unsupported,
         }
     }
 }
@@ -357,7 +396,6 @@ impl<S: Services + ?Sized> Screen<S> for NoticeScreen {
                 (&icons::CARD, Role::Warning, Str::CardUnreadable, Str::CardUnreadableAction)
             }
             Notice::NotYet(app) => (app.icon(), Role::TextDim, app.label(), Str::NotYetAction),
-            Notice::NotYetSettings => (&icons::SETTINGS, Role::TextDim, Str::NotYet, Str::NotYetAction),
             Notice::BatteryLow => (&icons::WARNING, Role::Warning, Str::BatteryLow, Str::BatteryLowAction),
             Notice::Unsupported => (&icons::CARD, Role::TextDim, Str::CannotOpen, Str::CannotOpenAction),
         };
@@ -405,7 +443,6 @@ impl<S: Services + ?Sized> Screen<S> for NoticeScreen {
             Notice::NoCard => (Str::NoCard, Str::NoCardAction),
             Notice::CardUnreadable => (Str::CardUnreadable, Str::CardUnreadableAction),
             Notice::NotYet(app) => (app.label(), Str::NotYetAction),
-            Notice::NotYetSettings => (Str::NotYet, Str::NotYetAction),
             Notice::BatteryLow => (Str::BatteryLow, Str::BatteryLowAction),
             Notice::Unsupported => (Str::CannotOpen, Str::CannotOpenAction),
         };

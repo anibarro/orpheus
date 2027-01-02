@@ -64,6 +64,9 @@ pub struct ExtSort {
     n: u16,
     used: u16,
     max_item: u16,
+    /// Merging in memory: the next item. With [`WRITING`]: a run is being
+    /// written, from this item on, of `n` sorted ones. (One field for both:
+    /// the library's build state is kept in RAM all the time.)
     mem_next: u16,
     // Runs on file.
     k: u8,
@@ -80,9 +83,17 @@ pub struct ExtSort {
     run_start: u32,
     run_items: u32,
     group: bool,
+    /// Suspended since the last item: the heads read before are gone, and
+    /// [`ExtSort::load`] reads them all in one step (a sort suspended after
+    /// every step gets on too).
+    whole: bool,
     kg: u8,
     slots: [Slot; SORT_MAX_K],
 }
+
+/// Bit of [`ExtSort::mem_next`]. Fewer than 2^15 items fit [`MAX_AREA`].
+const WRITING: u16 = 1 << 15;
+const _: () = assert!(MAX_AREA / (ITEM_HDR + 2) < WRITING as usize);
 
 fn usable(scratch: &[u8]) -> usize {
     scratch.len().min(OUT + MAX_AREA)
@@ -102,6 +113,11 @@ fn item_at(buf: &[u8], off: usize) -> &[u8] {
 }
 
 impl ExtSort {
+    /// The next item of the run being written, if one is.
+    fn writing(&self) -> Option<u16> {
+        (self.mem_next & WRITING != 0).then_some(self.mem_next & !WRITING)
+    }
+
     /// A sorter that keeps its runs in the two scratch files `a` and `b`.
     #[must_use]
     pub const fn new(a: FileName, b: FileName) -> ExtSort {
@@ -126,6 +142,7 @@ impl ExtSort {
             run_start: 0,
             run_items: 0,
             group: false,
+            whole: false,
             kg: 0,
             slots: [Slot { fpos: 0, fend: 0, bs: 0, be: 0, live: false }; SORT_MAX_K],
         }
@@ -136,6 +153,13 @@ impl ExtSort {
         *self = ExtSort::new(self.files[0], self.files[1]);
         store.truncate(self.files[0], 0)?;
         store.truncate(self.files[1], 0)
+    }
+
+    /// The scratch files, for a caller that empties or deletes them one by
+    /// one ([`Storage::tired`]).
+    #[must_use]
+    pub const fn files(&self) -> &[FileName; 2] {
+        &self.files
     }
 
     /// Delete the scratch files (after the last item, or to abandon).
@@ -166,8 +190,33 @@ impl ExtSort {
         self.files[usize::from(i & 1)]
     }
 
-    /// Add one item (at most [`MAX_SORT_ITEM`] bytes). May sort and write
-    /// a scratch-full run.
+    /// Whether items of `room` bytes in all (their length prefixes and
+    /// offsets, 4 bytes each, included) can be pushed without a run being
+    /// written by [`ExtSort::push`]. If not, the run is written here, in as
+    /// many calls as the store wants ([`Storage::tired`]): `false`, call
+    /// again before the next push.
+    pub fn ready<S, C>(
+        &mut self,
+        store: &mut S,
+        scratch: &mut [u8],
+        cmp: &C,
+        room: usize,
+    ) -> Result<bool, Error<S::Error>>
+    where
+        S: Storage,
+        C: Fn(&[u8], &[u8]) -> Ordering,
+    {
+        let taken = OUT + usize::from(self.used) + 2 * usize::from(self.n);
+        if self.phase != Phase::Collect
+            || (self.writing().is_none() && (self.n == 0 || taken + room <= usable(scratch)))
+        {
+            return Ok(true);
+        }
+        Ok(self.flush_run(store, scratch, cmp)?)
+    }
+
+    /// Add one item (at most [`MAX_SORT_ITEM`] bytes). Sorts and writes a
+    /// scratch-full run if there is no room for it ([`ExtSort::ready`]).
     pub fn push<S, C>(
         &mut self,
         store: &mut S,
@@ -188,8 +237,8 @@ impl ExtSort {
         }
         let need = ITEM_HDR + item.len();
         let free = len - OUT - usize::from(self.used) - 2 * usize::from(self.n);
-        if free < need + 2 {
-            self.flush_run(store, scratch, cmp)?;
+        if free < need + 2 || self.writing().is_some() {
+            while !self.flush_run(store, scratch, cmp)? {}
         }
         let at = OUT + usize::from(self.used);
         wr16(scratch, at, item.len() as u16);
@@ -211,58 +260,81 @@ impl ExtSort {
         heapsort_by(hi, |a, b| cmp(item_at(items, a), item_at(items, b)) == Ordering::Less);
     }
 
-    /// Write collected items `from..n` (sorted) as one run.
+    /// Write collected items `from..n` (sorted) as one run; `false`: the
+    /// store is tired, the rest with the next calls.
     fn write_run<S: Storage>(
         &mut self,
         store: &mut S,
         scratch: &mut [u8],
         from: usize,
-    ) -> Result<(), S::Error> {
+    ) -> Result<bool, S::Error> {
         let file = self.tmp(self.inp);
         let len = usable(scratch);
         let n = usize::from(self.n);
         let (lo, hi) = scratch[..len].split_at_mut(len - 2 * n);
         let (out, rest) = lo.split_at_mut(OUT);
         let items = &rest[..usize::from(self.used)];
-        let mut bytes = 0u32;
-        for p in from..n {
-            let off = usize::from(rd16(hi, 2 * p));
-            bytes += (ITEM_HDR + usize::from(rd16(items, off))) as u32;
-        }
-        let mut hdr = [0u8; RUN_HDR];
-        wr32(&mut hdr, 0, bytes);
-        wr32(&mut hdr, 4, (n - from) as u32);
-        let mut pos = self.in_len;
-        let mut fill = 0;
-        push(store, file, out, &mut fill, &mut pos, &hdr)?;
-        for p in from..n {
-            let off = usize::from(rd16(hi, 2 * p));
+        // (The output's place and fill are the merge's, not begun yet.)
+        let mut fill = usize::from(self.ob);
+        let mut next = match self.writing() {
+            Some(p) => usize::from(p),
+            None => {
+                let mut bytes = 0u32;
+                for p in from..n {
+                    let off = usize::from(rd16(hi, 2 * p));
+                    bytes += (ITEM_HDR + usize::from(rd16(items, off))) as u32;
+                }
+                let mut hdr = [0u8; RUN_HDR];
+                wr32(&mut hdr, 0, bytes);
+                wr32(&mut hdr, 4, (n - from) as u32);
+                self.out_pos = self.in_len;
+                fill = 0;
+                push(store, file, out, &mut fill, &mut self.out_pos, &hdr)?;
+                from
+            }
+        };
+        while next < n {
+            let off = usize::from(rd16(hi, 2 * next));
             let l = ITEM_HDR + usize::from(rd16(items, off));
-            push(store, file, out, &mut fill, &mut pos, &items[off..off + l])?;
+            push(store, file, out, &mut fill, &mut self.out_pos, &items[off..off + l])?;
+            next += 1;
+            if next < n && store.tired() {
+                self.ob = fill as u16;
+                self.mem_next = WRITING | next as u16;
+                return Ok(false);
+            }
         }
-        flush(store, file, out, &mut fill, &mut pos)?;
-        self.in_len = pos;
+        flush(store, file, out, &mut fill, &mut self.out_pos)?;
+        self.ob = 0;
+        self.mem_next = 0;
+        self.in_len = self.out_pos;
         self.runs += 1;
         self.n = 0;
         self.used = 0;
-        Ok(())
+        Ok(true)
     }
 
-    fn flush_run<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<(), S::Error>
+    fn flush_run<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<bool, S::Error>
     where
         S: Storage,
         C: Fn(&[u8], &[u8]) -> Ordering,
     {
         if self.n == 0 {
-            return Ok(());
+            return Ok(true);
         }
-        self.sort_collected(scratch, cmp);
+        if self.writing().is_none() {
+            if !store.create(self.tmp(self.inp))? {
+                return Ok(false);
+            }
+            self.sort_collected(scratch, cmp);
+        }
         self.write_run(store, scratch, 0)
     }
 
     /// No more items. Small inputs are sorted in memory; otherwise the last
-    /// run is written and the merge planned.
-    pub fn seal<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<(), Error<S::Error>>
+    /// run is written and the merge planned. `false`: the store is tired,
+    /// call it again.
+    pub fn seal<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<bool, Error<S::Error>>
     where
         S: Storage,
         C: Fn(&[u8], &[u8]) -> Ordering,
@@ -270,18 +342,20 @@ impl ExtSort {
         if self.phase != Phase::Collect {
             return Err(Error::Corrupt);
         }
-        if self.runs == 0 {
+        if self.runs == 0 && self.writing().is_none() {
             self.sort_collected(scratch, cmp);
             self.mem_next = 0;
             self.phase = Phase::MemDrain;
-            return Ok(());
+            return Ok(true);
         }
-        self.flush_run(store, scratch, cmp)?;
+        if !self.flush_run(store, scratch, cmp)? {
+            return Ok(false);
+        }
         let len = usable(scratch);
         self.k = ((len - OUT) / slot_min(self.max_item)).clamp(1, SORT_MAX_K) as u8;
         self.phase = Phase::Merge;
         self.begin_pass(store)?;
-        Ok(())
+        Ok(true)
     }
 
     fn begin_pass<S: Storage>(&mut self, store: &mut S) -> Result<(), S::Error> {
@@ -293,6 +367,7 @@ impl ExtSort {
         self.ob = 0;
         if self.runs > u32::from(self.k) {
             store.truncate(self.tmp(1 - self.inp), 0)?;
+            store.create(self.tmp(1 - self.inp))?;
         }
         Ok(())
     }
@@ -332,7 +407,8 @@ impl ExtSort {
             let avail = usize::from(s.be - s.bs);
             if avail >= ITEM_HDR {
                 let nl = usize::from(rd16(region, usize::from(s.bs)));
-                if nl > MAX_SORT_ITEM {
+                // Longer than any item put in: it would not fit its slot.
+                if ITEM_HDR + nl > usize::from(self.max_item) {
                     return Err(Error::Corrupt);
                 }
                 if avail >= ITEM_HDR + nl {
@@ -360,6 +436,24 @@ impl ExtSort {
         }
     }
 
+    /// Load what [`ExtSort::next`] and [`ExtSort::merge`] compare, up to
+    /// twelve reads at the start. `false`: the store is tired, call it again.
+    pub fn load<S: Storage>(&mut self, store: &mut S, scratch: &mut [u8]) -> Result<bool, Error<S::Error>> {
+        if !matches!(self.phase, Phase::Merge | Phase::Drain) {
+            return Ok(true);
+        }
+        for i in 0..usize::from(self.kg) {
+            let from = self.slots[i].fpos;
+            if self.slots[i].live {
+                self.load_head(store, scratch, i)?;
+            }
+            if !self.whole && self.slots[i].fpos != from && store.tired() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The slot whose head item is smallest, after loading every head.
     fn pick<S, C>(
         &mut self,
@@ -377,6 +471,7 @@ impl ExtSort {
                 self.load_head(store, scratch, i)?;
             }
         }
+        self.whole = false;
         let b = slot_size(usable(scratch), kg);
         let ins = &scratch[OUT..];
         let mut best: Option<usize> = None;
@@ -411,7 +506,11 @@ impl ExtSort {
         C: Fn(&[u8], &[u8]) -> Ordering,
     {
         let mut left = budget.max(1);
+        let all = left;
         loop {
+            if left < all && store.tired() {
+                return Ok(false);
+            }
             match self.phase {
                 Phase::Collect => return Err(Error::Corrupt),
                 Phase::Drain | Phase::MemDrain | Phase::Done => return Ok(true),
@@ -429,12 +528,18 @@ impl ExtSort {
             if !self.group {
                 if self.runs_left == 0 {
                     self.end_pass(store)?;
+                    if store.tired() {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 self.start_group(store, false)?;
                 self.run_start = self.out_pos + u32::from(self.ob);
                 self.run_items = 0;
                 self.out_write(store, scratch, &[0u8; RUN_HDR])?;
+            }
+            if !self.load(store, scratch)? {
+                return Ok(false);
             }
             let Some(i) = self.pick(store, scratch, cmp)? else {
                 self.end_group(store, scratch)?;
@@ -540,21 +645,27 @@ impl ExtSort {
 
     /// Stop here so that the scratch can be lent out: a run being collected
     /// is written, buffered output flushed, inputs rewound to their head
-    /// item. Continue with any scratch of the same length.
-    pub fn suspend<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<(), S::Error>
+    /// item. Continue with any scratch of the same length. `false`: the
+    /// store is tired, call it again before the scratch is lent.
+    pub fn suspend<S, C>(&mut self, store: &mut S, scratch: &mut [u8], cmp: &C) -> Result<bool, S::Error>
     where
         S: Storage,
         C: Fn(&[u8], &[u8]) -> Ordering,
     {
         match self.phase {
-            Phase::Collect => self.flush_run(store, scratch, cmp)?,
+            Phase::Collect => return self.flush_run(store, scratch, cmp),
             Phase::MemDrain => {
-                let from = usize::from(self.mem_next);
+                let from = usize::from(self.mem_next & !WRITING);
                 if from < usize::from(self.n) {
                     // Sorted already: the rest becomes the only run, read
                     // back by `next` as a one-input final pass.
                     let start = self.in_len;
-                    self.write_run(store, scratch, from)?;
+                    if self.writing().is_none() && !store.create(self.tmp(self.inp))? {
+                        return Ok(false);
+                    }
+                    if !self.write_run(store, scratch, from)? {
+                        return Ok(false);
+                    }
                     self.slots[0] =
                         Slot { fpos: start + RUN_HDR as u32, fend: self.in_len, bs: 0, be: 0, live: true };
                     self.k = 1;
@@ -569,6 +680,7 @@ impl ExtSort {
                 }
             }
             Phase::Merge | Phase::Drain => {
+                self.whole = true;
                 if self.phase == Phase::Merge && self.group {
                     self.flush_out(store, scratch)?;
                 }
@@ -582,6 +694,6 @@ impl ExtSort {
             }
             Phase::Done => {}
         }
-        Ok(())
+        Ok(true)
     }
 }

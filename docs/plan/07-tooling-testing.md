@@ -41,26 +41,39 @@ talk to the player.
 
 | Command | Purpose |
 |---|---|
-| `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json` |
+| `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json`. The image always has the features asked for (`xtask/src/buildstate.rs`); they are in `layout.json` and in the last line. `size`, `stack`, `check-resident`, `hot` and `metrics` refuse when the last build failed or a source is newer than it |
+| `xtask same-bytes [--features F]` | The same image from every checkout: HEAD unpacked at another path and built there gives the slot image in `target/orpheus`, byte for byte. Cargo hashes the absolute path of the crates outside `fw/` into their symbol names, and rustc and pagelink order by names: the firmware build runs rustc through `xtask` (`xtask/src/samebytes.rs`), which gives the repository's crates a hash of name, version, target and features instead; `--remap-path-prefix` does the same for the panic texts. Run it on a release's commit |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask per-block [--update]` | Every function that runs per block of a codec, of the DSP chain, the time stretch or the synth has its place in the code cache (§5.6); `--update` counts them anew on the host (valgrind); `stack --check` runs the check |
+| `xtask per-step [--update [--only RUN]] [--elf FILE] [--places FILE]`, `--trace RUN [--with FILE] [--each]` | Line loads of every kind of step of the books' card work and of a gapless join per format, from the order the functions ran in on the host and the image's addresses, against a budget (§5.6); `--update` traces them anew (valgrind, `mkfs.fat`); `stack --check` runs the check |
+| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
+| `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
 | `xtask test asan [--fuzz-only] [--lean]` | Host tests and every fuzz target's corpus under AddressSanitizer + LeakSanitizer (§3.5) |
-| `xtask test miri [--crate NAME]` | Miri over the crate list in `xtask/src/sanitize.rs` (§3.5) |
+| `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]` | Every unit test of the workspace's libraries alone under Miri (§3.5) |
+| `xtask test host32 [--crate NAME]` | The host tests with a `usize` of 32 bits, as on the player; a release step (§3.5, §6) |
 | `xtask cover [--crate NAME] [--fuzz\|--fuzz-only] [--html] [--clean] [--report-only] [--add]` | LLVM source-based coverage (line, region, branch) of `crates/`, `sim/`, `xtask/`; `--fuzz` adds the fuzz-corpus replays, `--fuzz-only` runs them alone; reports in `target/orpheus/coverage/` (§3.6) |
 | `xtask metrics [--elf PATH]` | Append this commit's coverage and static firmware rows to `metrics/*.csv` (§4.4) |
+| `xtask verify-report [FILE]` | Make the tables of the verification report anew from the tree (VER-11, §4.4) |
 | `xtask gate [--no-dev] [--coverage] [--m11]` | The milestone gate (§6) |
 | `xtask brand [--check]` | Brand assets (09 §6): palette contrast for the web and the RGB565 screen, lyre variants, favicons, app icons, social card, CSS custom properties into `docs/brand/generated/`; `--check` fails if they are not current |
 | `xtask site [--check]`, `xtask site shots [--check]` | The website (09 §3) into `target/orpheus/site/` from `site/` and the Markdown in `docs/user`, `docs/dev`; `--check` fails on a broken internal link or fragment, a screenshot without a golden or out of date in `docs/shots/`, a manual page over 600 words, Home over 500 KB. `site shots` rewrites `docs/shots/` (also run by `test golden --bless`) |
 | `xtask bringup <name>` | Build one bring-up image (small RAM-only binary under `bringup/`) |
 | `xtask dev state` *(dev)* | Which mode the player is in: ADFU ROM, ymon, Orpheus (any personality), Rockbox, stock; battery voltage if readable |
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
-| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot |
+| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
-| `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages; the only command that writes sector 0 |
+| `xtask dev install-boot --i-have-a-backup --stage1 orpheus\|ym03boot1 [--check]` *(dev)* | On a stock player the two boot stages; on a player with Orpheus only the boot record, either way round. Refuses unless the backup is of this player, a stage 2 with a sum is there and started the firmware, that start was clean and a minute ago, battery ≥ 3.9 V, supply on the cable, chip not write-protected, and this very stage 1 passed the three `stage1-ramtest` runs (for `ym03boot1` the firmware need not run: it is the way back). Two reads of the chip afterwards. With `restore vendor` the only `dev` command that writes sector 0 |
+| `xtask dev stage1-ramtest [--marked \| --hang]` *(dev)* | Our stage 1 from RAM, no flash write: a start; a start after one that hung (must end in recovery); one that hangs on purpose (the watchdog must end it) |
+| `xtask dev boot-restarts N` *(dev)* | N restarts each: normal, by the watchdog after a hang, through recovery; each must be a clean first start. About 45 s per restart |
+| `xtask install-files`, `xtask install-release` | What a first install needs besides the firmware (RAM monitor, NOR reader, two writers, stage 1, stage 2) into `target/orpheus/install/`; the same with the `.ofw` and a SHA-256 manifest into `site/release/` for the Install page. Neither touches a player nor publishes anything |
+| `xtask release [--draft]`, `xtask install-release --from DIR` | A release's files, checksums, notes and `release.toml` in `target/orpheus/release/`, nothing published; the published files checked against `site/release.toml` and put on the site (docs/dev/how-to/release.md) |
+| `xtask boot-emu [--compare FILE]` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
+| `xtask backup-tool [--target T]` | Stand-alone Linux programs for a stock player (`crates/orpheus-backup`): `orpheus-backup` and `orpheus-ramtest` write nothing; `orpheus-recovery` switches to recovery mode; **`orpheus-writetest` and `orpheus-boottest` write the NOR**, the latter sector 0: only with the yes of that player's owner |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
 | `xtask dev log [--follow]` *(dev)* | Fetch and decode the defmt ring (running firmware via EP0, or post-mortem via ADFU) |
 | `xtask dev shot out.png` *(dev)* | Screenshot: EP0 frame-buffer read when Orpheus runs, RAM read at `0x158000` in ADFU |
@@ -149,12 +162,14 @@ impulses, multitone, silence, a 20 s music-like mix) at every supported sample
 rate, channel layout and a spread of bitrates and encoder modes (CBR/VBR/joint
 stereo; FLAC levels 0–8 and block sizes; Vorbis q0–q10; Opus 16–256 kbit/s in
 SILK, CELT and hybrid ranges; ADPCM variants; with and without tags, gapless
-info and seek tables). Reference decodes come from `ffmpeg`.
+info and seek tables). Reference decodes come from `ffmpeg`. AAC and ALAC
+streams that use the syntax ffmpeg's encoder leaves out come from generators
+in the harness (`orpheus-codec-conformance gen DIR`, AU-10).
 
 | Check | Threshold |
 |---|---|
 | Lossless formats (WAV, FLAC, ALAC, APE, WavPack lossless) | Bit-exact; FLAC also verifies the MD5 in STREAMINFO |
-| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample) |
+| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample). AAC (AU-10): ≤ −100 dBFS and 16 LSB; where bands are coded as noise, the level of each band within 1 dB |
 | Seeking | After seeking to 20 random positions, output from the seek point matches the linear decode from the same frame boundary |
 | Robustness | Truncated and bit-flipped files: decoder returns an error or resynchronises; never panics, never loops forever (iteration budget), never reads out of bounds (run under Miri for the small codecs, plain tests + fuzzing for the rest) |
 | Memory | Each decoder runs inside its fixed arena size (04-audio table); the test harness arena fails the test on exhaustion and reports the high-water mark |
@@ -237,30 +252,30 @@ How it is done (VER-5, `xtask/src/sanitize.rs`):
   `target/orpheus/asan/`. `--fuzz-only` skips the workspace tests.
   `--lean` runs one package at a time without debug info and deletes each
   package's test binaries and scratch images after its run (peak ≈ 1 GB
-  instead of several; for the nearly full disk). The ASan build uses
+  instead of several; for the nearly full disk); each package gets the
+  features of the whole workspace's build, and a test target or feature that
+  would be left out stops the run by name (until 2026-12-26 the tests behind
+  features of `orpheus-apps`, `-ui` and `-rec` were left out unsaid). The ASan build uses
   `panic = "unwind"` (`CARGO_PROFILE_DEV_PANIC`): with the profile's
   `abort`, `-Zbuild-std` produces a std the test harness cannot link.
   UBSan is not used: Rust code has no C UB to check and the workspace has no
   C sources (libFuzzer's runtime is the only C++).
-* `xtask test miri [--crate NAME]`: `cargo miri test -p <crate> --lib` for the
-  crates listed in `MIRI` in `xtask/src/sanitize.rs`, each in a time box
-  (300–600 s; on expiry the whole process group is killed), with isolation
-  on; the table names every skipped test and why (so far: file access
-  under isolation — `orpheus-host` `png_roundtrip`, `orpheus-meta`
-  `corpus_files`; over 5–10 min under Miri — `orpheus-otp`
-  `stepping_equals_one_shot`, `uri::tests::fuzz_smoke` and the nine
-  `vault::tests` (each unlock runs the KDF), `orpheus-meta`
-  `garbage_never_panics_or_spins`,
-  `orpheus-settings` `power_cut_at_every_step`, `orpheus-usb`
-  `iso_reads_across_runs_with_padding`; ASan runs all of them). A full run
-  takes ≈ 35 min (`orpheus-bt` and `orpheus-ogg` ≈ 8 min each). Logs and `summary.txt` in `target/orpheus/miri/`. The list: the
-  host-compilable crates with `unsafe` (`atj2157-pac`; `orpheus-host`, whose
-  only `unsafe` is the SG_IO ioctl Miri cannot execute, so only its other
-  unit tests run) and a sample of pure crates as the second oracle
-  (`orpheus-pager`, `-proto`, `-otp`, `-settings`, `-input`, `-power`,
-  `-sdcard`, `-usb`, `-bt`, `-ogg`, `-meta`, `-audio`). Integration tests
-  (files on disk) and the codec/FS/image crates (minutes per test under Miri)
-  are left to ASan; VER-5 grows the list as tests get faster.
+* `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]`:
+  every unit test of the workspace's libraries in an interpreter of its own
+  (a time limit each, isolation on), so that a slow test hides no other. A
+  test over the limit or one that needs files is not a failure; it is named
+  in `target/orpheus/miri/summary.txt`, and ASan runs it. Not run: the
+  packages in `NOT_MIRI` (`orpheus-sim`, `orpheus-web`,
+  `orpheus-codec-conformance`, `xtask`), each with its reason there, and
+  integration tests. `--target i686-unknown-linux-gnu` gives `usize` the
+  player's 32 bits.
+* `xtask test host32 [--crate NAME]`: the host tests, with them the fuzz
+  corpora and damaged files, built for `i686-unknown-linux-musl` with
+  overflow checks: a length from a file that wraps in 32 bits only panics
+  there. It installs a toolchain of its own in `target/rustup32` (0.7 GB, no
+  system package) and leaves `rust-toolchain.toml` and the shared one alone;
+  the build in `target/host32` grows to 5 GB, delete it afterwards.
+* Each of the three fails when 0 tests ran.
 
 ### 3.6 Coverage (M11, VER-1/2/6)
 
@@ -414,6 +429,38 @@ resident. `xtask check-resident`:
 5. lists indirect calls (`blx rN`) found in the walk so that a human or the
    worker can confirm their targets are covered by `#[resident_root]`.
 
+Two more checks on `resident.toml` itself (2026-12-25, AU-6; for the
+`firmware` image, whose lists they are):
+
+6. **Every pattern matches something.** Not only a root: every entry of
+   `[resident]`, `[paged]`, `[bin.firmware.*]` (symbols, sections, files,
+   exclude, the border's lists) that matches no section of the image is an
+   error. A leading `?` marks one that may match nothing (a feature a build
+   leaves out, a function the compiler inlines at present), with the reason
+   in a comment beside or above it.
+7. **The border of the resident per-block code** (`[bin.firmware.border]`).
+   `of` names the code whose resident functions form the set (the DSP chain
+   and the MP3 kernels). A paged function they call, or one that calls into
+   them, must be in a `hot.toml` cluster or in `calls` / `callers` with the
+   reason. So per-sample code split off under a new name is found at the call
+   to it, with its size, even when every pattern still matches.
+
+   Tried on the case it is for (2026-12-24: 5,916 B of the chain's stages
+   paged, all gates green): with that change put back, both checks fail
+   (7 patterns without a match; `Chain::process -> Chain::stages (5916 B
+   paged)`).
+
+   **Not seen**: resident code inlined into a paged function (no call is
+   left; check 6 sees it only if the pattern then matches nothing and has no
+   `?`); calls through a function pointer or a trait object; a paged
+   function that only paged code calls, so one split off a cluster's function
+   (`xtask stack --check` counts those for clusters with `from`); constants
+   that moved; per-block code outside `of`. That a cluster is still a good
+   place is `xtask stack --check`'s and the profiler's question.
+
+The check reads the last image built: after a failed build it repeats the
+answer for the one before.
+
 The run-time counterpart: the fault handler records "fault taken while an
 exception was active" with the stacked PC in the persistent trace (02
 §"Faults"); the HIL gate requires that counter to be zero.
@@ -433,7 +480,9 @@ failing on a regression that is not explained in the same commit:
   PWR-4 scenario;
 * host: per-crate benchmark timings (`cargo bench`), simulator frame time.
 
-The verification report (VER-11) plots the history.
+The verification report (VER-11, `docs/verification/report-2026-12.md`) shows the history
+in tables. `cargo xtask verify-report` makes them, and those of coverage, settings, fuzz inputs,
+regression tests and soaks, anew from the files in the tree; the rest of it is written by hand.
 
 `cargo xtask metrics [--elf PATH]` (host side, VER-1/VER-10) appends the
 current commit's rows; rows already present for the same commit (and, for
@@ -623,7 +672,9 @@ driver exists because it is much faster than reboot cycles.
    `cargo xtask dev put`.
 2. `cargo xtask dev cmd "playdir /.orpheus/test/gapless-<codec>"` (folder
    order, shuffle off), then poll `cargo xtask dev cmd status` every 200 ms
-   until it reads `idle`.
+   until it reads `idle`. (On an image before 2026-12-31, FLAC-BLK's `reply`
+   cure, no `status` during a sound measurement: it held the audio task up for
+   11 to 16 ms. Read the counters and the log at the end instead.)
 3. Pass:
    * `q=` goes 1/3 → 2/3 → 3/3, the titles are `<codec>_part0/1/2`, and
      `shuf=0`.
@@ -743,8 +794,8 @@ driver exists because it is much faster than reboot cycles.
   callers among the reached), as literal name patterns, within `--lines`
   (default 8), skipping functions another cluster owns and names shared
   with one. `--write` replaces or appends the cluster in `hot.toml` with
-  its `from`, `stop`, `budget_lines` (and `fits_with`, `starts_over`
-  kept); without `--from` the stored roots are used, so a rebuild's
+  its `from`, `stop`, `budget_lines` (and `fits_with`, `at_lines`,
+  `starts_over` kept); without `--from` the stored roots are used, so a rebuild's
   cluster is regenerated with `hot --name NAME --write`.
 * **Line budget check** (`xtask stack`, and `--check` fails on it): for
   each cluster with `from`, the reachable paged code (not entering
@@ -760,13 +811,85 @@ driver exists because it is much faster than reboot cycles.
   lines in all, and paged 200–250 % of real time on the player
   (`regress_synth_working_set_over_the_cache`). The report line gives
   both (`… with its fits_with N of 32 cache lines`).
-* **`starts_over = "NAME"`** (pagelink): a cluster starts on the physical
-  line NAME starts on, the code window before it left empty (reported by
-  `cargo xtask build`; 7 KiB for `flac-frame` after `games-io` and
-  `dir-walk`). The playback clusters take all 32 physical lines,
-  so a chore's cluster that runs with `play-fill` goes between
-  `play-fill` and `flac-frame`, and `flac-frame` returns to `mp3-frame`'s
-  lines this way.
+* **`at_lines = [N, M]`** (pagelink, PG-4): a cluster takes physical lines N
+  to M (0–31; M < N: past line 31). It starts on N; longer than up to M, the
+  build fails. What the cluster before leaves up to N is filled with code of
+  no cluster, largest function first, so a place costs nothing; more than
+  16 KB left empty (no code left to fill it) fails the build too.
+  **`starts_over = "NAME"`** is the same with the line NAME starts on.
+  Before, those lines stayed empty and clusters of rare functions were
+  written by hand to fill them: 10 KB empty, 57 KB named, a function 16 B
+  longer opened a hole of 31 KB.
+* **Beside the playback**: a cluster that names `play-pcm` or `play-block`
+  in `fits_with` may take none of their lines; a test compares the
+  `at_lines` of hot.toml
+  (`hot_toml_lines_beside_the_playback_are_clear`).
+* **Loop check** (part of the per-block check, `xtask/src/loops.rs`; PG-4,
+  2026-12-31). It needs no list of what runs: from the image's own code it
+  reads the loops of every function in a cluster, and of the other functions
+  of the sound's modules, and asks that what they call, also through
+  functions that have a place, is in a cluster. Outside the clusters it is
+  enough that nothing in the loop shares a line. What is called there but
+  runs rarely is a `[[once]]` in `tests/per-block/rules.toml`, with the
+  reason. Not in it: calls through pointers, and the loops of futures but
+  for those that `[loops] futures` names. `cargo xtask per-block --loops
+  --elf FILE` checks any image that has its `layout.json` beside it.
+* **Per-block check** (`xtask per-block`, part of `xtask stack --check`;
+  PG-4). `tests/per-block/counted.toml` lists the functions each of 30 cases
+  runs per block: every codec and mode, the DSP chain, two speeds, two
+  songs. The check fails when one of them is in no cluster, in a bank or
+  cold; when two functions of one block (codec, playback and DSP chain
+  together: `with`) lie on one physical line, whatever clusters they are
+  in; and when one of them calls a paged function that the lists do not know. The remedy is a
+  place in hot.toml, `cargo xtask per-block --update` (about two minutes),
+  or an entry with its reason in `tests/per-block/rules.toml` (Opus, AAC,
+  `play_midi`; calls that are rare; small ones that may share a line). A
+  reason for a rare call comes from reading every place that calls it:
+  `--update` names those the host had inlined, which no count proves.
+  Counted are the calls and instructions of two host runs of different
+  length (`crates/codecs/conformance/examples/per_block.rs`, the firmware's
+  optimisation levels, callgrind): 0.05 calls per block, or 0.5 % of the
+  instructions. What the host inlines and the firmware does not is added
+  from the firmware's call graph. The playback's own functions are named by
+  hand. **Limits**: a path none of the 30 cases takes is not counted, but
+  its functions are in the list of known calls (`known`), which
+  `--update` prints: read it when it grows. Constants are not checked.
+* **Per-step check** (`xtask per-step`, part of `xtask stack --check`;
+  PG-4, 2026-12-26). A step of card work beside music, or the opening of
+  the next track, runs far more code than a block, most of it once. What
+  makes it slow is two functions on one line that call each other in a loop:
+  1,614 loads in a conversion step of an EPUB whose code has 52 lines.
+  `tests/per-step/traces.gz` holds the order in which the functions ran on
+  the host (`steps`, `listing` and `lists` over a real FAT32 image, `join` of the
+  codecs' conformance crate; valgrind; the firmware's optimisation levels),
+  for a few steps of each kind that between them show every pair that
+  alternates. The check runs them through a direct-mapped cache at the
+  image's addresses, constants (known by their bytes) and literals included,
+  and fails above the budget of `tests/per-step/rules.toml`: 60 loads for a
+  step, 150 for a join, 12 for a block of a recording, `[[over]]` with a reason where the code alone is
+  more. It names the pairs and proposes the line where the smaller function of
+  the worst pair does least harm. A paged function called more than 100 times in a step
+  must lie in a cluster or a bank: elsewhere each link puts it on another
+  line. `[[chance]]` names one that is known to have no place yet, with its
+  lines and the reason: it passes on those lines only. The remedies: `first` of a bank (resident.toml),
+  a cluster with `at_lines` (hot.toml). It also counts the faults that only
+  map a page again: code in turns on more than the pager's six regions.
+  When the image has lost functions that the traces need, the check says so:
+  `--update` (some minutes; `--only RUN` for one). `--trace books-epub --with FILE`
+  runs every step of a book of one's own and writes nothing. **Limits**: other tasks that run while a step
+  waits for the card, and the firmware's own code around a step or a join,
+  are not in it; of the chores the books', a folder's listing (`listing` of
+  orpheus-index, `count` to `win`) and the playlists' (`lists` of
+  orpheus-playlist) are traced since 2026-12-30, not Up next titles and the
+  games' saves. Compared with the player: joins
+  from M4A to M4A rose by 546 loads in the model between two images, by 550
+  to 690 on the player.
+  The check knows only the code that its books and songs run: with a test book
+  almost without tags it missed 248 loads a step (`xhtml::element`) that the
+  player then showed (2026-12-26). A new kind of content belongs in `steps`.
+  Nor does it know when the code has changed since the traces were made: they
+  were a day old when a preparation began to read an MP4 file's tables ahead,
+  and 254 loads in one step passed (2026-12-31). `--update` after such a change.
 * **What it cannot measure**: the profile is a sample (500 PCs / 250
   faults per capture: a function under ~1 % of the time or faults may not
   appear; distinct-line counts of a thinned capture are lower bounds, take
@@ -825,9 +948,21 @@ Host side in `xtask/src/dev/` (`script.rs`, `player.rs`, `mask.rs`,
   `PowerMode::for_governor`), so a suite does not run at 24 or 288 MHz
   because of it.
 
-**`cargo xtask dev suite [NAME…] [--list] [--update-expected] [--setup]
-[--sim] [--no-reboot]`**
+**`cargo xtask dev update-check FILE.ofw`** (2026-12-31): the image that runs
+writes a whole update into the other slot and is not restarted after it. It
+fails if the player restarts meanwhile (uptime) or its screen stands still
+(fewer than half of its loop's turns). Before a release, with the image under
+test **running**: an install written by the other slot's older image says
+nothing about it.
 
+**`cargo xtask dev suite [NAME…] [--list] [--update-expected] [--setup]
+[--sim] [--with-sound] [--no-reboot]`**
+
+* On the player the suite is **silent** unless `--with-sound` is given, as
+  the soaks are (§5.10): the player's volume goes to 0 by its keys, in the
+  test session, and is read back before the first journey; journeys whose
+  subject is a sound that comes out (`heard = true`: `fm_level`) are left
+  out.
 * Journeys: `tests/suite/journeys.toml`, scripts in the simulator's
   language, so one journey runs in the simulator and on the player. Lines
   of keys run on both; `sim:` lines only in the simulator (`set:`/`goto:`
@@ -1049,7 +1184,14 @@ fuzzer's guard, `ddmin`, root listing and RNG, the player interface of
 
 **`cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N]
 [--sim] [--report DIR] [--setup] [--battery] [--music DIR]…
-[--no-minimise] [--max-replays R]`**, `--replay FILE [--sim]`, `--list`.
+[--no-minimise] [--max-replays R] [--with-sound]`**, `--replay FILE [--sim]
+[--with-sound]`, `--list`.
+
+* On the player a run is **silent** unless `--with-sound` is given (the
+  headphones may be on somebody's ears, and the room is not to be recorded):
+  the player's volume goes to 0 by its keys and is read back before anything
+  plays, and `volume`, `radio-*` and `record` are left out, in replays too.
+  `radio` needs `--with-sound`.
 
 * Start: reboot, `ui test-look on`, `settings test-session on` (refused if
   the firmware lacks it), the store line, `stop`, the card's root listing,
@@ -1144,6 +1286,13 @@ replayable), `summary.txt`/`.json`, `index.html` (nine inline SVG charts
 with the budgets dashed and findings marked; no scripts, no CDN). Player
 runs also write `metrics/soak/<scenario>-<UTC>-seed<N>.csv` and a row in
 `metrics/soak/history.csv` (the previous row of the scenario is printed).
+In both, `slot` and `build` are the image that ran, read from the player at
+the start (`boot status`, `INFO`); `commit` in the history is only the host
+tool's. Rows from before 2026-12-25 have them empty. `dev suite`, `dev
+fuzz-ui` and `dev msc-bench` name the slot and the build in their reports as
+well; `dev prof` always kept the build id. A finding keeps the player's log
+lines since its boot (the `pcm: head … ub=` label), as `# log:` lines in the
+saved sequence and as notes in the summary.
 
 Findings: replayed from a fresh boot each time (prologue as above): the
 last 2, 4, 8 … actions until it reproduces, then `ddmin`, at most
@@ -1228,6 +1377,22 @@ and no Orpheus tool talks to it** (CLAUDE.md rule 9): it is not connected
 to the workstation's USB while any `xtask dev` command runs, and never put
 into recovery mode.
 
+**Output measurement for the Jack tools (U-AUD-15, U-AUD-16; JACK-0).
+Written 2026-12-25, NOT RUN.** Needs an image with the feature `jack` and a
+line input. (1) With nothing in the jack, over USB: `xtask dev suite
+jack_tools`. (2) Copy `tests/jack/output.txt` to the card's `/Peripherals`
+(the owner, or with their word: outside `/.orpheus/`). (3) Unplug USB, then
+connect the jack to the line input; record in stereo at 96 kHz/24 bit; open
+the profile, OK on "Measure" (27 s); unplug the jack before USB goes back.
+(4) `cargo xtask jack-measure REC.wav [--fs-volts V]`: swing at −20 to
+0 dBFS, 20 Hz to 19 kHz, phase, crosstalk, and the droop of a 40 ms level as
+a time constant (the input's own coupling is in it: measure that first with
+`rig-check`). (5) U-AUD-16, the anti-phase method: generator, sine 19 kHz,
+Right channel › Upside down: 180° and the level of 1 kHz expected. Not
+covered: levels held longer than 50 ms, the impedance (repeat (3) with a
+known load), the IR adapter, and 96 kHz, which stay refused
+(`orpheus_jack::limits`) until (3) says what the output does.
+
 **Run engine (MEAS-2, firmware).** A plan compiled by `xtask meas` into a
 small binary file under `/.orpheus/meas/` (uploaded with `dev put`) and armed
 over USB: steps such as play file/tone set at volume V, clock level or
@@ -1264,6 +1429,65 @@ curves, runtime per scenario, audio figures with plots) and appends
 `metrics/meas/*.csv` (history, as VER-10). Thresholds live in
 `budgets.toml` `[audio]` and `[battery]`; a regression against the last
 accepted run is a finding.
+
+**As built (MEAS-1, MEAS-2, MEAS-4; host only, 2026-12-26; nothing has run on
+the player and no real input has been recorded; docs/dev/how-to/measure.md is
+the owner's page, docs/STATUS.md (2026-12-26, MEAS) has the bytes and the first steps
+on the player).**
+
+*Plan file* (`/.orpheus/meas/plan.bin`, `orpheus_meas::plan`, at most 4 KiB): a
+32-byte header (`OMP1`, version, run, steps, flags "discharge" and "loud",
+floor, delay, longest run), up to 48 steps of 24 bytes (kind, volume, clock,
+Power mode, screen, backlight, Bluetooth, source, seconds, loops, until mV,
+station, text), the texts, a CRC-32. Parsed on the card task, fuzzed
+(`meas_plan`). Refused as a whole: a floor under 3,550 mV without
+"discharge", a volume over 20 of 30 without "loud", anything unknown.
+
+*Arming* (`meas arm` over USB) is refused when a run is under way, when its
+log is on the card already, when the battery is under the floor + 100 mV
+(the answer names both voltages) or, for a plan with Bluetooth, when no
+device is known. It switches the amplifier and the virtual ground off at
+once. An armed player that stays on USB for 30 minutes gives up.
+
+*The run* (`orpheus_meas::engine`): VBUS away for 3 s, then the delay (20 to
+600 s, amplifier on for its last 5 s), then per step: load, settle, marker
+(a file made by the host: 250 ms chirp, 32 bits of FSK with step, run and a
+CRC-8), the step. The time in the marker is left to the log, which has the
+marker's own. Ends: done, floor, weak, time, stopped (Back held 1.5 s, `meas
+stop`), cable, fault, card, battery (the firmware's own switch-off at
+3.30 V, which stays on in every plan). At the end: muted, idle, a notice for
+30 s (at the floor: that it is not charging), the screen off. USB back
+restarts the player: after 5 s, or, with a plug still in the jack, when it
+is pulled or after 60 s. The interlock is in the key tick (10 ms):
+VBUS while a run holds the player cuts the amplifier there, and the engine
+ends the run in its next second. The engine reaches the player through a
+trait without a power-off, charger or regulator method. A run cut off by a
+reset is not taken up again.
+
+*Log* (`/.orpheus/meas/run-<n>/log.csv`): a CSV row every 10 s (voltage,
+seconds at each clock level, idle, decoding time and calls, page loads, card
+commands, underruns, corrupt frames, least DAC headroom, backlight, screen,
+Bluetooth) and `#` lines for each step's marker, beginning and end, and the
+end of the run. No `end` line: the run was cut off.
+
+*Host* (`xtask meas run | pull | analyse | report | plan | signals | signal |
+rig-check`): looks at the bus through sysfs before the first request and
+again after the uploads and while it waits; any `10d6` device, no or two
+Orpheus players, or a device that does not answer the information request:
+nothing is sent. Recording (`pw-record` on one named input, no monitor of an
+output) only after a typed `yes` at a terminal, the prompt naming the input,
+the expected and the longest time. The analysis finds the first marker, then
+each step's within a few seconds of its time in the log, following the clocks' drift.
+Figures as listed under AQ-1 below, except: resampler aliasing, the DSP
+chain against its curves (a plan can set the settings; the comparison with
+the design is not built) and pops other than a step's beginning. The report
+compares with the last accepted run and with `budgets.toml` `[audio]` /
+`[battery]` (empty until the first accepted runs). Milliamperes and hours are
+estimates from the gauge's curve.
+
+Left: MEAS-3, port switching, plugged/unplugged pairs through a transformer,
+pictures as a step (by `keys` only), the slope column (worked out on the
+host).
 
 **Audio figures (AQ-1).** From generated signal files on the card
 (`/.orpheus/meas/signals/`, 44.1 and 48 kHz, 16/24-bit): frequency
@@ -1419,8 +1643,8 @@ matrix, measured like code coverage.
 * **Second round (2026-11-26)**: Key click, Fade on pause, Gapless,
   Resume at start-up, Seek step and Auto-bookmark long files have their
   effect (04 §2.2, 04 §5.1, 05 §3, §6.1, §7.1 "As built (VER-13)");
-  16 settings remain `gap` (Speed: 04 §5.1's time stretch is not built,
-  see its entry), 63 reviewed exclusions.
+  16 settings remain `gap` (Speed, 0x0206, was one until AU-6 built the
+  time stretch, 2026-12-25), 63 reviewed exclusions.
 * **Display, Power, Date & time, USB (VER-13 follow-up, 2026-11-26).**
   Backlight timeout, Lock delay, Screen saver, Animations, Rotate, Power
   mode, Keys when locked, Time zone, Correction, Set from RDS, Read-only
@@ -1435,8 +1659,8 @@ matrix, measured like code coverage.
   0x0303 or 0x0307 off its default arms the timers under the look, setting
   it back holds them again with the screen on and the keys free. The
   session refuses the Developer channel (host test). Brightness (no stock
-  duty values, U-PWM-3) and Wallpaper (Pictures › Set as wallpaper not
-  built) stay `gap`.
+  duty values, U-PWM-3) stays `gap`; Wallpaper has its tests since AU-14b
+  (2026-12-25, feature `photos`).
 
 ## 6. Milestone gate (run before declaring any work package done)
 
@@ -1451,6 +1675,8 @@ xtask build --release          # both layouts once the full layout exists
 xtask size --check
 xtask check-resident
 xtask stack --check            # static worst-case stack depth with nesting (§4.4)
+xtask bank-run --static        # the banks in the slot image against the ELF (02 §3.7)
+xtask bank-run                 # ... and run in an emulator ("not run: no Unicorn" is no pass)
 xtask dev hil smoke            # plus the suites named by the work package
 ```
 
@@ -1461,6 +1687,9 @@ behaviour until M11. `xtask gate --m11` (the M11 gate) adds `xtask cover
 --fuzz` and **fails below 100 % of non-excluded regions** or when a project
 source file has no coverage data, and adds `xtask test asan` and `xtask
 test miri` (any finding fails). Without these flags the gate is unchanged.
+**Release steps**, in no gate because they take hours: `xtask test asan
+--lean`, `xtask test miri --target i686-unknown-linux-gnu` and `xtask test
+host32` (§3.5), one after the other, before a release.
 After a gate run on a commit, `xtask metrics` records the numbers (§4.4).
 
 Then update `docs/STATUS.md` (what was done, measured numbers, new unknowns,
@@ -1490,7 +1719,9 @@ These are repeated in `CLAUDE.md`; they are here with their reasons.
    to brick, but a half-written vendor area cannot be re-created without the
    backup.
 2. **Verify the backups before the first NOR write of a session** (`sha256sum`
-   of `dumps/nor_backup_8m.bin` begins `ad45687e`). If the files are missing,
+   of `dumps/nor_backup_8m.bin` begins `ad45687e`; for a player other than
+   the reference one, equals the hash recorded for its own backup in
+   `dumps/nor_backup_8m.sha256`). If the files are missing,
    stop and tell the user.
 3. **Program-and-verify always**; a failed verify stops the command.
 4. **Do not change regulator voltages, charger current or charger voltage
@@ -1513,6 +1744,8 @@ These are repeated in `CLAUDE.md`; they are here with their reasons.
    once) so the reference can be brought back.
 8. **One process talks to the player at a time.** Parallel workers must not
    share the device; hardware work packages are serialised (08-milestones).
+   `xtask dev` settles `--help` and unknown arguments before it takes the
+   lock or opens the port (`dev::usage`): then nothing is sent.
 9. If the player stops responding: wait for the watchdog (boot stage counts
    three failed starts, then enters ADFU); if it does not come back within two
    minutes, stop and ask the user to unplug, press the reset pinhole next to

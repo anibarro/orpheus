@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-atj2157-hal = { path = "../atj2157-hal", features = ["prof", "cold-code"] }
+atj2157-hal = { path = "../atj2157-hal", features = ["prof", "cold-code", "code-banks"] }
 yoton-bsp = { path = "../yoton-bsp" }
 orpheus-proto.workspace = true
 orpheus-ui = { path = "../../crates/orpheus-ui" }
@@ -20,22 +20,26 @@ orpheus-settings = { path = "../../crates/orpheus-settings" }
 orpheus-usb = { path = "../../crates/orpheus-usb" }
 orpheus-pager = { path = "../../crates/orpheus-pager" }
 orpheus-audio = { path = "../../crates/orpheus-audio" }
-orpheus-codecs = { path = "../../crates/codecs" }
+orpheus-codecs = { path = "../../crates/codecs", default-features = false, features = ["wav", "mp3", "flac", "vorbis", "opus", "speex"] }
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
+orpheus-playlist = { path = "../../crates/orpheus-playlist", optional = true }
 orpheus-index = { path = "../../crates/orpheus-index" }
-orpheus-library = { path = "../../crates/orpheus-library" }
+orpheus-library = { path = "../../crates/orpheus-library", default-features = false }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
 orpheus-fm = { path = "../../crates/orpheus-fm" }
-orpheus-img = { path = "../../crates/orpheus-img" }
-orpheus-meta = { path = "../../crates/orpheus-meta" }
+orpheus-img = { path = "../../crates/orpheus-img", default-features = false }
+orpheus-meta = { path = "../../crates/orpheus-meta", default-features = false }
 orpheus-steps = { path = "../../crates/orpheus-steps" }
 orpheus-hid = { path = "../../crates/orpheus-hid" }
 orpheus-otp = { path = "../../crates/orpheus-otp" }
 orpheus-update = { path = "../../crates/orpheus-update" }
 orpheus-rec = { path = "../../crates/orpheus-rec" }
 orpheus-tape = { path = "../../crates/orpheus-tape" }
+orpheus-meas = { path = "../../crates/orpheus-meas", optional = true }
+orpheus-jack = { path = "../../crates/orpheus-jack", optional = true }
+orpheus-seq = { path = "../../crates/orpheus-seq", default-features = false, optional = true }
 orpheus-synth = { path = "../../crates/orpheus-synth", default-features = false }
 orpheus-midi = { path = "../../crates/orpheus-midi", default-features = false }
 bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
@@ -43,8 +47,7 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-time = "0.5.2"
 embassy-sync = "0.9"
 embassy-futures = "0.1"
-# (At most three handlers and two interfaces: the keyboard's, `usbdev::run_kbd`.)
-embassy-usb = { version = "0.7", default-features = false, features = ["device", "high-speed", "max-handler-count-3", "max-interface-count-2"] }
+embassy-usb = { version = "0.7", default-features = false, features = ["device", "high-speed"] }
 embassy-usb-driver = "0.3"
 static_cell = "2"
 critical-section = "1.2"
@@ -54,7 +57,9 @@ critical-section = "1.2"
 # (2026-11-27): with cold code in the rodata window (02 §3.6, 7 pages) the
 # image takes 127 of the 128 code pages (one kept free) and 45 of the 64
 # rodata pages; `.bss` +9.9 KB, stack margin 17 KB.
-default = ["speech", "books"]
+# Playlists, WavPack, Monkey's Audio, ALAC and AAC (2026-12-25, PG-4): on with
+# the code banks (02 §3.7); room for code 77,970 B with all of them.
+default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac", "speed", "photos", "names"]
 speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus-tts"]
 # Books on the player (M15, 05 §7.15; the BOOK-1/2 wiring): the Books app,
 # its card work in the card task (`src/books.rs`). On by default since
@@ -64,6 +69,78 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the
+# decoder and the DSP chain (`src/audio/tempo.rs`). On since PG-4. Without it the
+# menus do not offer Speed; fades and the Levels view are in either way.
+speed = ["orpheus-apps/speed"]
+# Playlists (UI-4b, 05 §7.1): their card work in the card task
+# (`src/playlists.rs`). 25.6 KB of code. Without it the rows are not in the menus
+# (docs/STATUS.md, 2026-12-25, AU-12b).
+playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
+# MP4/M4A and raw AAC files (AU-10). On since PG-4.
+mp4 = ["orpheus-codecs/mp4", "orpheus-library/mp4", "orpheus-meta/mp4"]
+aac = ["mp4", "orpheus-codecs/aac"]
+alac = ["mp4", "orpheus-codecs/alac"]
+# The games' sound effects (GAME-SND, 05 §7.13; `src/audio/effects.rs`):
+# over the music and alone. Off: no room for the code before PG-4
+# (docs/STATUS.md, 2026-12-25, GAME-SND: what it needs of each budget), and it has
+# not run on a player.
+game-sound = ["orpheus-apps/game-sound"]
+# The Sequencer (SEQ-FW, 05 §7.16; `src/audio/seq.rs`). Off: it has not run
+# on a player (docs/status-inbox/SEQ-FW.md has its bytes and the checks).
+seq = ["orpheus-apps/seq", "dep:orpheus-seq"]
+# The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
+# Off: they do not fit beside the rest (docs/STATUS.md, 2026-12-25, JACK:
+# what they need of each budget), and they have not run on a player.
+jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
+# The IR remote in the Jack tools (JACK-2; `src/ir.rs`). Off: it needs
+# `jack`, and more room than there is.
+ir = ["jack", "orpheus-apps/ir"]
+# Accounts typed on the player, rename and passphrases in the Authenticator
+# (OTP-2b, 05 §7.9; the vault's journal sector is always there). Off
+# until the room plan is done; it fits (docs/STATUS.md, 2026-12-25, OTP-2b).
+otp-entry = ["orpheus-apps/otp-entry"]
+# TXT-1 (05 §7.2): names typed on the player: Rename… and New folder….
+names = ["playlists", "orpheus-apps/names"]
+# Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
+# speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
+read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
+# The USB sound card (M16, `src/uac.rs`, 06 §2.7). Off: the resident image
+# has no room for its packet handlers (docs/STATUS.md, 2026-12-25, UAC, has the
+# bytes each budget is short of). Build it with
+# `cargo xtask build --features usb-audio`.
+usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso", "atj2157-hal/overlay"]
+# The presenter remote over USB (UI-6b, `src/remote.rs`). Off for now
+# (docs/status-inbox/INTEGRATION.md).
+remote = ["orpheus-apps/remote"]
+# Recorder: Speex, pre-record, room reserved ahead, the microphone in the
+# headphones (AU-13c, `src/rec/voice.rs`, `src/rec/monitor.rs`). Off: not
+# run on a player (docs/status-inbox/AU-13c.md has the bytes).
+voice-rec = ["orpheus-apps/voice-rec"]
+# WavPack and Monkey's Audio (AU-11, 04 §4.6). On since PG-4.
+wavpack = ["orpheus-codecs/wavpack"]
+ape = ["orpheus-codecs/ape"]
+
+# The rest of Pictures (AU-14b: thumbnail grid, full size, rotation
+# remembered, wallpaper, delete; `src/photos.rs`). On since PG-4, in the
+# bank `pictures`.
+photos = ["orpheus-apps/photos", "orpheus-img/region"]
+# `card bench late` (BOOK-GAP, `src/bench.rs`): the developer test of card
+# writes that leave the card busy, and the driver's mode for them. Off:
+# not tried on a player yet; `games-io` in hot.toml has no lines for it.
+card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
+# Developer: every card operation and every step of the recorder of 50 ms and
+# more in the log (`card: w LBA+N MS @T`, `rec: KIND MS ms ops=N @T`).
+# `card bench paced` writes at the pace of a recording, in several ways.
+# The tape writes under `/.orpheus/test/radio` instead of `/Recordings/Radio`.
+card-trace = ["yoton-bsp/card-trace", "tape-test"]
+# Developer: only that folder. The release otherwise, for measuring tapes on
+# a player whose card is written nowhere else (CLAUDE.md, hard rule 5).
+tape-test = ["orpheus-tape/test-folder"]
+# Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
+# §5.11). Off: a tool, and no room for code until PG-4
+# (docs/STATUS.md, 2026-12-26, MEAS, has the bytes).
+meas = ["dep:orpheus-meas"]
 
 [lints]
 workspace = true

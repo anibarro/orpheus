@@ -17,13 +17,14 @@
 //! sectors read and ≤ 12 written, measured on FAT32 and exFAT images in
 //! `orpheus-books`): while a track plays, as chores of the card task with
 //! their measured needs (the [`Kind`]s are chore kinds `job:bwrite` …
-//! `job:blay`), each piece stopping at the chore's budget
+//! `job:blay`, `job:bindex`), each piece stopping at the chore's budget
 //! (`audio::piece_left` before each step), with no folder made (a folder's
 //! cluster is zeroed: 256 sectors on the owner's 128 KiB-cluster card; a
 //! missing folder waits for the music to stop) and no scratch (an EPUB
 //! waits: "Stop the music to prepare this book"); paused, steps between
 //! the paused loop's requests (folders made, no scratch: the decoder is
-//! loaded); with no track loaded, in the idle loop, with the decoder
+//! loaded), and if an EPUB needs the scratch the decoder is let go
+//! (`audio::lets_go`; Play opens the track where it was); with no track loaded, in the idle loop, with the decoder
 //! arena's first 35,072 bytes lent as the EPUB's inflate window while
 //! `Desk::needs_scratch` (taken back whenever the idle loop gives the arena
 //! to anything else: [`arena_taken`], and the next lent step starts the
@@ -73,10 +74,14 @@ mod off {
         0
     }
     pub fn arena_taken() {}
-    pub async fn chore(_vol: &mut Volume<'static, Card>) {}
-    pub async fn run_paused(_vol: &mut Volume<'static, Card>) {}
+    pub async fn chore(_vol: &mut Volume<'static, Card>, _spare: &mut [u8]) {}
+    pub async fn run_paused(_vol: &mut Volume<'static, Card>, _spare: &mut [u8], _lets_go: bool) {}
+    #[must_use]
+    pub fn wants_scratch() -> bool {
+        false
+    }
     pub async fn run_idle(_vol: &mut Volume<'static, Card>, _arena: &mut [u8]) {}
-    pub async fn card_leaving(_vol: &mut Volume<'static, Card>) {}
+    pub async fn card_leaving(_vol: &mut Volume<'static, Card>, _scratch: &mut [u8]) {}
     /// `books …`: not in this build.
     pub fn test_command(_rest: &[u8]) -> bool {
         crate::audio::reply(|w| {

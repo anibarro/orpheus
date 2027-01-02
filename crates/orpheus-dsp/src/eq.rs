@@ -10,7 +10,7 @@
 //! A band whose frequency is at or above 0.49 × the stream rate is treated as
 //! flat (it does not exist at that rate).
 
-use crate::biquad::{self, BiquadCascade, Coeffs, Shape, SoftCascade};
+use crate::biquad::{self, BiquadCascade, Coeffs, Phase, Shape, SoftCascade};
 use crate::math;
 
 /// Ramp length of an equaliser or tone change.
@@ -297,23 +297,24 @@ impl<const N: usize, C: BiquadCascade> Equalizer<N, C> {
     /// (0 if the response nowhere exceeds unity).
     #[must_use]
     pub fn peak_boost_mb(&self) -> i32 {
-        if !self.bands[..self.n].iter().any(|b| b.set.gain_mb > 0) {
-            return 0;
-        }
-        let top = (0.45 * self.rate as f32).min(20000.0);
-        let mut worst: f32 = 0.0;
-        // 48 log-spaced points 20 Hz … top, plus every band's own frequency.
-        let l0 = math::log2(20.0);
-        let l1 = math::log2(top);
-        for k in 0..48 {
-            let f = math::exp2(l0 + (l1 - l0) * k as f32 / 47.0);
-            worst = worst.max(self.response_db(f));
-        }
+        let mut s = Sections::new();
+        self.targets(&mut s);
+        peak_boost_mb(&s, self.rate)
+    }
+
+    /// Add the sections the settings ask for to `out` (flat bands and bands
+    /// that do not exist at this rate are left out).
+    pub(crate) fn targets(&self, out: &mut Sections) {
         for b in &self.bands[..self.n] {
-            let f = (b.set.freq_hz as f32).min(top);
-            worst = worst.max(self.response_db(f));
+            let f = b.set.freq_hz as f32;
+            let gain = f32::from(b.set.gain_mb) / 100.0;
+            let c = biquad::design(b.set.shape, f, f32::from(b.set.q100.max(1)) / 100.0, gain, self.rate);
+            if !c.is_identity() && out.n < out.at.len() {
+                out.at[out.n] = (c, f);
+                out.boosts |= b.set.gain_mb > 0;
+                out.n += 1;
+            }
         }
-        (worst * 100.0 + 0.5) as i32
     }
 
     /// Advance the ramps by one chunk of `frames` frames and hand the
@@ -358,11 +359,6 @@ impl<const N: usize, C: BiquadCascade> Equalizer<N, C> {
         }
         self.cascade.reset();
     }
-
-    /// The cascade (for engines that report their own statistics).
-    pub fn cascade(&self) -> &C {
-        &self.cascade
-    }
 }
 
 fn current(st: &BandState) -> Params {
@@ -374,7 +370,60 @@ fn ramp_frames(rate: u32) -> u32 {
 }
 
 fn section(shape: Shape, p: &Params, rate: u32) -> Coeffs {
-    biquad::design(shape, math::exp2(p.log2_freq), p.q, p.gain_db, rate)
+    biquad::design(shape, math::exp2_inline(p.log2_freq), p.q, p.gain_db, rate)
+}
+
+/// Sections in series with their centre frequencies, as set (no ramp).
+pub(crate) struct Sections {
+    at: [(Coeffs, f32); MAX_BANDS + 2],
+    n: usize,
+    /// One of them boosts.
+    boosts: bool,
+}
+
+impl Sections {
+    pub(crate) const fn new() -> Self {
+        Self { at: [(Coeffs::IDENTITY, 0.0); MAX_BANDS + 2], n: 0, boosts: false }
+    }
+}
+
+/// Log-spaced points from 20 Hz to the top of the audio band at which the
+/// combined response is looked at, besides the centre of every section.
+const GRID: usize = 64;
+
+/// Largest boost of `s` in series over the audio band, in mB (at least 0).
+///
+/// Runs in the playback loop, between two blocks, when a sound setting
+/// changes. Every section is designed once, before the loop over the
+/// frequencies, and that loop calls nothing: designing at every point, with
+/// `exp2` and `magnitude` in the same line of the player's code cache, took
+/// up to half a second and the sound stopped for as long (2026-12-25).
+#[inline(never)]
+pub(crate) fn peak_boost_mb(s: &Sections, rate: u32) -> i32 {
+    let on = &s.at[..s.n.min(s.at.len())];
+    if !s.boosts {
+        return 0;
+    }
+    const LOW: f32 = 20.0;
+    let top = (0.45 * rate as f32).min(20000.0);
+    let ratio = math::exp2(math::log2(top / LOW) / (GRID - 1) as f32);
+    let mut worst: f32 = 1.0;
+    let mut grid = LOW;
+    for k in 0..GRID + on.len() {
+        let f = match k.checked_sub(GRID).and_then(|c| on.get(c)) {
+            Some(&(_, centre)) => centre.min(top),
+            None => grid.min(top),
+        };
+        grid *= ratio;
+        let at = Phase::at(f, rate);
+        let mut p = 1.0;
+        for (c, _) in on {
+            p *= c.power(at);
+        }
+        worst = worst.max(p);
+    }
+    // 10·log10 of the power ratio.
+    (math::lin_to_db(worst) * 50.0 + 0.5) as i32
 }
 
 /// Bass shelf corner frequency.
@@ -465,6 +514,68 @@ mod tests {
         assert!(eq.may_boost());
         let pk = eq.peak_boost_mb();
         assert!((350..=600).contains(&pk), "{pk}");
+    }
+
+    /// The sections one change of the sound settings designs.
+    fn designs(f: impl FnOnce()) -> u32 {
+        let n = || biquad::DESIGNS.with(core::cell::Cell::get);
+        let before = n();
+        f();
+        n() - before
+    }
+
+    /// Regression (2026-12-25, the player, an Ogg Vorbis file at 48 kHz):
+    /// a change of the equaliser stopped the sound for 85 ms, with the
+    /// bass up as well for half a second (`pcm: head -23396 ub=- n=16`).
+    /// The automatic pre-amp designed every section again at each of its
+    /// 64 frequencies, and that three times per change; on the player each
+    /// design loaded two lines of code from the flash. Now each section is
+    /// designed once.
+    #[test]
+    fn regress_sound_change_designs_each_section_once() {
+        use crate::{Chain, OutWidth, RgSettings};
+        let mut c = Chain::new(OutWidth::Bits16, false);
+        let gains = [2i16, 0, 0, -3, -1];
+        let bands: [Band; 5] =
+            core::array::from_fn(|i| Band::peaking(EQ5_FREQS[i], EQ5_Q100, gains[i] * 100));
+        let n = designs(|| c.set_sound(&bands, 400, RgSettings::default()));
+        assert!(n <= 5 + 2, "{n} sections designed for 5 bands and 2 shelves");
+        assert!(c.gain_mb() < -300, "{} mB", c.gain_mb());
+        // While it moves: one design per section and chunk at most.
+        let mut buf = [0i32; 2 * crate::CHUNK];
+        let mut eq = Equalizer::<5>::default();
+        eq.set_bands(&bands);
+        assert!(designs(|| eq.process(&mut buf, 2)) <= 5);
+    }
+
+    /// The pre-amp's estimate is the largest value of the response the UI
+    /// draws, for the presets, with and without the shelves, at each rate.
+    #[test]
+    fn peak_boost_matches_the_response() {
+        for rate in [8000, 22050, 44100, 48000, 96000] {
+            for p in Preset::ALL {
+                for bass in [0i16, 600, 1200] {
+                    let mut eq = Equalizer::<5>::default();
+                    eq.set_rate(rate);
+                    eq.set_bands(&p.bands());
+                    let mut tone = Tone::default();
+                    tone.set_rate(rate);
+                    tone.set_bass(bass);
+                    let mut s = Sections::new();
+                    eq.targets(&mut s);
+                    tone.equalizer().targets(&mut s);
+                    let got = peak_boost_mb(&s, rate);
+                    let top = (0.45 * rate as f32).min(20000.0);
+                    let want = (0..4000)
+                        .map(|k| 20.0 * (top / 20.0).powf(k as f32 / 3999.0))
+                        .map(|f| eq.response_db(f) + tone.equalizer().response_db(f))
+                        .fold(0.0f32, f32::max)
+                        * 100.0;
+                    let d = got as f32 - want;
+                    assert!((-6.0..=2.0).contains(&d), "{rate} Hz {p:?} bass {bass}: {got} for {want}");
+                }
+            }
+        }
     }
 
     #[test]

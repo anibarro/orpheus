@@ -43,21 +43,29 @@ const M_QUALITY: u16 = 3;
 const M_AUTO_GAIN: u16 = 4;
 const M_VOX: u16 = 5;
 const M_SPLIT: u16 = 6;
+#[cfg(feature = "voice-rec")]
 const M_MONITOR: u16 = 7;
 const M_LOWCUT: u16 = 8;
 const M_LIST: u16 = 9;
 const M_STOP: u16 = 10;
+#[cfg(feature = "voice-rec")]
+const M_PRE: u16 = 11;
 /// Sub-menu choices: `base + index`.
 const M_FORMAT_0: u16 = 30;
 const M_QUALITY_0: u16 = 40;
 const M_VOX_0: u16 = 50;
 const M_SPLIT_0: u16 = 60;
 const DLG_STOP: u16 = 0x500;
+#[cfg(feature = "voice-rec")]
+const DLG_MONITOR: u16 = 0x501;
 
 /// Meter scale floor (dBFS).
 const FLOOR: i32 = -60;
 
+#[cfg(not(feature = "voice-rec"))]
 const FORMATS: [&str; 3] = ["WAV", "WAV ADPCM", "FLAC"];
+#[cfg(feature = "voice-rec")]
+const FORMATS: [&str; 4] = ["WAV", "WAV ADPCM", "FLAC", "Speex"];
 const QUALITIES: [Str; 3] = [Str::QVoice, Str::QStandard, Str::QHigh];
 const VOX: [&str; 4] = ["", "−50 dB", "−40 dB", "−30 dB"];
 const SPLIT: [&str; 4] = ["", "15 min", "30 min", "60 min"];
@@ -86,6 +94,8 @@ fn format_name(f: RecFormat) -> &'static str {
         RecFormat::Wav => "WAV",
         RecFormat::Adpcm => "ADPCM",
         RecFormat::Flac => "FLAC",
+        #[cfg(feature = "voice-rec")]
+        RecFormat::Speex => "Speex",
     }
 }
 
@@ -107,6 +117,9 @@ struct Head {
     fm_khz: u32,
     secs: u32,
     blink: bool,
+    /// The microphone is in the headphones; the last two seconds are kept.
+    monitor: bool,
+    pre: bool,
     lang: &'static str,
 }
 
@@ -164,7 +177,7 @@ impl RecorderScreen {
         };
         // The state dot: red while recording (blinking while paused),
         // hollow while ready.
-        let dot = Rect::new(4, 4, 8, 8);
+        let dot = Rect::new(4, 3, 8, 8);
         match h.phase {
             RecPhase::Recording => {
                 let c = g.c(Role::Warning);
@@ -182,19 +195,36 @@ impl RecorderScreen {
             _ => {
                 let c = g.c(Role::TextDim);
                 g.fill_disc(dot, c);
-                g.fill_disc(Rect::new(6, 6, 4, 4), g.c(Role::Bg));
+                g.fill_disc(Rect::new(6, 5, 4, 4), g.c(Role::Bg));
             }
         }
         let mut src = StrBuf::<16>::new();
         source_label(&info, &mut src);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let sw = g.measure(src.as_str(), FontId::UiBold);
-        g.text_in(w - sw - 4, 12, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
+        g.text_in(w - sw - 4, 11, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
         let c = g.c(role);
-        g.text_in(16, 12, w - sw - 24, l.get(label), FontId::Ui, c, Align::Left);
+        let label = l.get(label);
+        let mut room = w - sw - 24;
+        if h.monitor {
+            room -= 14;
+            g.icon(w - sw - 20, 1, &orpheus_ui::icons::HEADPHONES, acc);
+        }
+        #[cfg(feature = "voice-rec")]
+        if h.pre {
+            // Always whole; the state gives way.
+            let mut tag = StrBuf::<16>::new();
+            tag.push_str(" ");
+            tag.push_str(l.get(Str::PreTag));
+            let tw = g.measure(tag.as_str(), FontId::Ui);
+            room -= tw;
+            let x = 16 + g.measure(label, FontId::Ui).min(room);
+            g.text_in(x, 11, tw, tag.as_str(), FontId::Ui, c, Align::Left);
+        }
+        g.text_in(16, 11, room, label, FontId::Ui, c, Align::Left);
         let mut t = StrBuf::<12>::new();
         push_hms(&mut t, h.secs);
-        draw_big_time(g, 41, t.as_str());
+        draw_big_time(g, 43, t.as_str());
     }
 
     fn draw_meters(g: &mut Gfx<'_>, m: &Meters, lang: Lang) {
@@ -274,7 +304,21 @@ impl RecorderScreen {
         let set = |cx: &mut Cx<'_, S>, k, v: u16| cx.svc.set_setting(k, i16::try_from(v).unwrap_or(0));
         match mid {
             M_AUTO_GAIN => set(cx, id::REC_GAIN_MODE, u16::from(value != 0)),
-            M_MONITOR => set(cx, id::REC_MONITOR, u16::from(value != 0)),
+            #[cfg(feature = "voice-rec")]
+            M_MONITOR if value != 0 => {
+                cx.ui.dialog(DialogSpec::confirm(
+                    DLG_MONITOR,
+                    l.get(Str::MonitorQ),
+                    l.get(Str::MonitorText),
+                    l.get(Str::Cancel),
+                    l.get(Str::On),
+                ));
+                return Nav::Stay;
+            }
+            #[cfg(feature = "voice-rec")]
+            M_MONITOR => set(cx, id::REC_MONITOR, 0),
+            #[cfg(feature = "voice-rec")]
+            M_PRE => set(cx, id::REC_PRE, u16::from(value != 0)),
             M_LOWCUT => set(cx, id::REC_LOWCUT, u16::from(value != 0)),
             M_STOP => {
                 cx.svc.rec_request(RecRequest::Stop);
@@ -296,7 +340,9 @@ impl RecorderScreen {
                     }
                 };
             }
-            m if (M_FORMAT_0..M_FORMAT_0 + 3).contains(&m) => set(cx, id::REC_FORMAT, m - M_FORMAT_0),
+            m if (M_FORMAT_0..M_FORMAT_0 + FORMATS.len() as u16).contains(&m) => {
+                set(cx, id::REC_FORMAT, m - M_FORMAT_0);
+            }
             m if (M_QUALITY_0..M_QUALITY_0 + 3).contains(&m) => set(cx, id::REC_QUALITY, m - M_QUALITY_0),
             m if (M_VOX_0..M_VOX_0 + 4).contains(&m) => set(cx, id::REC_VOX, m - M_VOX_0),
             m if (M_SPLIT_0..M_SPLIT_0 + 4).contains(&m) => set(cx, id::REC_SPLIT, m - M_SPLIT_0),
@@ -326,6 +372,10 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
         self.lang = cx.svc.lang();
         self.invalidate();
         Self::arm(cx);
+        #[cfg(feature = "voice-rec")]
+        if cx.svc.setting(id::REC_MONITOR) != 0 {
+            cx.ui.toast(self.lang.get(Str::MonitorHint));
+        }
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
@@ -344,7 +394,12 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
             }
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
                 match info.phase {
-                    RecPhase::Off | RecPhase::Armed => cx.svc.rec_request(RecRequest::Start),
+                    RecPhase::Off | RecPhase::Armed => {
+                        // The radio's tape.
+                        if super::end_capture(cx) {
+                            cx.svc.rec_request(RecRequest::Start);
+                        }
+                    }
                     RecPhase::Recording | RecPhase::Waiting => cx.svc.rec_request(RecRequest::Pause),
                     RecPhase::Paused => cx.svc.rec_request(RecRequest::Resume),
                     RecPhase::Saving => {}
@@ -377,7 +432,7 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 let v = (cx.svc.setting(id::REC_GAIN) + i16::from(d)).clamp(-12, 12);
                 cx.svc.set_setting(id::REC_GAIN, v);
                 cx.svc.rec_request(RecRequest::Gain(d));
-                let mut t = StrBuf::<32>::new();
+                let mut t = StrBuf::<48>::new();
                 t.push_str(l.get(Str::InputGain));
                 t.push(' ');
                 if v > 0 {
@@ -394,21 +449,22 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 cx.svc.rec_request(RecRequest::Stop);
                 Nav::Stay
             }
+            #[cfg(feature = "voice-rec")]
+            Event::Ui(UiEvent::Dialog { id: DLG_MONITOR, button: 1 }) => {
+                cx.svc.set_setting(id::REC_MONITOR, 1);
+                Self::arm(cx);
+                self.invalidate();
+                Nav::Stay
+            }
+            #[cfg(feature = "voice-rec")]
+            Event::Service(ServiceEvent::Other { kind: other::RECORDER, value: rec_event::MONITOR_CUT }) => {
+                cx.ui.toast(l.get(Str::MonitorCut));
+                Nav::Stay
+            }
             Event::Service(ServiceEvent::Other { kind: other::RECORDER, value: rec_event::ENDED }) => {
-                let s = match info.ended {
-                    Some(RecEnd::CardFull) => Str::RecCardFull,
-                    Some(RecEnd::CardError) => Str::RecCardError,
-                    Some(RecEnd::NoCard) => Str::NoCard,
-                    Some(RecEnd::NoSource) => Str::RecNoSource,
-                    _ => Str::RecSaved,
-                };
-                let mut t = StrBuf::<64>::new();
-                t.push_str(l.get(s));
-                let name = cx.svc.rec_name();
-                if s == Str::RecSaved && !name.is_empty() {
-                    t.push_str(" · ");
-                    t.push_str_or_ellipsis(name);
-                }
+                let adpcm = orpheus_rec::Format::from_index(cx.svc.setting(id::REC_FORMAT))
+                    == orpheus_rec::Format::Adpcm;
+                let t = ended_text(&info, adpcm, cx.svc.rec_name(), l);
                 cx.ui.toast(t.as_str());
                 Nav::Stay
             }
@@ -430,6 +486,15 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
             secs: info.elapsed_ms / 1000,
             // Reduced motion (Animations off, A11Y-2): the dot stays lit.
             blink: !g.motion || (cx.now.0 / 500) % 2 == 0,
+            #[cfg(feature = "voice-rec")]
+            monitor: info.monitor == orpheus_rec::monitor::State::On,
+            #[cfg(feature = "voice-rec")]
+            // Once it records, the time says it.
+            pre: info.pre && matches!(info.phase, RecPhase::Armed | RecPhase::Waiting),
+            #[cfg(not(feature = "voice-rec"))]
+            monitor: false,
+            #[cfg(not(feature = "voice-rec"))]
+            pre: false,
             lang: self.lang.code(),
         };
         if self.head != Some(head) {
@@ -469,6 +534,8 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                     out.toggle(M_AUTO_GAIN, l.get(Str::AutoGain), svc.setting(id::REC_GAIN_MODE) != 0);
                     out.sub(M_VOX, l.get(Str::VoiceActivation));
                     out.toggle(M_LOWCUT, l.get(Str::LowCut), svc.setting(id::REC_LOWCUT) != 0);
+                    #[cfg(feature = "voice-rec")]
+                    out.toggle(M_MONITOR, l.get(Str::Monitor), svc.setting(id::REC_MONITOR) != 0);
                     return;
                 }
                 out.sub(M_FORMAT, l.get(Str::RecFormat));
@@ -476,7 +543,11 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 out.toggle(M_AUTO_GAIN, l.get(Str::AutoGain), svc.setting(id::REC_GAIN_MODE) != 0);
                 out.sub(M_VOX, l.get(Str::VoiceActivation));
                 out.sub(M_SPLIT, l.get(Str::AutoSplit));
-                out.toggle(M_MONITOR, l.get(Str::Monitor), svc.setting(id::REC_MONITOR) != 0);
+                #[cfg(feature = "voice-rec")]
+                {
+                    out.toggle(M_PRE, l.get(Str::PreRecord), svc.setting(id::REC_PRE) != 0);
+                    out.toggle(M_MONITOR, l.get(Str::Monitor), svc.setting(id::REC_MONITOR) != 0);
+                }
                 out.toggle(M_LOWCUT, l.get(Str::LowCut), svc.setting(id::REC_LOWCUT) != 0);
                 out.action(M_LIST, l.get(Str::RecordingsDots));
             }
@@ -569,5 +640,63 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
         if let Some(s) = info.left_s {
             d.say_u32("minutes left", s / 60);
         }
+        #[cfg(feature = "voice-rec")]
+        {
+            if info.pre {
+                d.say(l.get(Str::PreRecord));
+            }
+            if info.monitor == orpheus_rec::monitor::State::On {
+                d.say(l.get(Str::Monitor));
+            }
+        }
+    }
+}
+
+/// What the note at the end of a recording says: a recording that lost sound
+/// does not only say "Saved" (REC-FIX, 2026-12-26), and names the format that
+/// a slow card keeps up with best unless it was that one (TAPE-2).
+fn ended_text(info: &RecInfo, adpcm: bool, name: &str, l: crate::strings::Lang) -> StrBuf<64> {
+    let s = match info.ended {
+        Some(RecEnd::CardFull) => Str::RecCardFull,
+        Some(RecEnd::CardError) => Str::RecCardError,
+        Some(RecEnd::NoCard) => Str::NoCard,
+        Some(RecEnd::NoSource) => Str::RecNoSource,
+        _ => Str::RecSaved,
+    };
+    let mut t = StrBuf::new();
+    t.push_str(l.get(s));
+    if matches!(s, Str::RecSaved | Str::RecCardFull) && info.drops > 0 {
+        t.push_str(" · ");
+        t.push_str(l.get(Str::RecGaps));
+        t.push(' ');
+        t.push_u32(info.drops);
+    }
+    if s == Str::RecSaved && info.drops > 0 && !adpcm {
+        t.push_str(" · ");
+        t.push_str(l.get(Str::RecTryAdpcm));
+    } else if s == Str::RecSaved && !name.is_empty() {
+        t.push_str(" · ");
+        t.push_str_or_ellipsis(name);
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::Lang;
+
+    #[test]
+    fn a_recording_with_gaps_says_so_at_its_end() {
+        let as_format = |ended, drops, adpcm| {
+            let i = RecInfo { ended: Some(ended), drops, ..RecInfo::default() };
+            ended_text(&i, adpcm, "REC-0001.wav", Lang::ENGLISH)
+        };
+        let text = |ended, drops| as_format(ended, drops, false);
+        assert_eq!(text(RecEnd::Saved, 0).as_str(), "Saved · REC-0001.wav");
+        assert_eq!(text(RecEnd::Saved, 2).as_str(), "Saved · Gaps: 2 · try ADPCM");
+        assert_eq!(as_format(RecEnd::Saved, 2, true).as_str(), "Saved · Gaps: 2 · REC-0001.wav");
+        assert_eq!(text(RecEnd::CardFull, 1).as_str(), "Card full · recording saved · Gaps: 1");
+        assert_eq!(text(RecEnd::NoCard, 1).as_str(), Lang::ENGLISH.get(Str::NoCard));
     }
 }

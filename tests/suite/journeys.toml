@@ -16,6 +16,10 @@
 #   cmd: TEXT [~ REGEX]  player only: firmware test command; the reply must
 #                        match REGEX within 5 s, else the journey stops
 #                        (later steps rely on it)
+#   until: TEXT ~ REGEX  player only: the command sent again until its reply
+#                        matches (10 s): a state, not a time; how long it
+#                        took is in the report
+#   dev: expect-rows:MS  player only: until a list's first row is drawn
 #
 # A journey's `variants` are states of the player it accepts, each as
 # simulator commands run before it (expected frames `<shot>.<variant>.png`;
@@ -35,9 +39,10 @@
 # with all Home apps shown and nothing playing (the suite sends `stop`).
 # `ui test-look on` gives the look; `appearance` gives the simulator the
 # player's fixed facts: the full-flash layout (D-2, no "Start original
-# firmware" in Settings › System).
+# firmware" in Settings › System), and no USB sound card (`usb-audio` is
+# off in the firmware, M16; drop `uacbuilt` when it is on).
 
-appearance = "set:dual=0"
+appearance = "set:dual=0 set:uacbuilt=0"
 
 [[journey]]
 name = "home"
@@ -72,6 +77,12 @@ ok expect-screen:SettingsGroup shot:storage back down
 ok expect-screen:SettingsGroup shot:system back
 expect-screen:Settings
 """
+
+[journey.shot.radio]
+rects = [{ x = 0, y = 34, w = 84, h = 17, why = "Region: its label is shortened to fit the owner's region" }]
+
+[journey.shot.recording]
+rects = [{ x = 125, y = 15, w = 2, h = 94, why = "the scroll bar: the simulator has the rows of `voice-rec` (AU-13c), off in the firmware" }]
 
 [journey.shot.usb]
 rects = [{ x = 0, y = 34, w = 84, h = 17, why = "focused row's scrolling label (marquee timing)" }]
@@ -116,7 +127,11 @@ name = "files"
 about = "Files at the card root (listing masked) and its menu"
 card = true
 script = """
-next ok expect-screen:Files wait:300 shot:files
+next ok expect-screen:Files wait:300
+# The list comes from the card: right after an upload it took up to 2 s
+# (2026-12-31), and the menu of an empty list has no folder rows.
+dev: expect-rows:10000
+shot:files
 menu shot:files_menu back
 """
 
@@ -131,14 +146,14 @@ rects = [
 
 # Music's rows depend on the player's history (Now playing, Resume, the
 # library being built): Folders is reached from the end (Up rolls round
-# to Bookmarks, then Folders).
+# to Bookmarks, Recently added, then Folders; UI-4b).
 [[journey]]
 name = "music"
 about = "Music root and Folders (rows and listing masked)"
 card = true
 script = """
 ok expect-screen:Music wait:300 shot:music
-up*2 ok expect-screen:Folders wait:300 shot:folders back
+up*3 ok expect-screen:Folders wait:300 shot:folders back
 expect-screen:Music
 """
 
@@ -149,9 +164,11 @@ setup = true
 script = """
 cmd: playdir /.orpheus/test/suite/music ~ ^playdir ok
 sim: set:queue=takk
+# Playing, so Music's first row is Now playing (not Shuffle all). A state,
+# not a time: after a restart with a restored song `status` was still idle
+# 1.5 s after `playdir ok` (2026-12-31).
+until: status ~ ^playing frames=[1-9]
 dev: wait:1500
-# Playing, so Music's first row is Now playing (not Shuffle all).
-cmd: status ~ ^playing
 ok expect-screen:Music
 ok expect-screen:NowPlaying wait:300 shot:np
 cmd: status ~ ^playing .*underruns=0\\b
@@ -170,25 +187,33 @@ rects = [
 
 # Pictures opens at the card's /Pictures (UI-PIC). The player's (the demo
 # card's) starts with the folder "Full size", the simulator's with a
-# picture: Down on the player puts the focus on a picture in both, so the
-# menu is a picture's (with Delete…). At the card's root (Pictures not
-# found, or listed from the wrong entry) the second row is a folder and
-# the menu has no Delete…: the shot fails.
+# picture: Down on the player (a row of the grid) puts the focus on a
+# picture in both, so the menu is a picture's (with Delete…). At the card's
+# root (Pictures not found, or listed from the wrong entry) the focus is on
+# a folder and the menu has no Delete…: the shot fails.
+# The grid is masked, so nobody saw that every thumbnail was the broken sign
+# (2026-12-26): the player says how many are pictures.
 [[journey]]
 name = "pictures"
 about = "Pictures at the card's pictures folder (listing masked) and a picture's menu"
 card = true
 script = """
 next*5 ok expect-screen:Pictures wait:300 shot:pictures
+dev: wait:15000
+cmd: pics status ~ shown=[1-9][0-9]* none=0 waiting=0\\b
 dev: down
 menu shot:pictures_menu back
 """
+
+[journey.shot.pictures]
+rects = [{ x = 0, y = 112, w = 128, h = 14, why = "strip: the focused file's name and place (the player's card); its edges are compared" }]
 
 [journey.shot.pictures_menu]
 defaults = false
 rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
-    { x = 0, y = 14, w = 128, h = 29, why = "folder listing behind the sheet (its scroll bar beside the sheet's corners)" },
+    { x = 0, y = 14, w = 128, h = 31, why = "folder listing behind the sheet (its scroll bar and focus beside the sheet's corners)" },
+    { x = 88, y = 67, w = 40, h = 19, why = "Thumbnails switch (a setting)" },
 ]
 
 [[journey]]
@@ -198,6 +223,12 @@ script = """
 next*3 ok expect-screen:Bluetooth shot:bt
 down*2 shot:bt_rows
 """
+
+[journey.shot.bt]
+rects = [{ x = 124, y = 14, w = 4, h = 96, why = "scroll bar: one row more (Remote) with the firmware feature `remote`" }]
+
+[journey.shot.bt_rows]
+rects = [{ x = 124, y = 14, w = 4, h = 96, why = "scroll bar: one row more (Remote) with the firmware feature `remote`" }]
 
 [[journey]]
 name = "radio"
@@ -276,6 +307,7 @@ rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
     { x = 0, y = 14, w = 128, h = 26, why = "the recorder behind the sheet" },
     { x = 88, y = 86, w = 40, h = 19, why = "Automatic gain switch (a setting; the third row since Source left, UI-5e)" },
+    { x = 123, y = 49, w = 2, h = 74, why = "the scroll bar: the simulator has the rows of `voice-rec` (AU-13c), off in the firmware" },
 ]
 
 # The vault (NOR 0x7DE000) is the owner's: never set up, wiped or written
@@ -325,6 +357,78 @@ rects = [
     { x = 42, y = 33, w = 86, h = 77, why = "the games' values (four rows; Salvo in the firmware since STACK 2026-11-25): Continue or the best result, and the end of a label shortened to fit it (\"Solita…\" beside Continue, 2026-11-25)" },
     { x = 122, y = 12, w = 6, h = 104, why = "scrollbar: the simulator and the firmware list five games (Salvo, Bricks); kept masked while the counts may differ" },
 ]
+
+# Jack tools (M18, 05 §7.17; JACK-0, JACK-1): runs on an image built with
+# the firmware feature `jack` (off; `requires` skips it elsewhere). WRITTEN,
+# NOT RUN ON A PLAYER YET. **Nothing may be plugged into the headphone
+# jack**: this runs over USB and the jack's return is not ground (07 §5.11,
+# §7). It starts the generator's default signal (1 kHz, −20 dBFS) for a few
+# seconds and reads the registers back (`jack status`): the DAC at the code
+# of volume step 30 (183), the amplifier at the music's gain (7), a block
+# of 2,666 µs made in time, no underruns; then held Back ends it. The
+# output itself is measured without USB: `cargo xtask jack-measure`.
+[[journey]]
+name = "jack_tools"
+about = "Jack tools (with the firmware feature `jack`; nothing in the jack): the signal generator starts and stops, the DAC and the amplifier at the drivers' values, no underruns, held Back is all off (USB note 0x121D through the RAM-only test session)"
+requires = "jack status ~ ^jack off"
+script = """
+cmd: settings test-session ~ ^test-session on
+sim: set:jack=on
+sim: set:0x121D=1
+cmd: settings test-set 0x121D 1 ~ ^test-set 4637=1 ok
+prev*2 ok wait:300 expect-screen:JackTools
+shot:tools
+ok wait:300 expect-screen:Generator
+shot:generator
+cmd: jack status ~ ^jack off
+ok
+dev: wait:3000
+sim: wait:100
+cmd: jack status ~ ^jack on mode=1 sounding=1 dac=183 pa=7 .* underruns=0\\b
+ok
+dev: wait:500
+sim: wait:100
+cmd: jack status ~ ^jack off mode=0 sounding=0
+ok
+dev: wait:1000
+sim: wait:100
+hold:back wait:300 expect-screen:Home
+cmd: jack status ~ ^jack off mode=0 sounding=0
+cmd: settings test-set 0x121D 0 ~ ^test-set 4637=0 ok
+sim: set:0x121D=0
+"""
+
+# The IR remote (M18, 05 §7.18): only with the firmware feature `ir`
+# (`requires` skips it without). Opening it takes the output, the search
+# sends codes for three seconds, Back gives the output back. The list is not
+# shot: it shows the files the card has in /IR.
+[[journey]]
+name = "ir_remote"
+about = "IR remote (with the firmware feature `ir`; nothing in the jack): the output is kept while it is open, the search sends without underruns, Back to the Jack tools ends the mode"
+requires = "jack status ~ ^jack off .* ir=[0-9]+"
+script = """
+sim: set:jack=on
+prev*2 ok wait:300 expect-screen:JackTools
+down*2 ok
+dev: wait:1500
+sim: wait:100
+expect-screen:IrList
+cmd: jack status ~ ^jack on mode=0 sounding=0 .* kept=1
+down ok
+wait:500
+expect-screen:IrSearch
+shot:search
+ok
+wait:3000
+cmd: jack status ~ ^jack on .* dac=183 pa=7 .* underruns=0 .* kept=1
+ok wait:300 back wait:300 expect-screen:IrList
+back
+dev: wait:1000
+sim: wait:100
+expect-screen:JackTools
+cmd: jack status ~ ^jack off mode=0 sounding=0 .* kept=0
+hold:back wait:300 expect-screen:Home
+"""
 
 # Books (M15, 05 §7.15; the BOOK-1/2 wiring): runs on an image built with
 # the firmware feature `books` (on by default since 2026-11-27; `requires`
@@ -483,6 +587,99 @@ cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
 """
 
 [[journey]]
+name = "long_blocks"
+about = "A FLAC of 132 s at 48 kHz, 24 bits and 2 Mbit/s in blocks of 4,608 frames, three halves of the DAC's ring (what ffmpeg writes at that rate), beside a library being built anew (Settings › Storage › Rebuild library): underruns=0 all through. On 48b5ca9e such songs lost up to 4 ms of sound now and then, in the middle, where no journey looked"
+setup = true
+script = """
+expect-screen:Home shot:home
+cmd: settings test-session ~ ^test-session on
+cmd: playdir /.orpheus/test/suite/long/blocks.flac ~ ^playdir ok
+sim: set:queue=takk
+wait:1000
+prev ok down*10 ok expect-screen:SettingsGroup down ok ok
+dev: wait:25000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+cmd: stop
+sim: set:playing=0
+hold:back wait:300 expect-screen:Home
+"""
+
+# 2026-12-30: every gapless join of a Vorbis song at 48 kHz had a gap of 8 to
+# 34 ms (`regress_join_at_half_clock`). A song of 12 s into itself (Repeat
+# One), looked at 3 s after each join: no underrun since the song's start
+# and none at the join (`u=`), handed over gaplessly. Ten joins of Vorbis,
+# whose decoder takes longest to open, one of each other format. Last
+# one of Vorbis at 48 MHz, where Battery saver pins the clock on USB (a test
+# session may not set the power mode: governor off): the song plays there, but
+# its join took 121 ms and 4 underruns (2026-12-30); its `status` is in the
+# report, nothing is asked of it.
+[[journey]]
+name = "joins"
+about = "Gapless joins (0x0202 Repeat One) of a 12 s song at 48 kHz into itself: ten of Vorbis, one each of FLAC, MP3, AAC and Opus; after each `status` has gapless=1, underruns=0 and u=0 (none at the join); one more of Vorbis at 48 MHz (Battery saver), printed only"
+setup = true
+script = """
+expect-screen:Home shot:home
+cmd: settings test-session ~ ^test-session on
+cmd: settings test-set 0x0202 1 ~ ^test-set 514=1 ok
+cmd: playdir /.orpheus/test/suite/joins/join.ogg ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.flac ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.mp3 ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.m4a ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.opus ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.ogg ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:3000
+cmd: gov off
+cmd: clock 48
+dev: wait:12000
+cmd: status ~ ^playing 
+cmd: gov on
+cmd: stop
+sim: set:playing=0
+cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
+expect-screen:Home
+"""
+
+[[journey]]
 name = "settings_screen_timers"
 about = "Backlight timeout (0x0302) and Lock delay (0x0303) through the RAM-only test session (VER-13): ui top shows the screen off 5 s after the last key, on again at a key (Back, which only wakes it), the keys locked 5 s after the next timeout; both set back to their defaults, which holds the timers again with the screen on and the keys free"
 script = """
@@ -633,6 +830,40 @@ cmd: ui speech ~ said=Screen reader off
 expect-screen:Home
 """
 
+# BOOK-3: a book read aloud. `read=1` in `ui speech` is a reading under
+# way, 0 none; `heard=` the last word's place in the book. No shot of the
+# reader: which sentence is marked depends on the moment.
+[[journey]]
+name = "read_aloud"
+about = "Read aloud (BOOK-3) of the suite's text book: started from the reader menu (ui speech read=1, sounding, a word heard), going on after four sentences on, silent when paused (read=0), going on again, stopped by Back with the book still open; back to the library and Home. No books state is written (books test). Needs a build with feature read-aloud (skipped otherwise)"
+setup = true
+needs = "ui speech ~ \\bread="
+script = """
+expect-screen:Home shot:home
+cmd: books test on ~ ^books test on
+sim: set:bookstest=on
+prev*2 ok wait:500 expect-screen:Books
+dev: wait:8000
+cmd: books status ~ lib=ready n=2\\b
+down ok wait:500 expect-screen:Reader
+dev: wait:5000
+cmd: books status ~ book=ready .* page=0\\b
+menu up ok wait:2000 expect-screen:Reader
+cmd: ui speech ~ sounding=1 .*read=1 heard=[0-9]{1,5}\\b
+next*4 wait:1500
+cmd: ui speech ~ sounding=1 .*read=1 heard=[0-9]{2,5}\\b
+ok wait:500
+cmd: ui speech ~ sounding=0 .*read=0
+ok wait:1000
+cmd: ui speech ~ sounding=1 .*read=1
+back wait:500 expect-screen:Reader
+cmd: ui speech ~ sounding=0 .*read=0
+back wait:300 expect-screen:Books
+back wait:300 expect-screen:Home
+cmd: books test off ~ ^books test off
+sim: set:bookstest=off
+"""
+
 # VER-13 (DOC-2 findings, 2026-11-27): Settings › Storage's card work and
 # System › Diagnostics. Check card only reads (rule 5). Its time on the
 # owner's card is not measured yet: the wait below is a first guess (the
@@ -656,6 +887,7 @@ dev: wait:1000
 
 [[journey]]
 name = "fm_level"
+heard = true
 about = "AU-13b: the FM capture's level. The Radio app plays its stored station (opened, then Back: the radio goes on; not tuned, the station is a stored setting), the recorder's meters without a file (`rec meter fm`) for ≈ 8 s: peaks between −1 and −15 dBFS (a station's are ≈ −6, no station's noise ≈ −23) and no clip at every look. Before AU-13b the vendor's front end (AUX1 6 kΩ, preamp index 10, digital 25) held the meters at 0 dBFS with clip=1 at every volume. Needs the earphones in (the antenna), a station on the stored frequency and a volume above 0"
 script = """
 expect-screen:Home shot:home

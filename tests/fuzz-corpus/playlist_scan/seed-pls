@@ -1,0 +1,8 @@
+[playlist]
+NumberOfEntries=2
+File1=a\b.mp3
+Title1=Bee
+Length1=61
+file2=c.mp3
+Length2=-1
+Version=2

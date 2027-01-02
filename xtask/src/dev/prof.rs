@@ -90,7 +90,7 @@ struct Session {
     arm: String,
     only: Option<String>,
     any_build: bool,
-    started: Option<[u32; 5]>,
+    started: Option<[u32; 7]>,
     build_id: String,
     done: Option<Captured>,
     error: Option<String>,
@@ -184,13 +184,14 @@ fn command(d: &DevChannel, text: &str) -> Result<String> {
 }
 
 /// Pager counters and uptime (STATS group 0: loads, code faults, rodata
-/// faults, evictions, uptime ms).
-fn counters(d: &DevChannel) -> Result<[u32; 5]> {
+/// faults, evictions, uptime ms; bank calls and changes, 0 without them).
+fn counters(d: &DevChannel) -> Result<[u32; 7]> {
     let w = d.stats(0)?;
     if w.len() < 9 {
         bail!("short STATS reply ({} words)", w.len());
     }
-    Ok([w[4], w[5], w[6], w[7], w[8]])
+    let (calls, changes) = orpheus_proto::devchan::banks::from_words(&w).unwrap_or_default();
+    Ok([w[4], w[5], w[6], w[7], w[8], calls, changes])
 }
 
 fn hex(b: &[u8]) -> String {
@@ -199,7 +200,7 @@ fn hex(b: &[u8]) -> String {
 
 /// Check the build, start the capture; the counters at the start and the
 /// running build id.
-fn begin(d: &DevChannel, arm: &str, any_build: bool) -> Result<([u32; 5], String)> {
+fn begin(d: &DevChannel, arm: &str, any_build: bool) -> Result<([u32; 7], String)> {
     let info = d.info()?;
     let id = hex(&info.build_id);
     let layout = Layout::load(&artefacts("firmware").layout)?;
@@ -230,7 +231,7 @@ fn begin(d: &DevChannel, arm: &str, any_build: bool) -> Result<([u32; 5], String
 /// The block, the pager counters over the capture, the log ring's lines.
 type Captured = (Vec<u8>, Totals, Vec<String>);
 
-fn finish(d: &DevChannel, w0: [u32; 5]) -> Result<Captured> {
+fn finish(d: &DevChannel, w0: [u32; 7]) -> Result<Captured> {
     let r = command(d, "prof off")?;
     log(&format!("   {r}"));
     let w1 = counters(d)?;
@@ -244,7 +245,19 @@ fn finish(d: &DevChannel, w0: [u32; 5]) -> Result<Captured> {
     let block = d.peek(p::BASE, p::SIZE)?;
     let log = log_lines(d).unwrap_or_default();
     let d = |i: usize| u64::from(w1[i].wrapping_sub(w0[i]));
-    Ok((block, Totals { loads: d(0), code_faults: d(1), ro_faults: d(2), evictions: d(3), ms: d(4) }, log))
+    Ok((
+        block,
+        Totals {
+            loads: d(0),
+            code_faults: d(1),
+            ro_faults: d(2),
+            evictions: d(3),
+            ms: d(4),
+            bank_calls: d(5),
+            bank_changes: d(6),
+        },
+        log,
+    ))
 }
 
 /// The firmware's log ring, oldest line first (also `dev log`).
@@ -343,6 +356,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             let Some(sub) = items.first().cloned() else { bail!("--during needs a dev subcommand") };
             if !DURING_OK.contains(&sub.as_str()) {
                 bail!("--during: not `{sub}` (allowed: {})", DURING_OK.join(", "));
+            }
+            if let super::usage::Verdict::Refuse(why) = super::usage::check(&sub, &items[1..]) {
+                bail!("--during: {why}; nothing sent");
             }
             let hooked = sub == "soak" || sub == "msc-bench";
             if only.is_some() && !hooked {
@@ -519,7 +535,15 @@ mod tests {
             command: "prof faults on".into(),
             during: Some("soak --replay f".into()),
             only: Some("browse pictures".into()),
-            totals: Totals { loads: 1, code_faults: 2, ro_faults: 3, evictions: 4, ms: 5 },
+            totals: Totals {
+                loads: 1,
+                code_faults: 2,
+                ro_faults: 3,
+                evictions: 4,
+                ms: 5,
+                bank_calls: 6,
+                bank_changes: 7,
+            },
             build_id: "ab".into(),
             stamp: "20261125-120000".into(),
             log: vec!["art: cover search 253 ms, 37 entries".into()],

@@ -65,6 +65,24 @@ pub struct Look {
     pub stale: u32,
 }
 
+/// How far the writer stays behind the DMA in the half both are in
+/// ([`Book::early`]): the position counts whole bursts (8 words), and the
+/// DAC's FIFO holds 16 more; those are fetched already. What is written there
+/// is fetched a lap later, so the time the writing takes does not matter.
+pub const BEHIND: u32 = 32;
+
+/// Answer of [`Book::early`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Early {
+    /// No: wait for the half interrupt.
+    Half,
+    /// In so many frames, or at the half interrupt.
+    In(u32),
+    /// Yes. The half's first so many frames are the writer's from now on: the
+    /// half interrupt silences only what follows them.
+    Now(u32),
+}
+
 /// The writer's side of the ring and the underruns already counted.
 #[derive(Clone, Copy, Debug)]
 pub struct Book {
@@ -137,6 +155,32 @@ impl Book {
         Look { head, stale: n as u32 }
     }
 
+    /// At a song's tail: may the writer go on in the half the DMA is still
+    /// in (`full`, so it is the half written next, too), behind the DMA?
+    /// `end` is where the block to be written ends ([`Self::abs`]), `fade`
+    /// the frames of silence-bound tail after it ([`Edge::tail`]). Only as a
+    /// whole: up to there the DMA must have passed, by [`BEHIND`] frames.
+    ///
+    /// Without this the writer waits for the half interrupt after every half
+    /// it finishes, and a song that ends there leaves the next one's opening
+    /// one half (32 ms) instead of nearly two.
+    #[must_use]
+    pub fn early(&self, r: Reading, end: u32, fade: u32) -> Early {
+        let rest = end.wrapping_sub(self.abs());
+        if self.written.wrapping_sub(r.played) != 2 || rest > self.half {
+            return Early::Half;
+        }
+        let claim = self.fill + rest + fade;
+        let need = claim + BEHIND;
+        if need > self.half {
+            Early::Half
+        } else if r.at >= need {
+            Early::Now(claim)
+        } else {
+            Early::In(need - r.at)
+        }
+    }
+
     /// Take back what the writer wrote more than `margin` frames ahead of
     /// the DMA at `r` (TTS-3: speech alone was stopped, the frames queued
     /// for the DAC are not to be heard). Returns the frames taken back (0:
@@ -204,6 +248,165 @@ impl Book {
             self.written = r.played.wrapping_add(1);
         }
         l
+    }
+}
+
+/// The ring's frames (left in the low half word, right in the high one) by
+/// absolute frame number ([`Book::abs`]; the ring frame is this modulo two
+/// halves).
+pub trait Frames {
+    fn get(&self, at: u32) -> u32;
+    fn set(&mut self, at: u32, frame: u32);
+}
+
+/// `frame` at `num / den` of its level (`num` ≤ `den` < 65,536).
+#[must_use]
+pub fn scaled(frame: u32, num: u32, den: u32) -> u32 {
+    let g = ((num << 15) / den.max(1)) as i32;
+    let l = (i32::from(frame as u16 as i16) * g) >> 15;
+    let r = (i32::from((frame >> 16) as u16 as i16) * g) >> 15;
+    (l as u32 & 0xFFFF) | (r as u32) << 16
+}
+
+/// What to do about a decoder that does not keep up ([`too_slow`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooSlow {
+    /// Not (yet) so many halves lost.
+    No,
+    /// Play the rest of the track at a lower speed: it asks less of the
+    /// decoder.
+    Slower,
+    /// Give the track up rather than starve the rest of the system.
+    GiveUp,
+}
+
+/// `lost` halves the DAC finished before the writer, of `most` allowed;
+/// `speed` in percent if the track is being stretched, else 100. Only above
+/// 1× does a lower speed help: below it the decoder has more time
+/// for each second heard than at 1×.
+#[must_use]
+pub const fn too_slow(lost: u32, most: u32, speed: u16) -> TooSlow {
+    if lost < most {
+        TooSlow::No
+    } else if speed > 100 {
+        TooSlow::Slower
+    } else {
+        TooSlow::GiveUp
+    }
+}
+
+/// The fades at the ring (04 §5.1, AU-6): out where the output stops for a
+/// seek or a skip ([`Edge::hush`]), over the end of what is written in case
+/// the writer comes late ([`Edge::tail`]), and in after either
+/// ([`Edge::rise`]).
+///
+/// The DMA's half interrupt silences the half that was just played before
+/// it counts it (nobody may write there earlier), so a DMA that runs past
+/// the writer finds the tail, then silence, however long the writer is
+/// away; it used to play the ring's previous lap.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Edge {
+    /// Frames of the fade-in left, and its length (0: muted).
+    left: u16,
+    len: u16,
+}
+
+impl Edge {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { left: 0, len: 0 }
+    }
+
+    /// Fade the next `frames` frames written in.
+    pub fn rise(&mut self, frames: u32) {
+        self.len = frames.min(0xFFFF) as u16;
+        self.left = self.len;
+    }
+
+    /// The writer came late ([`Book::look`] below 0 before a block): what
+    /// it writes up to the half's end is dropped, for the DMA is in the
+    /// middle of it. The half boundary then goes on with [`Edge::resume`].
+    pub fn mute(&mut self) {
+        self.len = 0;
+        self.left = 1;
+    }
+
+    fn muted(&self) -> bool {
+        self.left != 0 && self.len == 0
+    }
+
+    /// At a half boundary, after [`Book::boundary`] (its look: `l`): when
+    /// the writer was late (now, or [`Edge::mute`] before) fade in from its
+    /// new place. Still behind the DMA (which is in the half that starts
+    /// here): muted for that half too.
+    pub fn resume(&mut self, b: &Book, l: Look, r: Reading, fade: u32) {
+        if b.headroom(r) < 0 {
+            self.mute();
+        } else if l.head < 0 || self.muted() {
+            self.rise(fade);
+        }
+    }
+
+    /// A fade-in is under way (or muted): frames go through
+    /// [`Edge::risen`].
+    #[inline(always)]
+    #[must_use]
+    pub fn rising(&self) -> bool {
+        self.left != 0
+    }
+
+    /// The next frame of the fade-in. `None`: muted, the ring's frame stays
+    /// as it is.
+    pub fn risen(&mut self, frame: u32) -> Option<u32> {
+        if self.len == 0 {
+            return None;
+        }
+        let done = u32::from(self.len - self.left);
+        self.left = self.left.saturating_sub(1);
+        Some(scaled(frame, done, u32::from(self.len)))
+    }
+
+    /// After the writer wrote a block: its last frame decays to silence over
+    /// `fade` frames (fewer when the ring is nearly full), which the next
+    /// block overwrites if it comes in time.
+    pub fn tail(&self, b: &Book, r: Reading, fade: u32, ring: &mut impl Frames) {
+        let a = b.abs();
+        if a == 0 || self.muted() {
+            return;
+        }
+        let room = (2 * b.half as i32 - b.headroom(r)).max(0) as u32;
+        let last = ring.get(a.wrapping_sub(1));
+        let n = fade.min(room);
+        for k in 0..n {
+            ring.set(a.wrapping_add(k), scaled(last, n - k - 1, n));
+        }
+    }
+
+    /// Stop now, softly: what is written beyond `margin` frames ahead of the
+    /// DMA fades out over `fade` frames (with less than that written, the
+    /// tail after it does: [`Edge::tail`] after every block), silence
+    /// follows. The book ends where the fade
+    /// does: the output can stop once the DMA has passed it
+    /// ([`Book::headroom`] ≤ 0), but nobody has to be quick.
+    pub fn hush(&mut self, b: &mut Book, r: Reading, margin: u32, fade: u32, ring: &mut impl Frames) {
+        let lap = r.played.wrapping_mul(b.half).wrapping_add(r.at).wrapping_add(2 * b.half);
+        let queued = b.headroom(r) >= margin.saturating_add(fade) as i32;
+        if queued {
+            b.rewind(r, margin);
+        }
+        for k in 0..fade {
+            let at = b.abs();
+            if queued {
+                ring.set(at, scaled(ring.get(at), fade - k - 1, fade));
+            }
+            b.wrote();
+        }
+        let mut c = b.abs();
+        while lap.wrapping_sub(c) as i32 > 0 {
+            ring.set(c, 0);
+            c = c.wrapping_add(1);
+        }
+        self.left = 0;
     }
 }
 
@@ -368,6 +571,455 @@ mod tests {
             assert_eq!(f.run(&block, &mut scratch, ch, &mut r), Fed::Done);
             assert_eq!(r.frames.len(), want.len());
         }
+    }
+
+    /// A ring with a DMA that plays it, frame by frame.
+    struct Dac {
+        ring: Vec<u32>,
+        frame: u32,
+        heard: Vec<i16>,
+    }
+
+    impl Frames for Dac {
+        fn get(&self, at: u32) -> u32 {
+            self.ring[at as usize % self.ring.len()]
+        }
+        fn set(&mut self, at: u32, frame: u32) {
+            let n = self.ring.len();
+            self.ring[at as usize % n] = frame;
+        }
+    }
+
+    impl Dac {
+        fn new() -> Dac {
+            Dac { ring: vec![0; 2 * HALF as usize], frame: 0, heard: Vec::new() }
+        }
+        fn play(&mut self, n: u32) {
+            for _ in 0..n {
+                let f = self.get(self.frame);
+                assert_eq!(f as u16, (f >> 16) as u16, "both channels alike");
+                self.heard.push(f as u16 as i16);
+                self.frame += 1;
+                if self.frame.is_multiple_of(HALF) {
+                    // The half interrupt (`on_dac_dma`).
+                    for k in self.frame - HALF..self.frame {
+                        self.set(k, 0);
+                    }
+                }
+            }
+        }
+        fn at(&self) -> Reading {
+            Reading { played: self.frame / HALF, at: self.frame % HALF }
+        }
+        fn write(&mut self, b: &mut Book, e: &mut Edge, n: u32, sound: impl Fn(u32) -> i16) {
+            for _ in 0..n {
+                let a = b.abs();
+                let v = sound(a) as u16;
+                let f = u32::from(v) | u32::from(v) << 16;
+                if let Some(f) = if e.rising() { e.risen(f) } else { Some(f) } {
+                    self.set(a, f);
+                }
+                b.wrote();
+            }
+        }
+        /// The largest step between two frames heard.
+        fn step(&self) -> i32 {
+            self.heard.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])).abs()).max().unwrap_or(0)
+        }
+    }
+
+    /// A 200 Hz tone near full scale at 48 kHz: steps ≤ 786.
+    fn tone(k: u32) -> i16 {
+        ((f64::from(k) * 200.0 * std::f64::consts::TAU / 48_000.0).cos() * 30_000.0) as i16
+    }
+
+    #[test]
+    fn a_seek_fades_out_and_in() {
+        // Whatever is queued and wherever the DMA is.
+        for ahead in [1u32, 100, 300, 1200, 1700, 2900, 3072] {
+            for start in [0u32, 1, 1535, 1536, 4000, 10_000] {
+                let (mut d, mut b, mut e) = (Dac::new(), Book::new(HALF), Edge::new());
+                // Play up to `start`, the writer `ahead` where it may be.
+                while d.frame < start || b.headroom(d.at()) < ahead as i32 && !b.full(d.at().played) {
+                    if b.headroom(d.at()) < ahead.max(1) as i32 && !b.full(d.at().played) {
+                        d.write(&mut b, &mut e, 1, tone);
+                    } else {
+                        d.play(1);
+                    }
+                }
+                let lead = b.headroom(d.at()) as u32;
+                e.tail(&b, d.at(), 480, &mut d);
+                let from = d.heard.len();
+                e.hush(&mut b, d.at(), 256, 480, &mut d);
+                let left = b.headroom(d.at());
+                assert_eq!(left as u32, if lead < 736 { lead + 480 } else { 736 });
+                d.play(left as u32);
+                assert_eq!(d.heard.last(), Some(&0), "silent at its end");
+                d.play(2 * HALF - left as u32);
+                assert!(d.heard[from + left as usize..].iter().all(|&v| v == 0));
+                // The fade adds no step to the tone's own.
+                assert!(d.step() <= 1100, "{lead} {start}: {}", d.step());
+                // After the seek: a new start, faded in from silence.
+                let (mut d, mut b) = (Dac::new(), Book::new(HALF));
+                e.rise(480);
+                d.write(&mut b, &mut e, 1000, tone);
+                d.play(1000);
+                assert_eq!(d.heard[0], 0);
+                assert!(d.step() <= 900 && !e.rising(), "{}", d.step());
+                assert_eq!(d.heard[480..], (480..1000).map(tone).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    /// AU-6 (2026-12-25): when a block came late the DAC went straight into
+    /// the ring's previous lap: a click, 64 ms old sound, and another click
+    /// when the writer was back. Now the sound decays over 5 ms, stays
+    /// silent and fades in again.
+    #[test]
+    fn regress_underrun_replayed_the_last_lap() {
+        let fade = 240;
+        for late in [0u32, 1, 100, 500, 1000, 1500, 4000, 20_000] {
+            for blocks in [1152u32, 960, 2000, 64] {
+                let (mut d, mut b, mut e) = (Dac::new(), Book::new(HALF), Edge::new());
+                let mut stale = 0;
+                let mut sound_at = 0;
+                for k in 0..200 {
+                    // The firmware's order (`Out::piece`, `PcmOut::put`,
+                    // `after_half`).
+                    let l = b.look(d.at());
+                    stale += l.stale;
+                    if l.head < 0 {
+                        e.mute();
+                    }
+                    for _ in 0..blocks {
+                        let written = b.written;
+                        d.write(&mut b, &mut e, 1, tone);
+                        if b.written != written {
+                            while b.full(d.at().played) {
+                                d.play(1);
+                            }
+                            let l = b.boundary(d.at());
+                            stale += l.stale;
+                            e.resume(&b, l, d.at(), fade);
+                        }
+                    }
+                    e.tail(&b, d.at(), fade, &mut d);
+                    // Two blocks ahead (less if the ring is full), and one
+                    // late block after a while.
+                    let ahead = (2 * blocks).min(2 * HALF - blocks);
+                    let mut n = (b.headroom(d.at()) - ahead as i32).max(0) as u32;
+                    if k == 150 {
+                        sound_at = d.heard.len();
+                        n = b.headroom(d.at()) as u32 + late;
+                    }
+                    d.play(n);
+                }
+                assert_eq!(stale > 0, late > 0, "{late} {blocks}");
+                assert!(d.step() <= 1000, "{late} late, blocks of {blocks}: a step of {}", d.step());
+                if late > fade {
+                    let quiet = d.heard[sound_at..].iter().filter(|&&v| v == 0).count();
+                    assert!(quiet as u32 >= late - fade, "{late} {blocks}: {quiet}");
+                }
+            }
+        }
+    }
+
+    /// The firmware's order at a song's tail (`PcmOut::tail_wait`, `Room`,
+    /// `early_room`, `on_dac_dma`), the DMA frame by frame. The interrupt
+    /// comes `late` frames after the half's end. Frames are numbers from 1,
+    /// 0 is silence, so an old one heard again shows.
+    struct Tail {
+        ring: Vec<u32>,
+        /// What the DMA has fetched already, as far as the writer knows:
+        /// nothing may be written within [`BEHIND`] frames behind it or
+        /// where it has not been.
+        frame: u32,
+        played: u32,
+        claim: u32,
+        late: u32,
+        heard: Vec<u32>,
+        b: Book,
+        stale: u32,
+    }
+
+    /// The tail's end after a song (frames of [`Edge::tail`]).
+    const FADE: u32 = 240;
+    const FAR: u32 = 2 * HALF;
+
+    impl Tail {
+        fn new(late: u32) -> Tail {
+            Tail {
+                ring: vec![0; 2 * HALF as usize],
+                frame: 0,
+                played: 0,
+                claim: 0,
+                late,
+                heard: Vec::new(),
+                b: Book::new(HALF),
+                stale: 0,
+            }
+        }
+        fn at(&self) -> Reading {
+            Reading { played: self.played, at: self.frame % HALF }
+        }
+        fn play(&mut self, n: u32) {
+            for _ in 0..n {
+                self.heard.push(self.ring[(self.frame % (2 * HALF)) as usize]);
+                self.frame += 1;
+                if self.frame >= HALF && (self.frame - self.late.min(self.frame)) / HALF > self.played {
+                    let half = (self.played % 2 * HALF) as usize;
+                    self.ring[half + core::mem::take(&mut self.claim) as usize..half + HALF as usize].fill(0);
+                    self.played += 1;
+                }
+            }
+        }
+        /// One frame, the DMA going on by one every `slow` of them.
+        fn put(&mut self, v: u32, slow: u32) {
+            let a = self.b.abs();
+            // The place's last lap has been fetched: with room to spare in
+            // the half the DMA is still in.
+            if let Some(was) = a.checked_sub(2 * HALF) {
+                let spare = if was / HALF == self.frame / HALF { BEHIND } else { 1 };
+                assert!(was + spare <= self.frame, "{was} {}", self.frame);
+            }
+            // And nobody silences it afterwards.
+            assert!(
+                self.b.written - self.played < 2 || a % HALF < self.claim || a < 2 * HALF,
+                "{a}: not the writer's"
+            );
+            self.ring[(a % (2 * HALF)) as usize] = v;
+            self.b.wrote();
+            if slow != 0 && a.is_multiple_of(slow) {
+                self.play(1);
+            }
+        }
+        /// `Room`.
+        fn room(&mut self, end: u32, tail: bool) {
+            while self.b.full(self.played) {
+                let r = self.at();
+                if (tail || self.claim != 0)
+                    && let Early::Now(n) = self.b.early(r, end, FADE)
+                {
+                    self.claim = n;
+                    return;
+                }
+                self.play(1);
+            }
+        }
+        /// `play_block` with a block of the frames `v`, `tail_wait` before it.
+        fn block(&mut self, v: core::ops::Range<u32>, plain: bool, tail: bool, slow: u32) {
+            let mut end = self.b.abs();
+            self.stale += self.b.look(self.at()).stale;
+            if tail || self.claim != 0 {
+                end += if plain { v.len() as u32 } else { FAR };
+                self.room(end, tail);
+            }
+            for k in v {
+                let w = self.b.written;
+                self.put(k, slow);
+                if self.b.written != w {
+                    self.room(end, tail);
+                    self.stale += self.b.boundary(self.at()).stale;
+                }
+            }
+            // `Edge::tail`: only where the DMA has been.
+            let room = (2 * HALF as i32 - self.b.headroom(self.at())).max(0) as u32;
+            for k in 0..FADE.min(room) {
+                let a = self.b.abs() + k;
+                self.ring[(a % (2 * HALF)) as usize] = 0;
+            }
+        }
+        /// A song of `n` frames numbered from `first`, in blocks; the last
+        /// 20,000 are its tail when there is a next song. Returns the
+        /// headroom at its end.
+        fn song(&mut self, first: u32, n: u32, block: u32, plain: bool, next: bool, slow: u32) -> i32 {
+            let mut k = 0;
+            while k < n {
+                let m = block.min(n - k);
+                // The decoder's time.
+                if k > 2 * HALF {
+                    self.play(m / 4);
+                }
+                self.block(first + k..first + k + m, plain, next && n - k < 20_000, slow);
+                k += m;
+            }
+            self.b.headroom(self.at())
+        }
+        /// `PcmOut::finish`.
+        fn finish(&mut self) {
+            let pad = (HALF - self.b.fill) % HALF + 2 * HALF;
+            for _ in 0..pad {
+                if self.claim != 0 {
+                    self.room(self.b.abs() + FAR, false);
+                }
+                let w = self.b.written;
+                self.put(0, 0);
+                if self.b.written != w {
+                    self.room(self.b.abs() + FAR, false);
+                }
+            }
+        }
+        /// Everything heard is `n` frames in their order, then silence.
+        fn heard_all(&self, n: u32, what: &str) {
+            for (i, &v) in self.heard.iter().enumerate() {
+                let want = if (i as u32) < n { i as u32 + 1 } else { 0 };
+                assert_eq!(v, want, "{what}: frame {i} of {n}");
+            }
+            assert!(self.heard.len() as u32 >= n, "{what}");
+        }
+    }
+
+    const BLOCKS: [u32; 7] = [576, 882, 960, 1024, 1152, 2048, 4096];
+    /// DMA frames per written frame, inverted: none (a fast clock), and one
+    /// per 20 and per 3 (144 and 48 MHz with the heaviest sound).
+    const SLOW: [u32; 3] = [0, 20, 3];
+    /// The half interrupt at once, 1 ms and 5 ms late (a NOR erase).
+    const LATE: [u32; 3] = [0, 48, 240];
+
+    /// 2026-12-31: every gapless join began with one half of the ring (about
+    /// 1,400 frames, 29 ms) when the song before ended at a half's end, as
+    /// songs of 12 s at 48 kHz do: the writer waited for the half interrupt
+    /// before it looked whether there was more to write. AAC and ALAC, which
+    /// open in 16 to 58 ms, lost sound in 3 of 5 joins. For every length:
+    /// nearly the whole ring, all frames once and in order through the join.
+    #[test]
+    fn regress_a_join_began_with_half_the_ring() {
+        let mut old_least = i32::MAX;
+        // Every length with some block size, clock and delay of the
+        // interrupt; every 64th with all of them.
+        let all = BLOCKS.len() * SLOW.len() * LATE.len();
+        for rest in 0..HALF {
+            let some = [0usize, 1, 2].map(|i| rest as usize * 5 + i * 23);
+            for k in (0..all).filter(|k| rest % 64 == 0 || some.iter().any(|s| s % all == *k)) {
+                let (block, slow) = (BLOCKS[k % 7], SLOW[k / 7 % 3]);
+                let late = LATE[k / 21];
+                let n = 16 * HALF + rest;
+                let what = std::format!("{n} in {block}, slow {slow}, late {late}");
+                let mut t = Tail::new(late);
+                let head = t.song(1, n, block, true, true, slow);
+                assert!(head >= if slow == 3 { 2_370 } else { 2_700 } - late as i32, "{what}: {head}");
+                // The next one opens for 50 ms (at 48 MHz for a little less
+                // than there is), its blocks follow.
+                t.play(2_400.min(head as u32 - 100));
+                t.song(n + 1, 5 * HALF, BLOCKS[(k + 3) % BLOCKS.len()], true, false, slow);
+                t.finish();
+                assert_eq!(t.stale, 0, "{what}");
+                t.heard_all(n + 5 * HALF, &what);
+                if late == 0 {
+                    old_least = old_least.min(Tail::new(late).song(1, n, block, true, false, slow));
+                }
+            }
+        }
+        assert!(old_least <= HALF as i32, "the old way: {old_least}");
+    }
+
+    /// The list ends after all, the next song has another rate, or a faded
+    /// pause plays out: silence up to the end, nothing old.
+    #[test]
+    fn a_tail_that_ends_there_is_followed_by_silence() {
+        for rest in 0..HALF {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let n = 16 * HALF + rest;
+                let mut t = Tail::new(late);
+                t.song(1, n, block, true, true, 0);
+                t.finish();
+                t.heard_all(n, &std::format!("{n} in {block}, late {late}"));
+            }
+        }
+    }
+
+    /// The time stretch and the decimation write other numbers of frames
+    /// than the block has: the old way, whatever the tail; also when that
+    /// begins in the middle of the tail, behind a claim.
+    #[test]
+    fn a_tail_at_another_speed_waits_for_the_interrupt() {
+        for rest in (0..HALF).step_by(7) {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let n = 16 * HALF + rest;
+                let what = std::format!("{n} in {block}, late {late}");
+                let mut t = Tail::new(late);
+                t.song(1, n, block, false, true, 0);
+                assert_eq!(t.claim, 0);
+                let from = n + 1;
+                t.song(from, n, block, true, true, 0);
+                t.song(from + n, n, block, false, true, 0);
+                t.finish();
+                t.heard_all(3 * n, &what);
+            }
+        }
+    }
+
+    /// A skip, a stop or a seek back in the tail ([`Edge::hush`]): the sound
+    /// fades and silence follows for a whole lap, whatever was claimed. The
+    /// claim is given back after the fade (`PcmOut::hush_ring`): with the
+    /// interrupt late, what lies there would sound again.
+    #[test]
+    fn a_tail_cut_short_leaves_nothing_old() {
+        for rest in (0..HALF).step_by(5) {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let mut t = Tail::new(late);
+                t.song(1, 16 * HALF + rest, block, true, true, 0);
+                t.play(rest % 200);
+                let mut d = Dac { ring: t.ring.clone(), frame: 0, heard: Vec::new() };
+                let r = t.at();
+                Edge::new().hush(&mut t.b, r, 256, FADE, &mut d);
+                t.ring = d.ring;
+                t.claim = 0;
+                let left = t.b.headroom(t.at()) as u32;
+                let from = t.heard.len() + left as usize;
+                t.play(left + 2 * HALF);
+                assert!(t.heard[from..].iter().all(|&v| v == 0), "{rest} {late}");
+            }
+        }
+    }
+
+    /// The next song's opening takes longer than the whole ring: the tail's
+    /// end, then silence, the loss counted, and the song from its start on.
+    #[test]
+    fn a_tail_whose_next_song_comes_too_late() {
+        for rest in (0..HALF).step_by(11) {
+            for late in LATE {
+                let n = 16 * HALF + rest;
+                let mut t = Tail::new(late);
+                let head = t.song(1, n, 1024, true, true, 0) as u32;
+                // (While the interrupt is late a look sees one half too much.)
+                let mut stale = 0;
+                for _ in 0..head + 700 {
+                    t.play(1);
+                    let r = t.at();
+                    stale += t.b.look(r).stale;
+                }
+                assert!(t.heard[n as usize..].iter().all(|&v| v == 0), "{rest} {late}");
+                assert!(stale > 0, "{rest} {late}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tail_never_touches_what_is_still_to_be_played() {
+        let (mut d, mut b, mut e) = (Dac::new(), Book::new(HALF), Edge::new());
+        d.write(&mut b, &mut e, 2 * HALF, |k| k as i16);
+        let before = d.ring.clone();
+        e.tail(&b, d.at(), 240, &mut d);
+        assert_eq!(d.ring, before, "a full ring");
+        d.play(10);
+        e.tail(&b, d.at(), 240, &mut d);
+        assert_eq!(d.ring[10..], before[10..]);
+        // Shorter, but down to silence.
+        assert_eq!(d.ring[9], 0);
+        assert!(d.ring[..10].windows(2).all(|w| w[0] as u16 > w[1] as u16));
+    }
+
+    #[test]
+    fn scaled_keeps_the_channels_apart() {
+        let f = u32::from(-32_768i16 as u16) | u32::from(32_767i16 as u16) << 16;
+        assert_eq!(scaled(f, 1, 1), f);
+        assert_eq!(scaled(f, 0, 7), 0);
+        let h = scaled(f, 1, 2);
+        assert_eq!((h as u16 as i16, (h >> 16) as u16 as i16), (-16_384, 16_383));
     }
 
     fn at(played: u32, at: u32) -> Reading {
@@ -550,6 +1202,22 @@ mod tests {
         // Stale is only what the DMA already played of its half (200
         // frames, ring 0..200): the writer's next frames.
         assert_eq!(s, (4 * HALF, 4 * HALF + 200));
+    }
+
+    /// Regression (2026-12-25, merge of AU-6 and AU-11): a decoder that
+    /// keeps up at 1× but not at 2× (Monkey's Audio, a 96 kHz file) had its
+    /// track given up as "decoder too slow for this player". The track goes
+    /// on at 1×, and is given up only if that is too much as well.
+    #[test]
+    fn regress_fast_speed_gave_the_track_up() {
+        for speed in [50, 80, 100, 110, 200] {
+            assert_eq!(too_slow(0, 8, speed), TooSlow::No);
+            assert_eq!(too_slow(7, 8, speed), TooSlow::No);
+        }
+        assert_eq!(too_slow(8, 8, 200), TooSlow::Slower);
+        assert_eq!(too_slow(20, 8, 110), TooSlow::Slower);
+        assert_eq!(too_slow(8, 8, 100), TooSlow::GiveUp);
+        assert_eq!(too_slow(8, 8, 50), TooSlow::GiveUp, "1x would ask more of it");
     }
 
     #[test]

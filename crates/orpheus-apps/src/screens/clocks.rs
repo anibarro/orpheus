@@ -15,6 +15,7 @@ use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::{Align, Gfx};
+use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
@@ -24,9 +25,10 @@ use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListVie
 use orpheus_ui::widgets::misc::{draw_progress, draw_tabs};
 
 use super::rows::Rows;
-use super::{ALARM_DAYS, PICKER};
+use super::{ALARM_DAYS, CHOICE, PICKER};
 use crate::icons;
 use crate::services::{Services, other, tools_event};
+use crate::settings::{SettingId, id as set};
 use crate::strings::{Lang, Str};
 use crate::tools::{self, ALARMS, Alert, PRESETS};
 
@@ -43,6 +45,9 @@ const TAB_ALARM: u8 = 2;
 const M_DURATION: u16 = 1;
 const M_ALARM_TIME: u16 = 2;
 const M_ALARM_DAYS: u16 = 3;
+const M_ALARM_SOUND: u16 = 4;
+const M_ALARM_VOLUME: u16 = 5;
+const M_ALARM_RISING: u16 = 6;
 const DLG_RESET: u16 = 0x310;
 /// Alarm list row tags: the alarm's index; the note row.
 /// Lap rows shown.
@@ -146,21 +151,33 @@ pub fn push_days<const N: usize>(b: &mut StrBuf<N>, days: u8, lang: Lang) {
 /// `Rows` (this screen is one of `AppScreen`'s largest).
 #[derive(Clone, Copy, Debug, Default)]
 struct AlarmRows {
+    /// What it plays instead of beeping.
+    icon: [Option<&'static orpheus_ui::icons::Icon>; ALARMS],
     text: [StrBuf<24>; ALARMS],
     on: [bool; ALARMS],
-    note: Option<&'static str>,
+    /// Where it is heard; that it rings only while the player is on.
+    note: [Option<&'static str>; 2],
 }
 
 impl ListSource for AlarmRows {
     fn len(&self) -> u32 {
-        ALARMS as u32 + u32::from(self.note.is_some())
+        ALARMS as u32 + self.note.iter().flatten().count() as u32
     }
 
     fn row(&self, i: u32) -> Row<'_> {
         let i = usize::try_from(i).unwrap_or(usize::MAX);
         match (self.text.get(i), self.on.get(i)) {
-            (Some(t), Some(on)) => Row::Item(Item::new(t.as_str()).accessory(Accessory::Toggle(*on))),
-            _ => self.note.map_or(Row::Pending, |n| Row::Item(Item::new(n).dim())),
+            (Some(t), Some(on)) => {
+                let it = Item::new(t.as_str()).accessory(Accessory::Toggle(*on));
+                Row::Item(match self.icon.get(i) {
+                    Some(Some(icon)) => it.icon(icon),
+                    _ => it,
+                })
+            }
+            _ => match self.note.get(i.wrapping_sub(ALARMS)) {
+                Some(Some(n)) => Row::Item(Item::new(n).dim()),
+                _ => Row::Pending,
+            },
         }
     }
 }
@@ -224,7 +241,14 @@ impl ToolsScreen {
             push_days(t, a.days, l);
             *on = a.on;
         }
-        rows.note = (!self.wake).then(|| l.get(Str::AlarmOnlyOn));
+        for (i, icon) in (0..).zip(rows.icon.iter_mut()) {
+            *icon = match svc.setting(SettingId(set::ALARM_SOUND0.0 + i)) {
+                1 => Some(&ui_icons::NOTE),
+                2 => Some(&ui_icons::FM),
+                _ => None,
+            };
+        }
+        rows.note = [Some(l.get(Str::AlarmJack)), (!self.wake).then(|| l.get(Str::AlarmOnlyOn))];
         self.rows = rows;
         self.list.invalidate();
     }
@@ -376,6 +400,7 @@ impl ToolsScreen {
                         ));
                     } else {
                         sw.reset();
+                        tools::keep_watch(cx.svc, now);
                     }
                 } else {
                     self.switch_tab(TAB_TIMER);
@@ -396,7 +421,10 @@ impl ToolsScreen {
     fn ok_key<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
         let now = cx.now.0;
         match self.tab {
-            TAB_SW => cx.svc.tools_mut().stopwatch.toggle(now),
+            TAB_SW => {
+                cx.svc.tools_mut().stopwatch.toggle(now);
+                tools::keep_watch(cx.svc, now);
+            }
             TAB_TIMER => {
                 if !cx.svc.tools().timer.started() {
                     let secs = cx.svc.tools().timer.duration() / 1000;
@@ -465,13 +493,23 @@ impl<S: Services + ?Sized> Screen<S> for ToolsScreen {
             Event::Ui(UiEvent::Dialog { id: DLG_RESET, button }) => {
                 if button == 1 {
                     cx.svc.tools_mut().stopwatch.reset();
+                    tools::keep_watch(cx.svc, cx.now.0);
                     self.lap_top = 0;
                 }
                 return Nav::Stay;
             }
-            Event::Ui(UiEvent::Menu { id, .. }) => {
+            Event::Ui(UiEvent::Menu { id, value }) => {
                 return match id {
                     M_DURATION => Nav::Push(PICKER, Arg(PICK_TIMER)),
+                    M_ALARM_SOUND => match self.focused_alarm() {
+                        Some(i) => Nav::Push(CHOICE, Arg(u32::from(set::ALARM_SOUND0.0) + i as u32)),
+                        None => Nav::Stay,
+                    },
+                    M_ALARM_VOLUME => Nav::Push(CHOICE, Arg(u32::from(set::ALARM_VOLUME.0))),
+                    M_ALARM_RISING => {
+                        cx.svc.set_setting(set::ALARM_RISING, i16::from(value != 0));
+                        Nav::Stay
+                    }
                     M_ALARM_TIME | M_ALARM_DAYS => match self.focused_alarm() {
                         Some(i) if id == M_ALARM_TIME => {
                             Nav::Push(PICKER, Arg(PICK_ALARM + u32::try_from(i).unwrap_or(0)))
@@ -567,7 +605,7 @@ impl<S: Services + ?Sized> Screen<S> for ToolsScreen {
         self.drawn = Some(s);
     }
 
-    fn menu(&self, _cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+    fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
         if out.parent().is_some() {
             return;
         }
@@ -576,12 +614,18 @@ impl<S: Services + ?Sized> Screen<S> for ToolsScreen {
             TAB_TIMER => {
                 out.action(M_DURATION, l.get(Str::SetDuration));
             }
-            TAB_ALARM if self.focused_alarm().is_some() => {
-                out.action(M_ALARM_TIME, l.get(Str::AlarmTime));
-                out.action(M_ALARM_DAYS, l.get(Str::RepeatDays));
+            TAB_ALARM => {
+                if self.focused_alarm().is_some() {
+                    out.action(M_ALARM_TIME, l.get(Str::AlarmTime));
+                    out.action(M_ALARM_DAYS, l.get(Str::RepeatDays));
+                    out.action(M_ALARM_SOUND, l.get(Str::GSound));
+                }
             }
-            _ => {}
+            _ => return,
         }
+        // (The timer is as loud as the alarms.)
+        out.action(M_ALARM_VOLUME, l.get(Str::AlarmVolume));
+        out.toggle(M_ALARM_RISING, l.get(Str::AlarmRising), cx.svc.setting(set::ALARM_RISING) != 0);
     }
 
     fn wants(&self) -> Wants {

@@ -6,19 +6,23 @@
 //! * no command powers the player off;
 //! * one process at a time: a lock file in `target/orpheus/`.
 
+mod boot;
 mod fuzz;
 mod hil;
 mod mask;
 mod mscbench;
-mod player;
+pub(crate) mod player;
 pub mod prof;
 mod ram;
 mod script;
-mod soak;
+pub(crate) mod soak;
 mod stage;
 mod suite;
+mod updcheck;
+mod usage;
 mod usbimage;
 mod usbtest;
+mod visit;
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -41,31 +45,45 @@ cargo xtask dev <subcommand>
 
   state                         what runs on the player
   adfu                          bring it to ADFU + ymon
-  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]...
+  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]... [--expect-fault ADDR]
                                 load a RAM image at 0x100000 and start it;
                                 NAME builds fw/bringup/NAME first; with --test,
-                                arm test mode and collect the results
+                                arm test mode and collect the results;
+                                --expect-fault: the test must end in a
+                                MemManage whose record names ADDR
   hil SUITE                     run an on-device suite (smoke)
   usbtest [--cycles N]          USB-1 acceptance: enumerate, control sizes, re-enumeration
   usb-cancel [--rounds N]       USB-W1: provoke abandoned control transfers (firmware held
                                 2.5 s, host cuts after 1 ms); the player must answer again
   log                           the firmware's log ring (developer channel), oldest first
-  msc-bench [--mib N] [--file PATH] [--check]
+  msc-bench [--mib N] [--file PATH] [--check] [--same] [--runs N]
                                 PERF-SD: card reader throughput through files (direct I/O):
                                 read a card file, write N MiB (default 64) to
                                 /.orpheus/test/perf/, read it back and compare, delete;
-                                --check against budgets.toml [msc]
+                                --check against budgets.toml [msc]; --same: over one
+                                kept file in place, to compare images on the same blocks
   usbimage-test [--img F] [--iso F] [--rw] [--qemu]
                                 USB-6: put images into /.orpheus/images/, present each,
                                 read the whole block device, compare hashes, detach
   stage IMAGE|NAME|FILE.yfw      write a YFW1 slot to slot A (0x762000)
-  update FILE.ofw [--no-reboot] [--stop-after BYTES]
+  update FILE.ofw [--no-reboot] [--no-pauses] [--stop-after BYTES]
                                 firmware update through the running Orpheus
                                 (developer channel, inactive slot, no ADFU; UPD-1);
                                 --stop-after: write that much, then abort (timing the
-                                write path; with `prof --during`)
-  slots                          ADFU: what full slots A and B hold, and which slot
-                                stage 2 started last (and after which failed, T-6)
+                                write path; with `prof --during`); --no-pauses: a
+                                test of the running firmware (one without UPD-TURN's
+                                cure restarts after about 5 s)
+  update-check FILE.ofw          the running image writes the whole file into the
+                                other slot, without a restart after it: fails if
+                                the player restarts or its screen stands still.
+                                Run it with the image under test running (always
+                                without pauses)
+  slots [--stay]                 ADFU: what full slots A and B hold, and which slot
+                                stage 2 started last (and after which failed, T-6).
+                                LEAVES THE FIRMWARE, as results, peek, dump, nordump,
+                                save-rockbox and restore --verify do: a running player
+                                goes to USB recovery, is read and started again
+                                (--stay: left there, for several reads)
   switch-slot                    ADFU: start the other slot next (recovery after an
                                 update that keeps failing to start)
   install-stage2                 replace stage 2 at 0x7DF400 (keeps the vendor record copy)
@@ -79,21 +97,25 @@ cargo xtask dev <subcommand>
                                 copy the demo card tree (`cargo xtask demo-card`,
                                 target/orpheus/demo-card/) onto the card, skipping files
                                 already there with the same size (owner's test card only)
-  suite [NAME…] [--list] [--update-expected] [--setup] [--sim] [--no-reboot]
+  suite [NAME…] [--list] [--update-expected] [--setup] [--sim] [--with-sound] [--no-reboot]
                                 on-device functional suite (VER-7): tests/suite/journeys.toml,
                                 shots vs the simulator under tests/suite/masks.toml;
                                 --setup uploads the fixtures to /.orpheus/test/suite/;
-                                --sim runs it against the simulator; ends in a reboot
+                                --sim runs it against the simulator; ends in a reboot; on the
+                                player at volume 0, without the journeys that are heard,
+                                unless --with-sound
   fuzz-ui --seed N --minutes M [--check-every K] [--play] [--settings] [--no-minimise]
           [--max-replays R] | --replay FILE
                                 random key sequences (ui_keys grammar, no Power) with the
                                 07 §5.7 oracles; failures minimised into tests/regress/ui-device/
   soak SCENARIO [--hours H | --minutes M] [--seed N] [--sim] [--report DIR] [--setup]
-       [--battery] [--music DIR]... [--no-minimise] [--max-replays R] | --replay FILE | --list
+       [--battery] [--music DIR]... [--no-minimise] [--max-replays R] [--with-sound]
+       | --replay FILE | --list
                                 long soaks (VER-12, 07 §5.10): music, radio, browse-while-playing,
                                 settings-churn, mixed, stress; oracles every 10 s, time series in
                                 metrics/soak/, findings minimised into tests/regress/soak/;
-                                starts and ends with a reboot
+                                starts and ends with a reboot; volume 0, no radio, no recording
+                                unless --with-sound
   prof --pc S | --faults S [--burst] [--period-us N] [--during 'SUBCOMMAND …'] [--only TEXT]
        [--update-hot NAME [--lines N] [--ro-lines N]] [--window-ms N] [--top N] [--any-build]
                                 profilers (T-8, 07 §5.6): PC sampler or fault log while
@@ -108,19 +130,30 @@ cargo xtask dev <subcommand>
   otp-add 'otpauth://…'         PROVISION one authenticator account (the
                                 Authenticator must be unlocked; confirm on the player)
   cmd 'play /x.mp3' [--wait S]  firmware test command, then print the reply
-  results                       read result block, fault record and log ring
-  peek ADDR [N]                 read words (switches the player to ymon)
+  results [--stay]              read result block, fault record (it says whether the
+                                record is of the last start or older) and log ring
+                                (through recovery, see slots)
+  peek ADDR [N] [--stay]        read words (through recovery, see slots)
   mem ADDR [N]                  read words from the running firmware
                                 (developer channel; stays in the firmware)
   poke ADDR VALUE               write one word (ADFU/ymon)
-  dump ADDR LEN OUT             read memory to a file
+  dump ADDR LEN OUT [--stay]    read memory to a file (through recovery, see slots)
   shot OUT.png                  screenshot of the frame buffer
-  nordump ADDR LEN OUT          read NOR (raw)
+  nordump ADDR LEN OUT [--stay] read NOR (raw; through recovery, see slots)
   backup-verify                 check the vendor NOR backups
   save-rockbox                  dump the installed Rockbox region of NOR to target/orpheus/
   restore rockbox [--verify]    write the saved Rockbox region back (--verify: compare only)
   restore vendor [--verify | --i-have-a-backup]
                                 compare with / write back the stock NOR backup (whole chip)
+  install-boot --i-have-a-backup --stage1 orpheus|ym03boot1 [--check]
+                                stock player: stage 2 and the boot record (sector 0), only
+                                if the rest of the NOR equals its backup; install-full next.
+                                Player with Orpheus: only the boot record is exchanged
+                                (--check: every check, no write)
+  stage1-ramtest [--marked | --hang]
+                                run our stage 1 from RAM (writes no flash): a start; a start
+                                after one that hung; one that hangs (the watchdog ends it)
+  boot-restarts N               N restarts of each kind: normal, watchdog, through recovery
   install-full --i-have-a-backup [IMAGE.yfw]
                                 switch to the full layout (D-2): erases the stock firmware
   reset                         reset through ymon (the installed firmware boots)
@@ -263,7 +296,21 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         print!("{HELP}");
         return Ok("help".into());
     }
+    // Before the lock and the port: `slots --help` once ran `slots`, which
+    // restarts the player into USB recovery (2026-12-25).
+    match usage::check(&sub, args.rest()) {
+        usage::Verdict::Run => {}
+        usage::Verdict::Help => {
+            print!("{}", usage::help_of(HELP, &sub));
+            return Ok("help; nothing sent".into());
+        }
+        usage::Verdict::Refuse(why) => bail!("{why}; nothing sent\n{}", usage::help_of(HELP, &sub)),
+    }
     let _lock = DeviceLock::take()?;
+    if visit::reads_in_recovery(&sub, args.rest()) {
+        let stay = args.flag("stay");
+        return visit::run(&sub, stay, || dispatch(&sub, args));
+    }
     dispatch(&sub, args)
 }
 
@@ -342,7 +389,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 }
                 return Ok(out);
             }
-            let r = d.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 128)?;
+            let r = d.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 256)?;
             let w: Vec<u32> =
                 r.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             let g = |i: usize| w.get(i).copied().unwrap_or(0);
@@ -381,9 +428,12 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 } else {
                     String::new()
                 },
-            ) + &orpheus_proto::devchan::usb::Counters::from_words(&w)
-                .map(|u| format!("\n{}", soak::usb_line(&u)))
-                .unwrap_or_default())
+            ) + &orpheus_proto::devchan::banks::from_words(&w)
+                .map(|(c, n)| format!(", code banks: {c} calls and returns by fault, {n} changes"))
+                .unwrap_or_default()
+                + &orpheus_proto::devchan::usb::Counters::from_words(&w)
+                    .map(|u| format!("\n{}", soak::usb_line(&u)))
+                    .unwrap_or_default())
         }
         "put" => {
             let local = args.positional("LOCAL file")?;
@@ -437,25 +487,25 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 i.uptime_ms,
                 i.battery_mv,
                 i.flags,
-                if i.build_id.iter().all(|&c| c == 0 || c.is_ascii_graphic()) {
-                    String::from_utf8_lossy(&i.build_id).trim_end_matches('\0').to_string()
-                } else {
-                    i.build_id.iter().map(|x| format!("{x:02x}")).collect()
-                },
+                player::build_text(&i.build_id),
                 i.reserved & 0xFFFF,
                 i.reserved >> 16
             ))
         }
         "stage" => stage::cmd_stage(args),
         "update" => stage::cmd_update(args),
+        "update-check" => updcheck::cmd(args),
         "slots" => stage::cmd_slots(),
         "switch-slot" => stage::cmd_switch_slot(),
         "install-stage2" => stage::cmd_install_stage2(args),
+        "install-boot" => stage::cmd_install_boot(args),
+        "stage1-ramtest" => boot::cmd_stage1_ramtest(args),
+        "boot-restarts" => boot::cmd_restarts(args),
         "install-full" => stage::cmd_install_full(args),
         "stage2-ramtest" => stage::cmd_stage2_ramtest(args),
         "results" => {
             let mut d = to_ymon()?;
-            hil::print_results(&mut d, None)
+            hil::show_results(&mut d)
         }
         "mem" => {
             let addr = num(&args.positional("ADDR")?)?;
@@ -587,6 +637,36 @@ fn guard_poke(addr: u32) -> Result<()> {
 pub(crate) static DUMPS: std::sync::LazyLock<std::path::PathBuf> =
     std::sync::LazyLock::new(|| yoton_dir().join("dumps"));
 
+/// How the reference player's stock backup's SHA-256 starts.
+const REFERENCE_BACKUP: &str = "ad45687e";
+
+/// Is a backup with SHA-256 `hex` the trusted one? `recorded` is the text of
+/// `dumps/nor_backup_8m.sha256` (`shasum -a 256` output), written once for a
+/// player other than the reference one after its backup was checked: then
+/// the whole hash must match. Without the file, only the reference
+/// player's backup passes. A file that holds no hash is an error, never a
+/// reason to fall back.
+fn check_backup_hash(hex: &str, recorded: Option<&str>) -> Result<()> {
+    let Some(text) = recorded else {
+        if !hex.starts_with(REFERENCE_BACKUP) {
+            bail!(
+                "sha256 {hex}, expected {REFERENCE_BACKUP}… (the reference player's); for another player record its own backup's hash in nor_backup_8m.sha256"
+            );
+        }
+        return Ok(());
+    };
+    let want = text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("nor_backup_8m.sha256 does not start with a SHA-256 (64 hex digits)");
+    }
+    if hex != want {
+        bail!("sha256 {hex}, but nor_backup_8m.sha256 records {want}");
+    }
+    Ok(())
+}
+
+/// The stock NOR backup is present and is the trusted one
+/// ([`check_backup_hash`]); every NOR write needs this first.
 pub(crate) fn backup_verify() -> Result<String> {
     let dumps = yoton_dir().join("dumps");
     let raw = dumps.join("nor_backup_8m.bin");
@@ -595,11 +675,14 @@ pub(crate) fn backup_verify() -> Result<String> {
     if data.len() != 8 * 1024 * 1024 {
         bail!("{} has {} bytes, expected 8 MiB", raw.display(), data.len());
     }
-    let h = Sha256::digest(&data);
-    let hex: String = h.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    if hex != "ad45687e" {
-        bail!("{} sha256 starts {hex}, expected ad45687e", raw.display());
-    }
+    let sum = dumps.join("nor_backup_8m.sha256");
+    let recorded = match std::fs::read_to_string(&sum) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("read {}", sum.display())),
+    };
+    let hex: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    check_backup_hash(&hex, recorded.as_deref()).with_context(|| raw.display().to_string())?;
     let dl = std::fs::metadata(&desc).with_context(|| format!("missing {}", desc.display()))?.len();
     if dl != 8 * 1024 * 1024 {
         bail!("{} has {dl} bytes", desc.display());
@@ -750,8 +833,20 @@ fn key_script(args: &mut Args) -> Result<String> {
 
 fn keys(script: &str) -> Result<String> {
     let d = orpheus_host::devchan::DevChannel::open(Duration::from_secs(3))?;
-    let send =
-        |k: u8, down: bool| d.control_out(orpheus_proto::devchan::REQ_KEYS, 0, 0, &[k, u8::from(down)]);
+    use orpheus_proto::devchan::{REQ_KEYS, REQ_TEST};
+    keys_to(script, &|k, down| d.control_out(REQ_KEYS, 0, 0, &[k, u8::from(down)]), &mut || {
+        d.control_out(REQ_TEST, 0, 0, b"ui top")?;
+        Ok(String::from_utf8_lossy(&d.control_in(REQ_TEST, 0, 0, 1024)?).into_owned())
+    })
+}
+
+/// [`keys`] with the player behind two functions: a key edge, and `ui top`
+/// (asked before every OK: [`player::before_ok`]).
+fn keys_to(
+    script: &str,
+    send: &dyn Fn(u8, bool) -> Result<()>,
+    top: &mut dyn FnMut() -> Result<String>,
+) -> Result<String> {
     let idx = |n: &str| KEY_NAMES.iter().position(|x| *x == n).map(|i| i as u8);
     let mut n = 0;
     for tok in script.split_whitespace() {
@@ -777,6 +872,9 @@ fn keys(script: &str) -> Result<String> {
             .map(|k| idx(k).ok_or_else(|| anyhow::anyhow!("unknown key `{k}` (one of {KEY_NAMES:?})")))
             .collect::<Result<Vec<u8>>>()?;
         for _ in 0..times {
+            if chord.iter().any(|&k| KEY_NAMES.get(usize::from(k)) == Some(&"ok")) {
+                player::before_ok(top)?;
+            }
             for &k in &chord {
                 send(k, true)?;
             }
@@ -792,7 +890,7 @@ fn keys(script: &str) -> Result<String> {
 }
 
 /// Unix seconds to (year, month, day, hour, minute, second), UTC.
-fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
+pub(crate) fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     // Howard Hinnant's days-from-civil inverse.
@@ -810,6 +908,38 @@ fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
 }
 
 #[cfg(test)]
+mod backup_hash_tests {
+    use super::check_backup_hash;
+
+    const REF: &str = "ad45687e00000000000000000000000000000000000000000000000000000000";
+    const OWN: &str = "921385f500000000000000000000000000000000000000000000000000000000";
+
+    /// 2026-12-22: only the reference player's backup passed, so nobody
+    /// else could restore (or compare with) their own.
+    #[test]
+    fn regress_backup_of_another_player_refused() {
+        assert!(check_backup_hash(OWN, Some(OWN)).is_ok());
+        assert!(
+            check_backup_hash(OWN, Some(&format!("{}  nor_backup_8m.bin\n", OWN.to_uppercase()))).is_ok()
+        );
+    }
+
+    #[test]
+    fn unrecorded_or_other_backups_are_refused() {
+        assert!(check_backup_hash(REF, None).is_ok());
+        assert!(check_backup_hash(OWN, None).is_err());
+        // A recorded hash replaces the reference player's.
+        assert!(check_backup_hash(REF, Some(OWN)).is_err());
+        // The whole hash counts, not its start.
+        assert!(check_backup_hash(&OWN.replace("00", "01"), Some(OWN)).is_err());
+        for bad in ["", "\n", "921385f5", &"g".repeat(64)] {
+            assert!(check_backup_hash(REF, Some(bad)).is_err(), "{bad:?}");
+            assert!(check_backup_hash(OWN, Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod key_script_tests {
     use super::*;
 
@@ -822,6 +952,37 @@ mod key_script_tests {
         assert_eq!(key_script(&mut Args::from_vec(words)).unwrap(), "up*3 wait:200 ok");
         let one = vec!["next*2 ok".to_string()];
         assert_eq!(key_script(&mut Args::from_vec(one)).unwrap(), "next*2 ok");
+    }
+
+    /// 2026-12-31: a script of keys sent without a look at the screen went
+    /// astray and into the Authenticator, whose vault is the owner's. `dev
+    /// keys` asks before every OK (alone, held or in a chord) and stops
+    /// there; the keys before it are sent, none after it.
+    #[test]
+    fn regress_dev_keys_sent_ok_blind() {
+        for ok in ["ok", "hold:ok", "back+ok"] {
+            let sent = std::cell::RefCell::new(Vec::new());
+            let mut asked = 0;
+            let e = keys_to(
+                &format!("ok next {ok} down"),
+                &|k, down| {
+                    if down {
+                        sent.borrow_mut().push(KEY_NAMES[usize::from(k)]);
+                    }
+                    Ok(())
+                },
+                &mut || {
+                    asked += 1;
+                    Ok(if asked == 1 { "top 0 Home depth=1" } else { "top 38 Authenticator depth=2" }.into())
+                },
+            )
+            .unwrap_err();
+            assert!(e.is::<player::VaultUp>(), "{e:#}");
+            assert_eq!((*sent.borrow()).as_slice(), ["ok", "next"]);
+        }
+        // No answer to the question: no OK either.
+        let none = keys_to("ok", &|_, _| panic!("sent"), &mut || Ok(String::new()));
+        assert!(none.unwrap_err().to_string().contains("OK not sent"));
     }
 }
 

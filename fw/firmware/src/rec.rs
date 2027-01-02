@@ -2,7 +2,7 @@
 //! 05 §7.5).
 //!
 //! ```text
-//! ADC ─DMA ch6 (reload)─► capture ring 16 KiB ─► Session::feed ─► write-behind ring ─► card
+//! ADC ─DMA ch6 (reload)─► capture ring 12 KiB ─► Session::feed ─► write-behind ring ─► card
 //!                         (arena)                 (chain, encoder)  (arena, ~37 KiB)
 //! ```
 //!
@@ -25,16 +25,25 @@
 //!   prefix is `/Recordings` for the length of the recording), or for the
 //!   developer command under `/.orpheus/test/rec/` (CLAUDE.md rule 5).
 //! * Developer commands ([`test_command`], from the USB task): `rec start
-//!   <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder]`, `rec stop`,
+//!   <mic|line|fm> <wav|adpcm|flac> [secs] [split] [sub-folder]` (`split`:
+//!   a new file every minute, as Auto split does), `rec stop`,
 //!   `rec status`, `rec raw` (the capture ring's words and the FIFO while
 //!   capturing), `rec width [16|32]` and `rec mic [diff|se]` (capture
 //!   options for U-AUD-12/13, from the next start; not stored), `rec
 //!   meter <src>` (the meters without a file) and `rec fm A D I|off` (the
 //!   FM front end by hand, AU-13b).
 //!
-//! Not built: monitoring the microphone in the headphones (the setting is
-//! there; the radio is heard through its bypass anyway), pre-record,
-//! pre-allocation, split on mark.
+//! With the feature `voice-rec` (off until it has run on a player) the
+//! mode is [`voice`]'s: Speex, pre-record, room reserved ahead of the
+//! writes, and the microphone in the headphones ([`monitor`]).
+//! Not built: split on mark.
+
+#[path = "rec/monitor.rs"]
+#[cfg(feature = "voice-rec")]
+pub(crate) mod monitor;
+#[path = "rec/voice.rs"]
+#[cfg(feature = "voice-rec")]
+mod voice;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -42,22 +51,36 @@ use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use atj2157_hal::adc::{self, Input, Width};
 use atj2157_hal::dma::{self, Channel as DmaCh};
 use critical_section::Mutex;
+#[cfg(not(feature = "voice-rec"))]
 use embassy_futures::join::join;
+#[cfg(not(feature = "voice-rec"))]
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use orpheus_apps::services::{FileRef, RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
-use orpheus_fs::{DirEntry, File, Locator, OpenMode, Volume};
+#[cfg(not(feature = "playlists"))]
+use orpheus_apps::services::FileRef;
+use orpheus_apps::services::{RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
+#[cfg(not(feature = "playlists"))]
+use orpheus_fs::Locator;
+use orpheus_fs::{DirEntry, File, OpenMode, Volume};
+#[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::chain::Chain;
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
+use orpheus_rec::encoder::MAX_HEADER;
+#[cfg(not(feature = "voice-rec"))]
+use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::keep::{Job, Keep, Longest};
 use orpheus_rec::name::{self, Path, Stamp};
-use orpheus_rec::session::{Config, Session, State, StopReason};
+#[cfg(not(feature = "voice-rec"))]
+use orpheus_rec::session::{CHUNK, Config, FILE_MAX, RING_BYTES};
+use orpheus_rec::session::{Session, State, StopReason};
 use orpheus_rec::{Format, Params, Source};
 use yoton_bsp::card::Card;
 
 use crate::audio::reply;
+#[cfg(feature = "voice-rec")]
+pub use voice::run;
 
 macro_rules! t {
     ($s:literal) => {{
@@ -67,14 +90,37 @@ macro_rules! t {
     }};
 }
 
+/// [`t`] as a `&str`.
+#[cfg(not(feature = "voice-rec"))]
+macro_rules! ts {
+    ($s:literal) => {
+        match core::str::from_utf8(t!($s)) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    };
+}
+
 type Vol = Volume<'static, Card>;
 
 /// The ADC's DMA channel (01-hardware §6 plan).
 const DMA_CH: usize = dma::RING_CH;
-/// Capture ring: two halves.
+/// Capture ring: two halves, in the PCM ring's place in SRAM3. Nothing plays
+/// while the ADC runs (the alert beside it has a buffer of its own,
+/// `audio::alarm`).
+#[cfg(not(feature = "voice-rec"))]
+pub(crate) const CAP_BYTES: usize = orpheus_proto::mem::SRAM3_PCM_RING_SIZE as usize;
+/// With the monitor, which plays from the PCM ring: in the pool.
+#[cfg(feature = "voice-rec")]
 pub(crate) const CAP_BYTES: usize = 16 * 1024;
-/// Preferred card write and the latency bound.
-const CHUNK: usize = 8 * 1024;
+/// What of it lies in the pool.
+pub(crate) const CAP_IN_POOL: usize = if cfg!(feature = "voice-rec") { CAP_BYTES } else { 0 };
+
+/// The capture ring, `pool` being the place of the [`CAP_IN_POOL`] bytes.
+pub(crate) fn cap_ring(pool: *mut u8) -> *mut u8 {
+    if CAP_IN_POOL == 0 { orpheus_proto::mem::SRAM3_PCM_RING as *mut u8 } else { pool }
+}
+/// The latency bound of a card write.
 const MAX_WAIT_MS: u32 = 1000;
 /// The meters stop when the app has not looked for this long.
 const KEEPALIVE_MS: u32 = 3000;
@@ -109,6 +155,9 @@ pub struct Shared {
     /// Write-behind ring fill and highest fill (bytes).
     ring: AtomicU32,
     ring_peak: AtomicU32,
+    /// The writer's longest step of each kind ([`KINDS`]) in the last
+    /// recording ([`Longest`]).
+    slow: [AtomicU32; 5],
     /// Recording time left (s), marks, AGC gain (tenths of a dB, as i32),
     /// the station.
     left_s: AtomicU32,
@@ -154,6 +203,7 @@ pub fn init() {
         lost_frames: AtomicU32::new(0),
         ring: AtomicU32::new(0),
         ring_peak: AtomicU32::new(0),
+        slow: [const { AtomicU32::new(0) }; 5],
         left_s: AtomicU32::new(u32::MAX),
         marks: AtomicU32::new(0),
         agc_db10: AtomicU32::new(0),
@@ -235,6 +285,8 @@ pub struct View {
     pub agc_db10: i32,
     pub fm_khz: u32,
     pub seq: u32,
+    #[cfg(feature = "voice-rec")]
+    pub monitor: orpheus_rec::monitor::State,
 }
 
 /// The Recorder app is looking: the meters keep running (they stop
@@ -267,6 +319,8 @@ pub fn view() -> View {
         agc_db10: s.agc_db10.load(Relaxed) as i32,
         fm_khz: s.fm_khz.load(Relaxed),
         seq: s.seq.load(Relaxed),
+        #[cfg(feature = "voice-rec")]
+        monitor: monitor::state(),
     }
 }
 
@@ -379,6 +433,7 @@ pub fn tape_note(n: TapeNote, song: &str) {
             TapeNote::CardFull => 7,
             TapeNote::CardError => 8,
             TapeNote::NoCard => 9,
+            TapeNote::Gaps => 10,
         };
     set_name(song);
     s.ended.store(c, Relaxed);
@@ -412,6 +467,7 @@ pub fn tape_view() -> TapeInfo {
         0x17 => Some(TapeNote::CardFull),
         0x18 => Some(TapeNote::CardError),
         0x19 => Some(TapeNote::NoCard),
+        0x1A => Some(TapeNote::Gaps),
         _ => None,
     };
     TapeInfo {
@@ -470,6 +526,8 @@ pub fn tape_status() {
             .u(u64::from(s.lost_frames.load(Relaxed)))
             .s(t!(b" song_bytes="))
             .u(u64::from(s.written.load(Relaxed)))
+            .s(t!(b" dir="))
+            .s(orpheus_tape::name::RADIO_DIR.as_bytes())
             .s(t!(b" song="))
             .s(name.as_str().as_bytes());
     });
@@ -486,6 +544,7 @@ pub fn fm_settings(rate: u32) -> RecSettings {
         gain_db: 0,
         split_min: 0,
         monitor: false,
+        pre: false,
     }
 }
 
@@ -526,15 +585,48 @@ pub enum Cmd {
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
     /// on this station (kHz; Pause, Resume and Stop are the recorder's).
     Tape(orpheus_tape::Config, u32),
+    /// The Sequencer asks for its memory (`crate::audio::seq`).
+    #[cfg(feature = "seq")]
+    Seq,
+    /// The Jack tools have mail (`crate::jack`).
+    #[cfg(feature = "jack")]
+    Jack,
+    /// The USB sound card wants the arena and the converters (M16,
+    /// `crate::uac::run`): the recorder stops for it.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
+/// The tape ends now, whatever it has not saved yet (`crate::tape`'s card loop
+/// looks; not a [`Cmd`]: nobody takes those once the capture has ended).
+pub static TAPE_GIVE_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Wakes the writer: bytes arrived or the capture ended.
 static WRITER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Nothing but the source and the format: no processing, no split.
+pub fn plain(source: Source, params: Params) -> RecSettings {
+    RecSettings {
+        source,
+        params,
+        chain: orpheus_rec::chain::ChainConfig::default(),
+        gain_db: 0,
+        split_min: 0,
+        monitor: false,
+        pre: false,
+    }
+}
 
 /// Send a request (the UI: never blocks; a full queue drops it).
 pub fn request(c: Cmd) -> bool {
     REQ.try_send(c).is_ok()
+}
+
+/// The sound card's request again, for the idle loop.
+#[cfg(feature = "usb-audio")]
+#[inline(never)]
+pub fn sound_card_next() {
+    let _ = REQ.try_send(Cmd::SoundCard);
 }
 
 /// Power-off: stop and save a recording (at most 3 s).
@@ -543,6 +635,9 @@ pub async fn stop_for_power_off() {
         return;
     }
     let _ = REQ.try_send(Cmd::Stop);
+    // (A tape's songs: 3 s are no time for them, and a file half written would
+    // stay.)
+    TAPE_GIVE_UP.store(true, Relaxed);
     let _ = REQ.try_send(Cmd::Disarm);
     for _ in 0..300 {
         if phase_of(shared().phase.load(Relaxed)) == RecPhase::Off {
@@ -587,6 +682,9 @@ fn input_of(s: Source) -> Input {
 pub(crate) struct Capture {
     ch: DmaCh,
     ring: *mut i16,
+    /// The ring's length ([`CAP_BYTES`]; less beside the pre-record queue).
+    #[cfg(feature = "voice-rec")]
+    bytes: usize,
     base: u32,
     taken: u32,
     channels: usize,
@@ -599,7 +697,7 @@ pub(crate) struct Capture {
 
 /// Set the FM front end for tuner volume `vol` and the gain offset (or the
 /// developer override, `rec fm`).
-fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
+pub(crate) fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
     let o = FM_OVR.load(Relaxed);
     let fe = if o & OVR_ON != 0 {
         orpheus_rec::fmgain::FrontEnd {
@@ -618,6 +716,11 @@ fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
 impl Capture {
     /// Start the converter, wait for it to settle, start the DMA.
     pub(crate) async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
+        Self::start_in(s, ring, CAP_BYTES).await
+    }
+
+    /// [`Capture::start`] into a ring of `bytes`.
+    async fn start_in(s: &RecSettings, ring: *mut u8, bytes: usize) -> Capture {
         let input = input_of(s.source);
         let offset = if s.chain.agc { 0 } else { s.gain_db };
         let w = width();
@@ -640,10 +743,20 @@ impl Capture {
         let ch = unsafe { DmaCh::steal(DMA_CH) };
         ch.enable_ring_irq();
         let base = dma::events(DMA_CH);
-        ch.start(adc::dma_mode(w), adc::FIFO_ADDR, ring as u32, CAP_BYTES as u32);
+        ch.start(adc::dma_mode(w), adc::FIFO_ADDR, ring as u32, bytes as u32);
         let w32 = w == Width::Bits32;
         CAP_RING.store(ring as u32 | u32::from(w32), Relaxed);
-        Capture { ch, ring: ring.cast(), base, taken: 0, channels: usize::from(input.channels()), w32, fm }
+        Capture {
+            ch,
+            ring: ring.cast(),
+            #[cfg(feature = "voice-rec")]
+            bytes,
+            base,
+            taken: 0,
+            channels: usize::from(input.channels()),
+            w32,
+            fm,
+        }
     }
 
     /// The user's gain offset changed (dB from the source's default).
@@ -656,9 +769,33 @@ impl Capture {
         }
     }
 
+    /// The ring's length in bytes.
+    #[inline(always)]
+    fn bytes(&self) -> usize {
+        #[cfg(feature = "voice-rec")]
+        return self.bytes;
+        #[cfg(not(feature = "voice-rec"))]
+        CAP_BYTES
+    }
+
     /// Frames in one half of the ring.
     fn frames_per_half(&self) -> usize {
-        CAP_BYTES / 2 / if self.w32 { 4 } else { 2 } / self.channels
+        self.bytes() / 2 / if self.w32 { 4 } else { 2 } / self.channels
+    }
+
+    /// How long thread mode's turn may be ([`turn`]).
+    fn turn_us(&self, rate: u32) -> u32 {
+        orpheus_power::pace::capture_turn_us(self.frames_per_half() as u32 * 1000 / (rate / 1000).max(1))
+    }
+
+    /// [`Capture::next`] once the monitor has read past the half, which is
+    /// processed in place. Nothing is taken before that: it may be dropped
+    /// at any wait. (Apart: the tape's cluster has no room for it.)
+    #[cfg(feature = "voice-rec")]
+    async fn next_heard(&mut self) -> (&mut [i16], u64) {
+        let _ = self.ch.wait_events(self.base.wrapping_add(self.taken)).await;
+        monitor::let_by().await;
+        self.next().await
     }
 
     /// The next finished half and the frames lost before it (the DMA
@@ -668,15 +805,11 @@ impl Capture {
         if e == self.taken {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
         }
-        let half = CAP_BYTES / 4;
-        let mut lost = 0;
-        if e.wrapping_sub(self.taken) >= 2 {
-            let skip = e.wrapping_sub(self.taken) - 1;
-            lost = u64::from(skip) * self.frames_per_half() as u64;
-            self.taken = e - 1;
-        }
-        let at = (self.taken % 2) as usize * half;
-        self.taken = self.taken.wrapping_add(1);
+        let half = self.bytes() / 4;
+        let (taken, skipped) = orpheus_rec::lap::next(e, self.taken);
+        let lost = u64::from(skipped) * self.frames_per_half() as u64;
+        let at = (taken.wrapping_sub(1) % 2) as usize * half;
+        self.taken = taken;
         // The FM front end follows the tuner's volume (0: muted, nothing
         // to follow).
         if let Some((o, vol)) = &mut self.fm {
@@ -696,9 +829,17 @@ impl Capture {
 
     pub(crate) fn stop(self) {
         CAP_RING.store(0, Relaxed);
+        #[cfg(feature = "voice-rec")]
+        monitor::stop();
         self.ch.abort();
         self.ch.disable_irq();
         adc::stop();
+        // What was recorded must not reach the DAC.
+        #[cfg(not(feature = "voice-rec"))]
+        // SAFETY: the PCM ring, which this capture had; its DMA is stopped.
+        unsafe {
+            core::ptr::write_bytes(orpheus_proto::mem::SRAM3_PCM_RING as *mut u32, 0, CAP_BYTES / 4);
+        }
     }
 }
 
@@ -721,6 +862,8 @@ fn publish_kind(s: &RecSettings) {
         Format::Wav => 0u8,
         Format::Adpcm => 1,
         Format::Flac => 2,
+        #[cfg(feature = "voice-rec")]
+        Format::Speex => 3,
     };
     shared().kind.store(src | fmt << 2 | s.params.channels << 4, Relaxed);
     shared().rate.store(s.params.rate, Relaxed);
@@ -731,6 +874,7 @@ fn looked_at_lately() -> bool {
 }
 
 /// Meters only, until a request that is not for the meters (returned).
+#[cfg(not(feature = "voice-rec"))]
 async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
     publish_kind(&s);
     let mut cap = Capture::start(&s, ring).await;
@@ -748,6 +892,8 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
             }
             Either3::Second(Cmd::Gain(g)) => cap.set_offset(input_of(s.source), g),
             Either3::Second(c @ (Cmd::Arm(_) | Cmd::Start { .. } | Cmd::Disarm)) => break c,
+            #[cfg(feature = "usb-audio")]
+            Either3::Second(Cmd::SoundCard) => break Cmd::SoundCard,
             Either3::Second(_) => {}
             Either3::Third(()) => {}
         }
@@ -762,6 +908,7 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
 // ----------------------------------------------------------- recording
 
 /// The arena, cut up for a recording.
+#[cfg(not(feature = "voice-rec"))]
 struct Bufs {
     cap: *mut u8,
     enc: &'static mut [i16],
@@ -771,19 +918,33 @@ struct Bufs {
     session: *mut Session<&'static mut [i16], &'static mut [u8]>,
 }
 
-/// Cut `arena` (the card task's, idle while recording). `None` if too small.
+/// What `carve` needs before the ring (with its alignments) leaves it room.
+#[cfg(not(feature = "voice-rec"))]
+const _: () = assert!(
+    crate::pool::BYTES
+        >= crate::audio::alarm::LAP_BYTES
+            + BUF_SAMPLES * 2
+            + MAX_BLOCK_BYTES
+            + core::mem::size_of::<Session<&'static mut [i16], &'static mut [u8]>>()
+            + 16
+            + RING_BYTES,
+    "the recorder's ring is shorter than orpheus_rec::session::RING_BYTES"
+);
+
+/// Cut `arena` (the card task's pool, idle while recording). `None` if too
+/// small.
+#[cfg(not(feature = "voice-rec"))]
 fn carve(arena: &mut [u8]) -> Option<Bufs> {
     type S = Session<&'static mut [i16], &'static mut [u8]>;
     let base = arena.as_mut_ptr();
     let len = arena.len();
     let align = |o: usize, a: usize| (o + a - 1) & !(a - 1);
-    let cap = align(base.align_offset(4), 4);
-    let enc = align(cap + CAP_BYTES, 4);
+    let enc = align(base.align_offset(4), 4);
     let scratch = enc + BUF_SAMPLES * 2;
     let sess = align(scratch + MAX_BLOCK_BYTES, core::mem::align_of::<S>().max(8));
     let wb = align(sess + core::mem::size_of::<S>(), 4);
     let wb_len = len.checked_sub(wb)? / 512 * 512;
-    if wb_len < 4 * CHUNK {
+    if wb_len < RING_BYTES {
         return None;
     }
     // SAFETY: disjoint, aligned pieces of `arena`, which the card task
@@ -791,7 +952,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     // is a static (the pieces are dropped before `run` returns).
     unsafe {
         Some(Bufs {
-            cap: base.add(cap),
+            cap: cap_ring(base),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             scratch: core::slice::from_raw_parts_mut(base.add(scratch), MAX_BLOCK_BYTES),
             wb: base.add(wb),
@@ -844,6 +1005,98 @@ async fn create(vol: &mut Vol, dir: &str, s: &RecSettings, fm_khz: u32) -> Optio
     None
 }
 
+/// Changing files at a split (`orpheus_rec::session`): the capture goes on
+/// meanwhile, into the write-behind ring.
+struct Turn {
+    s: RecSettings,
+    fm_khz: u32,
+    /// The next file, made a little before it is needed.
+    next: Option<(File, Path)>,
+    tried: bool,
+}
+
+impl Turn {
+    fn new(s: RecSettings, fm_khz: u32) -> Turn {
+        Turn { s, fm_khz, next: None, tried: false }
+    }
+
+    /// A new file in the folder of `path`.
+    async fn create(&self, vol: &mut Vol, path: &Path) -> Option<(File, Path)> {
+        let dir = path.as_str().rsplit_once('/').map_or("", |(d, _)| d);
+        fs_time(vol);
+        create(vol, dir, &self.s, self.fm_khz).await
+    }
+
+    /// Make the next file now (once: if that fails, again at the split).
+    async fn ahead(&mut self, vol: &mut Vol, path: &Path) {
+        self.tried = true;
+        self.next = self.create(vol, path).await;
+    }
+
+    /// `file` is all on the card: its last header (`h`), and on with the next
+    /// one. Returns the card's free space; `None`: no next file, `file` stays.
+    async fn over(
+        &mut self,
+        vol: &mut Vol,
+        file: &mut File,
+        path: &mut Path,
+        h: &[u8],
+        st: &orpheus_rec::session::Status,
+    ) -> Option<u64> {
+        file.set_position(0);
+        let _ = vol.write(file, h).await;
+        let (f, p) = match self.next.take() {
+            Some(n) => n,
+            None => self.create(vol, path).await?,
+        };
+        self.tried = false;
+        let mut old = core::mem::replace(file, f);
+        let old_path = core::mem::replace(path, p);
+        let size = old.size();
+        // The room left over goes back.
+        let _ = vol.set_len(&mut old, size).await;
+        let _ = vol.close(old).await;
+        let _ = vol.flush().await;
+        set_name(path.as_str());
+        shared().seq.fetch_add(1, Relaxed);
+        saved_reply(old_path.as_str(), size, st, Late::default(), StopReason::Split);
+        Some(vol.free_bytes().await.unwrap_or(0))
+    }
+
+    /// The recording is over: a file made for a split that did not come goes.
+    async fn done(self, vol: &mut Vol) {
+        if let Some((f, p)) = self.next {
+            let _ = vol.close(f).await;
+            let _ = vol.remove(p.as_str()).await;
+        }
+    }
+}
+
+/// Developer (`card-trace`): a step of the writer of 50 ms and more in the
+/// log: `rec: KIND MS ms ops=N at=OFFSET @END`.
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
+struct Step(u64, u32);
+
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
+impl Step {
+    fn now() -> Step {
+        Step(now_ms(), yoton_bsp::card::io_count())
+    }
+
+    #[inline(never)]
+    fn end(&self, kind: &str, at: u32) {
+        let now = now_ms();
+        if now - self.0 < 50 {
+            return;
+        }
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str("rec: ").push_str(kind).push_str(" ").push_u32((now - self.0) as u32);
+        l.push_str(" ms ops=").push_u32(yoton_bsp::card::io_count().wrapping_sub(self.1));
+        l.push_str(" at=").push_u32(at).push_str(" @").push_u32(now as u32);
+        l.emit();
+    }
+}
+
 /// The clock into the file system's time stamps.
 pub(crate) fn fs_time(vol: &mut Vol) {
     if let Some(t) = stamp() {
@@ -859,19 +1112,78 @@ pub(crate) fn fs_time(vol: &mut Vol) {
     }
 }
 
-/// Publish the session's state.
-fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
+/// What [`Keep`] wants now, and the header's length if that is it (`h`).
+fn due<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
     ss: &Session<B, S>,
-    card_free: u64,
-    bps: u32,
-) {
+    keep: &mut Keep,
+    now_ms: u64,
+    h: &mut [u8; MAX_HEADER],
+) -> Option<(Job, usize)> {
+    // (Closing: the rest of the ring, then the close does it all.)
+    if matches!(ss.state(), State::Closing | State::Done) {
+        return None;
+    }
+    let job = keep.next(now_ms, ss.status().written, ss.header_ready())?;
+    let n = if job == Job::Header { ss.header(h) } else { 0 };
+    Some((job, n))
+}
+
+/// A small piece of card work between the ring's writes (`h`: the header as
+/// [`Job::Header`] wants it).
+async fn small_job(vol: &mut Vol, file: &mut File, keep: &mut Keep, job: Job, h: &[u8]) {
+    let more = match job {
+        Job::Header => {
+            let end = file.position();
+            file.set_position(0);
+            let ok = vol.write(file, h).await.is_ok();
+            file.set_position(end);
+            ok
+        }
+        Job::Entry => vol.write_entry(file).await.is_ok(),
+        // An error shows at the next write of the ring too, which counts it.
+        Job::Back => vol.write_back_one().await.unwrap_or(false),
+        Job::Room(len) => vol.reserve(file, len).await.is_ok(),
+    };
+    keep.done(job, more);
+}
+
+/// What the writer's steps are ([`Shared::slow`]).
+const KINDS: [&[u8]; 5] = [t!(b"data"), t!(b"header"), t!(b"entry"), t!(b"back"), t!(b"room")];
+
+/// A step of kind `k`, begun at `since`, is over; the file is `at` bytes long.
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+fn note(k: usize, since: u64, at: u64) {
+    if let Some(a) = shared().slow.get(k) {
+        a.store(Longest(a.load(Relaxed)).with(now_ms().saturating_sub(since), at).0, Relaxed);
+    }
+}
+
+/// Before the capture: the file's room, its entry and the card's table
+/// ([`Keep::before`]).
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+async fn before(vol: &mut Vol, file: &mut File, keep: &mut Keep) {
+    let t = now_ms();
+    while let Some(job) = keep.before(now_ms() - t) {
+        small_job(vol, file, keep, job, &[]).await;
+        yoton_bsp::card::rest_beside(true).await;
+    }
+    keep.go(now_ms());
+    for a in &shared().slow {
+        a.store(0, Relaxed);
+    }
+}
+
+/// Publish the session's state.
+fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(ss: &Session<B, S>, bps: u32) {
     let st = ss.status();
     let s = shared();
     publish_levels(&st.levels);
     s.elapsed_ms.store(ss.elapsed_ms().min(u64::from(u32::MAX)) as u32, Relaxed);
     s.written.store(st.written.min(u64::from(u32::MAX)) as u32, Relaxed);
     s.produced.store(st.produced.min(u64::from(u32::MAX)) as u32, Relaxed);
-    if s.dropouts.swap(st.dropouts, Relaxed) != st.dropouts {
+    if s.dropouts.swap(st.gaps, Relaxed) != st.gaps {
         s.seq.fetch_add(1, Relaxed);
     }
     s.dropped_frames.store(st.dropped_frames.min(u64::from(u32::MAX)) as u32, Relaxed);
@@ -881,7 +1193,8 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
     s.marks.store(st.marks, Relaxed);
     s.agc_db10.store(i32::from(st.agc_db10) as u32, Relaxed);
     s.left_s.store(
-        (card_free.saturating_sub(st.produced) / u64::from(bps.max(1))).min(u64::from(u32::MAX - 1)) as u32,
+        (ss.card_free().saturating_sub(st.produced) / u64::from(bps.max(1))).min(u64::from(u32::MAX - 1))
+            as u32,
         Relaxed,
     );
     let f = s.flags.load(Relaxed);
@@ -895,20 +1208,154 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
     set_phase(phase);
 }
 
-/// One file, from creation to close. Returns why it stopped and the next
-/// request that is not about this recording (if one came).
+/// What the UI is told.
+#[inline(always)]
+fn end_of(why: StopReason) -> RecEnd {
+    match why {
+        StopReason::CardFull => RecEnd::CardFull,
+        StopReason::CardError => RecEnd::CardError,
+        _ => RecEnd::Saved,
+    }
+}
+
+/// The longest the capture loop took from one half to the next, and what of
+/// it went where: more than two halves of the ring is sound lost.
+#[derive(Clone, Copy, Default)]
+struct Late {
+    /// In all, in the half's own work, in thread mode's turn (µs).
+    us: u32,
+    work: u32,
+    turn: u32,
+    /// Code lines loaded in it.
+    loads: u32,
+}
+
+/// What the writer does beside the capture: `now`, and the longest it ran
+/// without a wait since the last half (µs) and what that was. The rest of a
+/// half that comes too late is neither's: interrupts masked, or another task.
+#[cfg(not(feature = "voice-rec"))]
+struct Beside {
+    now: core::cell::Cell<&'static str>,
+    us: core::cell::Cell<(u32, &'static str)>,
+}
+
+/// The writer, each of its polls timed.
+#[cfg(not(feature = "voice-rec"))]
+struct Timed<'a, F>(F, &'a Beside);
+
+#[cfg(not(feature = "voice-rec"))]
+impl<F: core::future::Future> core::future::Future for Timed<'_, F> {
+    type Output = F::Output;
+    fn poll(
+        self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<F::Output> {
+        let t = crate::audio::now32();
+        let b = self.1;
+        // SAFETY: structural pinning of the first field, never moved out.
+        let r = unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx);
+        let us = crate::audio::now32().wrapping_sub(t);
+        if us > b.us.get().0 {
+            b.us.set((us, b.now.get()));
+        }
+        r
+    }
+}
+
+/// Sound was lost: where the time went (ms), in the log.
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+fn log_late(frames: u64, l: Late, (us, what): (u32, &'static str), now: &'static str, erases: u32) {
+    let mut o = atj2157_hal::log::LineBuf::new();
+    o.push_str(ts!(b"rec: late ")).push_u32(l.us / 1000);
+    for (name, v) in [
+        (ts!(b" lost="), frames as u32),
+        (ts!(b" work="), l.work / 1000),
+        (ts!(b" turn="), l.turn / 1000),
+        (ts!(b" loads="), l.loads),
+        (ts!(b" erases="), erases),
+        (ts!(b" writer="), us / 1000),
+    ] {
+        o.push_str(name).push_u32(v);
+    }
+    o.push_str(ts!(b"/")).push_str(what).push_str(ts!(b" now=")).push_str(now);
+    o.push_str(ts!(b" @")).push_u32(now_ms() as u32);
+    o.emit();
+}
+
+/// `rec saved …` to the developer channel.
+#[inline(always)]
+fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, late: Late, why: StopReason) {
+    reply(|w| {
+        w.s(t!(b"rec saved "))
+            .s(path.as_bytes())
+            .s(t!(b" bytes="))
+            .u(size)
+            .s(t!(b" frames="))
+            .u(st.frames)
+            .s(t!(b" drops="))
+            .u(u64::from(st.dropouts))
+            .s(t!(b" dropped_frames="))
+            .u(st.dropped_frames)
+            .s(t!(b" lost_frames="))
+            .u(st.lost_frames)
+            .s(t!(b" ring_peak="))
+            .u(u64::from(st.ring_peak))
+            .s(t!(b" late_ms="))
+            .u(u64::from(late.us / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.work / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.turn / 1000))
+            .s(t!(b" loads="))
+            .u(u64::from(late.loads))
+            .s(t!(b" why="))
+            .s(match why {
+                StopReason::User => t!(b"stop"),
+                StopReason::TimeLimit => t!(b"time"),
+                StopReason::Split => t!(b"split"),
+                StopReason::CardFull => t!(b"card-full"),
+                StopReason::CardError => t!(b"card-error"),
+            });
+    });
+    // In the log too: the reply holds only the last file of a split, and a
+    // recording made with the keys has nobody who reads it.
+    let mut l = atj2157_hal::log::LineBuf::new();
+    for (name, v) in [
+        (t!(b"rec saved: frames="), st.frames),
+        (t!(b" gaps="), u64::from(st.dropouts)),
+        (t!(b" dropped="), st.dropped_frames),
+        (t!(b" lost="), st.lost_frames),
+        (t!(b" ring_peak="), u64::from(st.ring_peak)),
+        (t!(b" late="), u64::from(late.us / 1000)),
+        (t!(b"/"), u64::from(late.work / 1000)),
+        (t!(b"/"), u64::from(late.turn / 1000)),
+        (t!(b" loads="), u64::from(late.loads)),
+    ] {
+        l.push_str(core::str::from_utf8(name).unwrap_or("")).push_u32(v.min(u64::from(u32::MAX)) as u32);
+    }
+    l.emit();
+}
+
+/// One recording, from the first file's creation to the last one's close.
+/// Returns the next request that is not about it (if one came).
+#[cfg(not(feature = "voice-rec"))]
 async fn record(
     vol: &mut Vol,
     b: &mut Bufs,
     s: RecSettings,
     fm_khz: u32,
     dev: Option<(u32, Option<Sub>)>,
-) -> (StopReason, Option<Cmd>) {
+) -> Option<Cmd> {
     // The folder and the write prefix.
     let mut dir = Path::of(if dev.is_some() { TEST_DIR } else { name::FOLDER });
     if let Some((_, Some(sub))) = dev {
         dir.push("/");
         dir.push(core::str::from_utf8(&sub.b[..usize::from(sub.len)]).unwrap_or(""));
+    }
+    #[cfg(feature = "meas")]
+    if let Some(d) = crate::meas::rec_dir() {
+        dir = Path::of(d.as_str());
     }
     if dev.is_none() {
         vol.set_write_prefix(Some(name::FOLDER));
@@ -924,13 +1371,13 @@ async fn record(
             shared().rec_dir.store(e.first_cluster(), Relaxed);
         }
     }
-    let Some((mut file, path)) = created else {
+    let Some((mut file, mut path)) = created else {
         vol.set_write_prefix(Some("/.orpheus"));
         set_ended(RecEnd::NoCard);
         reply(|w| {
             w.s(t!(b"rec: cannot create the file"));
         });
-        return (StopReason::CardError, None);
+        return None;
     };
     set_name(path.as_str());
     let card_free = vol.free_bytes().await.unwrap_or(0);
@@ -939,17 +1386,22 @@ async fn record(
         chain: s.chain,
         limit_ms: dev.and_then(|(secs, _)| (secs > 0).then_some(u64::from(secs) * 1000)),
         split_ms: (s.split_min > 0).then_some(u64::from(s.split_min) * 60_000),
+        file_max: FILE_MAX,
         ring_bytes: b.wb_len,
         chunk: CHUNK,
         max_wait_ms: MAX_WAIT_MS,
     };
+    let bps = s.params.bytes_per_second();
+    let mut keep =
+        Keep::new(bps, card_free, vol.cluster_size(), now_ms()).fixed_header(s.params.format.fixed_header());
+    before(vol, &mut file, &mut keep).await;
     // SAFETY: `session` is an aligned slot in the arena for exactly this
     // type (`carve`); written here, used only by this call, and never
     // dropped (it holds no resources).
     let ss: &mut Session<&'static mut [i16], &'static mut [u8]> = unsafe {
         let enc: &'static mut [i16] = &mut *core::ptr::from_mut(b.enc);
         let scratch: &'static mut [u8] = &mut *core::ptr::from_mut(b.scratch);
-        b.session.write(Session::new(cfg, card_free, now_ms(), enc, scratch));
+        b.session.write(Session::new(cfg, card_free, enc, scratch));
         &mut *b.session
     };
     let wb = b.wb;
@@ -960,31 +1412,59 @@ async fn record(
     };
     ss.begin(now_ms(), &mut sink);
     shared().ended.store(0, Relaxed);
-    let bps = s.params.bytes_per_second();
     publish_kind(&s);
     shared().fm_khz.store(if s.source == Source::Fm { fm_khz } else { 0 }, Relaxed);
     let f = shared().flags.load(Relaxed);
     shared().flags.store((f & !4) | (u8::from(dev.is_some()) << 2), Relaxed);
-    publish(ss, card_free, bps);
+    publish(ss, bps);
     reply(|w| {
         w.s(t!(b"rec started ")).s(path.as_str().as_bytes());
     });
-    crate::CLOCK_FLOOR.fetch_max(1, Relaxed);
+    hold_clock(&s);
     let cell = RefCell::new(ss);
     let mut pending: Option<Cmd> = None;
     let mut why = StopReason::User;
+    let late = core::cell::Cell::new(Late::default());
+    let beside = Beside { now: core::cell::Cell::new(ts!(b"-")), us: core::cell::Cell::new((0, ts!(b"-"))) };
     let capture = async {
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
+        let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
+        let turn_us = cap.turn_us(s.params.rate);
+        let (mut had, mut worked) = (crate::audio::now32(), 0);
+        let mut loads = atj2157_hal::pager::stats().loads as u32;
+        let mut erases = atj2157_hal::nor::erases();
         loop {
-            match select(cap.next(), REQ.receive()).await {
+            let t0 = crate::audio::now32();
+            let got = select(cap.next(), REQ.receive()).await;
+            let t1 = crate::audio::now32();
+            share.took(t0, t1, atj2157_hal::wake::thread_asleep());
+            let all = atj2157_hal::pager::stats().loads as u32;
+            let this = Late {
+                us: t1.wrapping_sub(had),
+                work: worked,
+                turn: t0.wrapping_sub(had).wrapping_sub(worked),
+                loads: all.wrapping_sub(loads),
+            };
+            if this.us > late.get().us {
+                late.set(this);
+            }
+            let ran = beside.us.replace((0, ts!(b"-")));
+            let n = atj2157_hal::nor::erases();
+            if let Either::First((_, lost)) = &got
+                && *lost > 0
+            {
+                log_late(*lost, this, ran, beside.now.get(), n.wrapping_sub(erases));
+            }
+            (had, loads, erases) = (t1, all, n);
+            match got {
                 Either::First((half, lost)) => {
                     let mut ss = cell.borrow_mut();
                     if lost > 0 {
                         ss.lost(lost.min(frames_per_half * 8));
                     }
                     ss.feed(half, now_ms(), &mut sink);
-                    publish(&ss, card_free, bps);
+                    publish(&ss, bps);
                     if let Some(r) = ss.due_stop() {
                         why = r;
                         ss.finish(r, now_ms(), &mut sink);
@@ -1000,6 +1480,17 @@ async fn record(
                         Cmd::Gain(g) => cap.set_offset(input_of(s.source), g),
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
+                        // Its UI side asks again while it has mail.
+                        #[cfg(feature = "seq")]
+                        Cmd::Seq => {}
+                        #[cfg(feature = "jack")]
+                        Cmd::Jack => {}
+                        #[cfg(feature = "usb-audio")]
+                        Cmd::SoundCard => {
+                            pending = Some(c);
+                            ss.finish(StopReason::User, now_ms(), &mut sink);
+                            break;
+                        }
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);
@@ -1008,48 +1499,102 @@ async fn record(
                             break;
                         }
                     }
-                    publish(&ss, card_free, bps);
+                    publish(&ss, bps);
                 }
             }
             WRITER.signal(());
+            worked = crate::audio::now32().wrapping_sub(had);
+            turn(&mut share, turn_us).await;
         }
         cap.stop();
         WRITER.signal(());
     };
+    let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
         loop {
             let t = now_ms();
+            #[cfg(feature = "card-trace")]
+            let m = Step::now();
             let w = cell.borrow_mut().next_write(t);
             if let Some(w) = w {
+                beside.now.set(ts!(b"data"));
                 // SAFETY: the ring piece handed out for this write; the
                 // producer does not touch it until `written`.
                 let bytes = unsafe { core::slice::from_raw_parts(wb.add(w.at), w.len) };
                 file.set_position(w.file_at);
                 let ok = vol.write(&mut file, bytes).await.is_ok();
                 cell.borrow_mut().written(ok, now_ms());
+                note(0, t, w.file_at);
+                #[cfg(feature = "card-trace")]
+                m.end("data", w.file_at as u32);
+                // On a card slower than the recording a write is always due.
+                yoton_bsp::card::rest_beside(true).await;
                 continue;
             }
-            let (state, drained, due) = {
+            let ended = cell.borrow().ended().map(|e| {
+                let n = e.header().len();
+                h[..n].copy_from_slice(e.header());
+                (n, e.status)
+            });
+            if let Some((n, st)) = ended {
+                let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
+                cell.borrow_mut().next_file(free);
+                #[cfg(feature = "card-trace")]
+                m.end("over", 0);
+                keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms())
+                    .fixed_header(s.params.format.fixed_header());
+                continue;
+            }
+            let (state, drained, soon) = {
                 let ss = cell.borrow();
-                (ss.state(), ss.drained(), ss.header_due(t))
+                (ss.state(), ss.drained(), ss.split_soon())
             };
             if state == State::Done || (state == State::Closing && drained) {
                 break;
             }
-            if due {
-                let n = cell.borrow_mut().header(&mut h, t);
-                let end = file.position();
-                file.set_position(0);
-                let _ = vol.write(&mut file, &h[..n]).await;
-                file.set_position(end);
-                let _ = vol.flush_file(&mut file).await;
+            if soon && !turn.tried {
+                turn.ahead(vol, &path).await;
+                #[cfg(feature = "card-trace")]
+                m.end("ahead", 0);
                 continue;
             }
+            let job = due(&cell.borrow(), &mut keep, t, &mut h);
+            if let Some((job, n)) = job {
+                beside.now.set(match job {
+                    Job::Header => ts!(b"header"),
+                    Job::Entry => ts!(b"entry"),
+                    Job::Back => ts!(b"back"),
+                    Job::Room(_) => ts!(b"room"),
+                });
+                small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
+                let k = match job {
+                    Job::Header => 1,
+                    Job::Entry => 2,
+                    Job::Back => 3,
+                    Job::Room(_) => 4,
+                };
+                note(k, t, file.size());
+                #[cfg(feature = "card-trace")]
+                m.end(
+                    match job {
+                        Job::Header => "header",
+                        Job::Entry => "entry",
+                        Job::Back => "back",
+                        Job::Room(_) => "room",
+                    },
+                    0,
+                );
+                yoton_bsp::card::rest_beside(true).await;
+                // Finding room waits for nothing: the capture's turn.
+                embassy_futures::yield_now().await;
+                continue;
+            }
+            beside.now.set(ts!(b"wait"));
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
         }
     };
-    join(capture, writer).await;
+    join(capture, Timed(writer, &beside)).await;
     let ss = cell.into_inner();
     // `Done` before the final header: the writes kept failing.
     let failed = ss.state() == State::Done;
@@ -1060,45 +1605,88 @@ async fn record(
         let _ = vol.write(&mut file, &h[..n]).await;
     }
     let size = file.size();
+    // The room left over goes back.
+    let _ = vol.set_len(&mut file, size).await;
     let closed = vol.close(file).await.is_ok() && vol.flush().await.is_ok();
+    turn.done(vol).await;
     vol.set_write_prefix(Some("/.orpheus"));
     crate::CLOCK_FLOOR.store(0, Relaxed);
     let st = ss.status();
     let why = if failed || !closed { StopReason::CardError } else { why };
-    set_ended(match why {
-        StopReason::CardFull => RecEnd::CardFull,
-        StopReason::CardError => RecEnd::CardError,
-        _ => RecEnd::Saved,
-    });
-    reply(|w| {
-        w.s(t!(b"rec saved "))
-            .s(path.as_str().as_bytes())
-            .s(t!(b" bytes="))
-            .u(size)
-            .s(t!(b" frames="))
-            .u(st.frames)
-            .s(t!(b" drops="))
-            .u(u64::from(st.dropouts))
-            .s(t!(b" dropped_frames="))
-            .u(st.dropped_frames)
-            .s(t!(b" lost_frames="))
-            .u(st.lost_frames)
-            .s(t!(b" ring_peak="))
-            .u(u64::from(st.ring_peak))
-            .s(t!(b" why="))
-            .s(match why {
-                StopReason::User => t!(b"stop"),
-                StopReason::TimeLimit => t!(b"time"),
-                StopReason::Split => t!(b"split"),
-                StopReason::CardFull => t!(b"card-full"),
-                StopReason::CardError => t!(b"card-error"),
-            });
-    });
-    (why, pending)
+    shared().dropouts.store(st.gaps, Relaxed);
+    set_ended(end_of(why));
+    #[cfg(feature = "card-trace")]
+    crate::bench::slow_log();
+    saved_reply(path.as_str(), size, &st, late.get(), why);
+    pending
+}
+
+/// `p`, or what is recorded instead where the clock may not go high enough
+/// for it (Battery saver, `orpheus_rec::load`): a cheaper format rather
+/// than lost sound.
+#[inline(never)]
+pub(crate) fn fit(p: Params, chain: &orpheus_rec::chain::ChainConfig) -> Params {
+    let top = orpheus_power::governor::highest(crate::power_mode(), crate::clock_cap()).mhz();
+    let q = orpheus_rec::load::fitted(p, chain, u32::from(top));
+    if q.format != p.format {
+        reply(|w| {
+            w.s(t!(b"rec: "))
+                .s(p.format.name().as_bytes())
+                .s(t!(b" needs MHz="))
+                .u(u64::from(orpheus_rec::load::needs_mhz(&p, chain)))
+                .s(t!(b" of "))
+                .u(u64::from(top))
+                .s(t!(b", instead "))
+                .s(q.format.name().as_bytes());
+        });
+    }
+    q
+}
+
+/// The clock floor for the recording, from its first half on (the
+/// recording's end gives it back).
+#[inline(never)]
+fn hold_clock(s: &RecSettings) {
+    let levels: [u32; 5] =
+        core::array::from_fn(|i| u32::from(orpheus_power::clock::Level::from_floor(i as u8).mhz()));
+    let least = orpheus_rec::load::floor(&s.params, &s.chain, &levels) as u8;
+    // Speex needs a good part of the top level (04 §5.2).
+    #[cfg(feature = "voice-rec")]
+    let least = if s.params.format == Format::Speex { 4 } else { least };
+    let least = least.max(1);
+    crate::CLOCK_FLOOR.fetch_max(least, Relaxed);
+    crate::raise_to_floor(least);
+}
+
+/// After each captured half: the clock raised if it does not carry the
+/// recording (the governor gets no time to do it), and thread mode's turn
+/// when the loop owes one (`pace::Capture`). The writer runs in it too.
+/// What the ring loses meanwhile is counted as lost sound.
+async fn turn(share: &mut orpheus_power::pace::Capture, us: u32) {
+    let t0 = crate::audio::now32();
+    if share.behind(t0) {
+        crate::raise_to_floor(4);
+    }
+    if !share.due(t0) {
+        return;
+    }
+    let until = atj2157_hal::time::now_us() + u64::from(us);
+    core::future::poll_fn(|cx| {
+        if atj2157_hal::wake::rest_until(until, cx.waker()) {
+            core::task::Poll::Ready(())
+        } else {
+            core::task::Poll::Pending
+        }
+    })
+    .await;
+    crate::audio::TURNS.fetch_add(1, Relaxed);
+    atj2157_hal::wdt::note_turn();
+    share.turned(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
 }
 
 /// Recording mode: from the first request until disarmed. Returns to the
 /// card task's idle loop.
+#[cfg(not(feature = "voice-rec"))]
 pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
     let Some(mut b) = carve(arena) else {
         reply(|w| {
@@ -1123,12 +1711,8 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 } else if !adc::rate_supported(s.params.rate) {
                     set_ended(RecEnd::NoSource);
                 } else {
-                    let (mut why, mut next) = record(vol, &mut b, s, fm_khz, dev).await;
-                    // Automatic split: the next file at once.
-                    while why == StopReason::Split && next.is_none() {
-                        (why, next) = record(vol, &mut b, s, fm_khz, dev).await;
-                    }
-                    if let Some(n) = next {
+                    let s = RecSettings { params: fit(s.params, &s.chain), ..s };
+                    if let Some(n) = record(vol, &mut b, s, fm_khz, dev).await {
                         cmd = n;
                         continue;
                     }
@@ -1139,6 +1723,12 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 }
             }
             Cmd::Disarm => break,
+            #[cfg(feature = "usb-audio")]
+            Cmd::SoundCard => {
+                // Back to the idle loop, which runs it.
+                sound_card_next();
+                break;
+            }
             // Nothing to stop, pause or mark: wait for the next request.
             _ => {
                 if !looked_at_lately() && armed.is_none() {
@@ -1156,6 +1746,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
 
 /// Delete a recording (Recorder › Recordings…, 05 §7.5): only a file in
 /// `/Recordings`, with the write prefix moved there for the one remove.
+#[cfg(not(feature = "playlists"))]
 pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     // Run to completion in a frame of its own (`spin`, as the library's
     // sessions): the card task's future, which is `.bss`, does not hold
@@ -1163,6 +1754,7 @@ pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     core::future::poll_fn(|cx| core::task::Poll::Ready(delete_now(vol, cx, f))).await
 }
 
+#[cfg(not(feature = "playlists"))]
 #[inline(never)]
 fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bool {
     use orpheus_index::card::spin;
@@ -1183,6 +1775,7 @@ fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bo
     } else {
         let Ok(mut c) = spin(cx, vol.open_dir(orpheus_tape::name::RADIO_DIR)) else { return false };
         let mut found = false;
+        // RESTS: not here: a folder's few sectors, once a deletion.
         for _ in 0..1000 {
             match spin(cx, vol.read_dir(&mut c, &mut e)) {
                 Ok(true) => {}
@@ -1211,8 +1804,7 @@ fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bo
         let mut b = [0u8; orpheus_library::journal::FIXED];
         let n = orpheus_library::journal::Row::remove(Locator { dir: f.dir, index: f.index }, hash)
             .encode(&mut b);
-        if let Ok(mut j) = spin(cx, vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
-            j.set_position(j.size());
+        if let Ok(mut j) = spin(cx, vol.open_append(orpheus_library::journal::PATH)) {
             let _ = spin(cx, vol.write(&mut j, &b[..n]));
             let _ = spin(cx, vol.close(j));
         }
@@ -1246,6 +1838,15 @@ fn parse_u32(s: &str) -> Option<u32> {
     s.parse().ok()
 }
 
+/// The developer command's rate: Speex is 16 kHz.
+fn rate_for(_f: Format) -> u32 {
+    #[cfg(feature = "voice-rec")]
+    if _f == Format::Speex {
+        return orpheus_rec::encoder::RATE_VOICE;
+    }
+    44_100
+}
+
 /// `rec start|stop|status` from the developer channel (USB task, main
 /// executor). `start` goes to the card task (music stops first); `stop`
 /// asks it; `status` answers at once.
@@ -1258,15 +1859,24 @@ pub fn test_command(rest: &[u8]) -> bool {
                 (words.next().and_then(Source::parse), words.next().and_then(Format::parse))
             else {
                 reply(|w| {
-                    w.s(t!(b"usage: rec start <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder]"));
+                    w.s(t!(b"usage: rec start <mic|line|fm> <wav|adpcm|flac> [secs] [split] [sub-folder]"));
                 });
                 return true;
             };
             let mut secs = 0;
             let mut sub = None;
+            // `voice-rec`: `pre` and `mon` are the settings, no folders.
+            let (mut pre, mut monitor) = (false, false);
+            // `split`: a new file every minute, as Auto split does.
+            let mut split_min = 0;
             for w in words {
                 if let Some(n) = parse_u32(w) {
                     secs = n;
+                } else if w == "split" {
+                    split_min = 1;
+                } else if cfg!(feature = "voice-rec") && matches!(w, "pre" | "mon") {
+                    pre |= w == "pre";
+                    monitor |= w == "mon";
                 } else if w.len() <= 24
                     && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 {
@@ -1281,14 +1891,8 @@ pub fn test_command(rest: &[u8]) -> bool {
                 }
             }
             let ch = src.channels();
-            let s = RecSettings {
-                source: src,
-                params: Params { rate: 44_100, channels: ch, format: fmt, level: 1 },
-                chain: orpheus_rec::chain::ChainConfig::default(),
-                gain_db: 0,
-                split_min: 0,
-                monitor: false,
-            };
+            let params = Params { rate: rate_for(fmt), channels: ch, format: fmt, level: 1 };
+            let s = RecSettings { monitor, pre, split_min, ..plain(src, params) };
             let fm_khz = crate::fm::with(|r| {
                 let i = r.info();
                 if matches!(i.phase, orpheus_fm::Phase::Playing) { i.khz } else { 0 }
@@ -1339,6 +1943,7 @@ pub fn test_command(rest: &[u8]) -> bool {
                 gain_db: 0,
                 split_min: 0,
                 monitor: false,
+                pre: false,
             };
             keepalive();
             reply(|w| {
@@ -1406,7 +2011,7 @@ pub fn test_command(rest: &[u8]) -> bool {
 }
 
 /// ` width=16|32 mic=diff|se`.
-fn opts_text(w: &mut crate::audio::Writer<'_>) {
+fn opts_text(w: &mut crate::audio::Writer) {
     let o = OPTS.load(Relaxed);
     w.s(t!(b" width="))
         .s(if o & OPT_W32 != 0 { t!(b"32") } else { t!(b"16") })
@@ -1457,8 +2062,8 @@ fn raw_reply() {
     let at = (pos / half).min(1) * half;
     let mut words = [0u32; 16];
     for (i, v) in words.iter_mut().enumerate() {
-        // SAFETY: `base` is the running capture's ring (the card task's
-        // arena, a static), 4-aligned, `CAP_BYTES` long; `at + 64 ≤
+        // SAFETY: `base` is the running capture's ring (`cap_ring`),
+        // 4-aligned, `CAP_BYTES` long; `at + 64 ≤
         // CAP_BYTES`. A read only; the DMA writes elsewhere in it.
         *v = unsafe { core::ptr::read_volatile((base + at + 4 * i) as *const u32) };
     }
@@ -1541,7 +2146,14 @@ pub fn status_reply() {
             .u(u64::from(s.ring.load(Relaxed)))
             .s(t!(b" ring_peak="))
             .u(u64::from(s.ring_peak.load(Relaxed)))
-            .s(t!(b" marks="))
+            .s(t!(b" slow"));
+        // KIND:LONGEST ms/how many of 0.1 s and more@KiB of the file.
+        for (a, kind) in s.slow.iter().zip(KINDS) {
+            let l = Longest(a.load(Relaxed));
+            w.s(b",").s(kind).s(b":").u(u64::from(l.ms())).s(b"/").u(u64::from(l.many()));
+            w.s(b"@").u(u64::from(l.kib()));
+        }
+        w.s(t!(b" marks="))
             .u(u64::from(v.marks))
             .s(t!(b" fm="))
             .u(u64::from(v.fm_khz))
@@ -1555,6 +2167,16 @@ pub fn status_reply() {
             w.h(*r);
         }
         w.s(t!(b" dma_events=")).u(u64::from(dma::events(DMA_CH)));
+        // The alert beside it (`audio::alarm`): what it does, where the
+        // DAC's DMA is, the DAC's registers.
+        let (now, left) = crate::audio::alarm::state();
+        w.s(t!(b" alarm=")).u(u64::from(now)).s(t!(b" dac_left=")).u(u64::from(left)).s(t!(b" dac="));
+        for (i, r) in atj2157_hal::dac::regs().iter().enumerate() {
+            if i > 0 {
+                w.s(b",");
+            }
+            w.h(*r);
+        }
         opts_text(w);
     });
 }

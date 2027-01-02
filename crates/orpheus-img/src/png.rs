@@ -15,8 +15,8 @@
 
 use crate::inflate::{Inflate, Input, Status};
 use crate::{
-    Arena, ByteSource, Error, Flow, Format, Frame, Info, Options, Orient, Rgb, RowSink, Step, View, blend,
-    check_dims, peek, tryp,
+    Arena, ByteSource, Error, Flow, Format, Frame, Info, MAX_PIXELS, Options, Orient, Rgb, RowSink, Step,
+    View, blend, check_dims, peek, tryp,
 };
 
 const ADAM7: [(u32, u32, u32, u32); 7] =
@@ -241,6 +241,7 @@ impl<'a> Png<'a> {
         let (dw, dh) =
             if level == 0 { (hdr.w, hdr.h) } else { (hdr.w.div_ceil(level), hdr.h.div_ceil(level)) };
         sink.begin(&Frame {
+            first_col: 0,
             width: dw,
             height: dh,
             full_width: hdr.w,
@@ -293,7 +294,7 @@ impl<'a> Png<'a> {
                             ct: d.byte(9),
                             interlace: d.byte(12) == 1,
                         };
-                        check_dims(hdr.w, hdr.h)?;
+                        check_dims(hdr.w, hdr.h, MAX_PIXELS)?;
                         let ok = match hdr.ct {
                             0 => matches!(hdr.depth, 1 | 2 | 4 | 8 | 16),
                             3 => matches!(hdr.depth, 1 | 2 | 4 | 8),
@@ -399,8 +400,8 @@ impl<'a> Png<'a> {
             }
             2 => {
                 if !first {
-                    for i in 0..n {
-                        cur[i] = cur[i].wrapping_add(prev[i]);
+                    for (c, &b) in cur.iter_mut().zip(prev) {
+                        *c = c.wrapping_add(b);
                     }
                 }
             }
@@ -411,13 +412,23 @@ impl<'a> Png<'a> {
                     cur[i] = cur[i].wrapping_add(((a + b) / 2) as u8);
                 }
             }
+            // Without a row above, the predictor is the pixel to the left.
+            4 if first => {
+                for i in bpp..n {
+                    cur[i] = cur[i].wrapping_add(cur[i - bpp]);
+                }
+            }
             4 => {
-                for i in 0..n {
-                    let a = if i >= bpp { i16::from(cur[i - bpp]) } else { 0 };
-                    let b = if first { 0 } else { i16::from(prev[i]) };
-                    let c = if i >= bpp && !first { i16::from(prev[i - bpp]) } else { 0 };
-                    let p = a + b - c;
-                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                // The first pixel has none to its left: the one above.
+                let k = bpp.min(n);
+                for (c, &b) in cur[..k].iter_mut().zip(prev) {
+                    *c = c.wrapping_add(b);
+                }
+                for i in k..n {
+                    let (a, b, c) = (i32::from(cur[i - bpp]), i32::from(prev[i]), i32::from(prev[i - bpp]));
+                    let (pa, pb) = (b - c, a - c);
+                    let pc = (pa + pb).abs();
+                    let (pa, pb) = (pa.abs(), pb.abs());
                     let pr = if pa <= pb && pa <= pc {
                         a
                     } else if pb <= pc {
@@ -438,6 +449,41 @@ impl<'a> Png<'a> {
         let hdr = self.hdr;
         let bg = self.opts.background;
         let line = &self.cur[1..];
+        // The common kinds, a loop for each: the general way below asks
+        // depth and kind anew for every sample.
+        if hdr.depth == 8 && self.key.is_none() {
+            let rgb = &mut self.rgb[..w as usize];
+            match hdr.ct {
+                0 => {
+                    for (o, &g) in rgb.iter_mut().zip(line) {
+                        *o = [g; 3];
+                    }
+                }
+                2 => {
+                    for (o, s) in rgb.iter_mut().zip(line.chunks_exact(3)) {
+                        *o = [s[0], s[1], s[2]];
+                    }
+                }
+                3 => {
+                    for (o, &i) in rgb.iter_mut().zip(line) {
+                        let i = usize::from(i);
+                        let p = if i < self.pal_len { self.pal[i] } else { [0, 0, 0, 255] };
+                        *o = blend([p[0], p[1], p[2]], p[3], bg);
+                    }
+                }
+                4 => {
+                    for (o, s) in rgb.iter_mut().zip(line.chunks_exact(2)) {
+                        *o = blend([s[0]; 3], s[1], bg);
+                    }
+                }
+                _ => {
+                    for (o, s) in rgb.iter_mut().zip(line.chunks_exact(4)) {
+                        *o = blend([s[0], s[1], s[2]], s[3], bg);
+                    }
+                }
+            }
+            return;
+        }
         let d = u32::from(hdr.depth);
         let sample = |i: usize| -> u16 {
             match d {
@@ -611,6 +657,103 @@ impl<'a> Png<'a> {
                 }
             }
             Phase::Done => Ok(Step::Done),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(n: usize, seed: u32) -> std::vec::Vec<u8> {
+        let mut s = seed | 1;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                (s >> 11) as u8
+            })
+            .collect()
+    }
+
+    /// The filters written as the specification has them (PNG 9.2: a
+    /// neighbour outside the picture is 0).
+    fn by_the_book(ft: u8, x: &[u8], up: &[u8], bpp: usize) -> std::vec::Vec<u8> {
+        let mut out = std::vec![0u8; x.len()];
+        for i in 0..x.len() {
+            let (a, c) = if i >= bpp { (out[i - bpp], up[i - bpp]) } else { (0, 0) };
+            let (a, b, c) = (i32::from(a), i32::from(up[i]), i32::from(c));
+            let p = a + b - c;
+            let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+            let pr = match ft {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                _ if pa <= pb && pa <= pc => a,
+                _ if pb <= pc => b,
+                _ => c,
+            };
+            out[i] = x[i].wrapping_add(pr as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn filters_as_specified() {
+        for (ct, depth) in [(0, 1), (3, 8), (4, 8), (2, 8), (6, 8), (2, 16), (6, 16)] {
+            for ft in 0..=4u8 {
+                for row in [0, 1] {
+                    // One pixel, a few, many.
+                    for w in [1, 2, 37] {
+                        let hdr = Hdr { w, h: 2, depth, ct, interlace: false };
+                        let n = hdr.row_bytes(w);
+                        let mut cur = noise(n + 1, 77 + u32::from(ft));
+                        cur[0] = ft;
+                        // Before the first row the buffer holds what was
+                        // there: it must not count.
+                        let mut prev = noise(n + 1, 5);
+                        let zero = std::vec![0; n];
+                        let up = if row == 0 { &zero[..] } else { &prev[1..] };
+                        let want = by_the_book(ft, &cur[1..], up, hdr.bpp());
+                        let mut p = Png::new(Arena::new(&mut []), Options::default());
+                        (p.hdr, p.row) = (hdr, row);
+                        (p.cur, p.prev) = (&mut cur, &mut prev);
+                        p.unfilter(n).unwrap();
+                        assert_eq!(&p.cur[1..], want, "ct {ct} depth {depth} filter {ft} row {row} w {w}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The loops for 8 bits give what the general way gives (taken with a
+    /// colour key that no sample can have).
+    #[test]
+    fn kinds_of_8_bits_as_the_general_way() {
+        for ct in [0u8, 2, 3, 4, 6] {
+            let w = 700;
+            let hdr = Hdr { w, h: 1, depth: 8, ct, interlace: false };
+            let mut line = noise(hdr.row_bytes(w) + 1, 9 + u32::from(ct));
+            // Clear and solid pixels too.
+            for (i, b) in line[1..].iter_mut().enumerate() {
+                if i % 5 == 0 {
+                    *b = if i % 2 == 0 { 0 } else { 255 };
+                }
+            }
+            let mut pal = [[0u8; 4]; 256];
+            for (i, p) in pal.iter_mut().enumerate() {
+                *p = [i as u8, 255 - i as u8, 7, (i * 3) as u8];
+            }
+            let mut got = [std::vec![[0u8; 3]; w as usize], std::vec![[1u8; 3]; w as usize]];
+            for (rgb, key) in got.iter_mut().zip([None, Some([0x1FF; 3])]) {
+                let mut p = Png::new(Arena::new(&mut []), Options::default());
+                (p.hdr, p.key, p.pal_len) = (hdr, key, 200);
+                (p.cur, p.pal, p.rgb) = (&mut line, &mut pal, rgb);
+                p.convert(w);
+            }
+            assert_eq!(got[0], got[1], "ct {ct}");
         }
     }
 }

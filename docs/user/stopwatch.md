@@ -42,6 +42,17 @@ choose one; **OK** switches it on or off. **Menu › Time…** sets its time;
 **Menu › Repeat…** lists the seven days, and OK ticks or unticks one. With
 no day ticked the alarm rings once and then switches itself off.
 
+**Menu › Sound** chooses what this alarm plays: a beep, the **music** where it
+stopped, or the **radio's** last station (the row shows a sign for these two).
+If that does not sound within 6 seconds, the alarm beeps. These two and the
+alarm volume are not yet tried on the player.
+
+**Menu › Alarm volume** is for all alarms and the timer: **As player** (the
+player's volume, but at least 15) or 10 to 30, never above the volume limit.
+**Rising volume** begins low and takes 30 seconds.
+
+Alarms sound **only in the headphones**: the player has no speaker.
+
 Alarms follow the player's clock and do not ring while it is not set
 ([Settings](settings.md) › Date and time).
 
@@ -52,8 +63,10 @@ Alarms follow the player's clock and do not ring while it is not set
 When the timer reaches zero or an alarm is due, an alert opens over any
 screen: "Time's up" with the duration, or "Alarm" with the time. The
 screen lights, the backlight flashes and a beep pattern plays through the
-headphones at the current volume; music pauses and resumes afterwards. It
-rings for a minute unless you stop it.
+headphones; music pauses and resumes afterwards. A
+recording or a tape goes on under it (the microphone may hear the beeps). It
+rings for a minute unless you stop it. Music or radio that an alarm started
+plays on after the minute; your own volume returns when it ends.
 
 | Key | Does |
 |---|---|
@@ -68,22 +81,21 @@ A **bell** shows while an alarm is on, a timer runs or an alarm is
 snoozed. A **dot** shows while the stopwatch runs. Auto-off waits while
 the stopwatch or the timer runs.
 
+Alarms and the timer also sound while the [Recorder](recorder.md) records or a
+[radio tape](tapes.md) runs, which goes on (tested with the timer and a recording).
+
 ## The player must be on
 
-An alarm does **not** wake the player from off yet: it rings only while
-the player is on (the screen may be off). The Alarm tab says "Rings only
-while on". Switching the player off also stops the stopwatch and the
-timer.
+An alarm does **not** wake the player from off (the screen may be off).
+Switching the player off stops the timer;
+the stopwatch runs on by the clock, to the second, without its laps.
 
 ## What has been tested
 
-The app is on Home on the player, and the stopwatch starts, stops and
-resets in the automatic on-device tests. The timer and alarm alerts, the
-beeps and the backlight flash have **not been checked by a person yet**
+The stopwatch starts, stops and resets in the automatic on-device tests.
+The alerts have **not been checked by a person yet**
 (user check 22 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 ## Not yet
 
-**In progress**: alarms that wake the player from off, alarms that resume
-music or start the radio, a rising volume, a stopwatch that survives a
-restart.
+**In progress**: alarms that wake the player from off.

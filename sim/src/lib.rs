@@ -23,8 +23,13 @@
 //! | `set:timers=run` | the backlight timeout and lock delay run with their settings (held by default, as under the firmware's test look) |
 //! | `goto:Library` | push a screen directly |
 //! | `set:drivehost=1`, `set:drivewrite=8` | a computer uses the USB Drive (reads it all; writes 8 blocks) |
+//! | `set:remotepc=asleep` | the computer at the presenter remote sleeps (`awake`) |
+//! | `expect-keys:F5\|Page_Down` | fail unless the presenter remote's computer got these keys since the last `expect-keys` (`_` = space; `none`) |
 //! | `expect-typed:287082↵` | fail unless the fake computer on the USB keyboard received this (`↵` = Enter) |
 //! | `set:seq=on`, `set:seqdemo=1`, `set:seqcapture=on` | the Sequencer on Home, the demo project on the card, keep its audio (`seq.rs`) |
+//! | `set:jack=on`, `set:profiles=demo`, `set:profile=TEXT`, `set:jackcapture=on`, `set:jackfail=on` | the Jack tools on Home, device profiles on the card, keep what goes out, card writes fail (`jack.rs`) |
+//! | `set:irdemo=1`, `set:irclear=1` | the IR remote (a row in the Jack tools): example remotes in `/IR/`, forget what the fake receiver got (`ir.rs`) |
+//! | `set:otpentry=on`, `set:vault=phrase`, `set:vault=full` | the Authenticator offers accounts by hand, rename and passphrases; a vault with a passphrase; a full one (`auth.rs`) |
 //! | `set:games=off` | the Games app off Home (M14; on by default, as on the player) |
 //! | `chord:back+menu`, `chord:back+ok:800` | press two keys together, hold (2.1 s, or the given ms), release: the screen reader's toggle and where-am-I chords (A11Y-1) |
 //! | `expect-said:text` | fail unless the screen reader's last utterance contains `text` |
@@ -38,14 +43,24 @@ pub mod card;
 pub mod demo;
 pub mod drive;
 pub mod fallback;
+pub mod game_sound;
 pub mod games;
+pub mod ir;
+pub mod jack;
+pub mod keyboard;
 pub mod library;
 pub mod media;
 pub mod packs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod photo_card;
+pub mod photos;
 pub mod pictures;
+pub mod playlists;
 pub mod radio;
 pub mod recorder;
+pub mod remote;
 pub mod seq;
+pub mod soundcard;
 pub mod speech;
 pub mod steps;
 pub mod system;
@@ -114,9 +129,25 @@ pub trait Host: System + Default + Sized {
     fn take_events(&mut self) -> Vec<Event> {
         Vec::new()
     }
+    /// After a frame: what the services write into the frame buffer
+    /// themselves (pictures, as the player's card task does). True: there is
+    /// an answer for the screen. `overlay`: a menu, dialog or toast is up.
+    fn after_draw(&mut self, _fb: &mut [u16], _overlay: bool) -> bool {
+        false
+    }
+    /// A picture was not asked for under an overlay that is gone now: the
+    /// screen is drawn again.
+    fn unhold(&mut self, _overlay: bool) -> bool {
+        false
+    }
     /// Simulated time passes (playback position, pending loads).
     fn advance(&mut self, _ms: u64) {}
     /// What the fake computer on the USB keyboard has received.
+    /// The keys the presenter remote's computer got since the last call.
+    fn pressed(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn typed(&self) -> &str {
         ""
     }
@@ -125,6 +156,9 @@ pub trait Host: System + Default + Sized {
     fn timeouts(&self) -> Timeouts {
         Timeouts::HELD
     }
+    /// After each frame: the panel shows (or not) that a computer records
+    /// the microphone (`Shell::mic_shown`).
+    fn mic_shown(&mut self, _shown: bool) {}
     /// The key mapper's hold and repeat timing (Settings › Accessibility,
     /// A11Y-2); `None`: the host has no such settings (the mapper's timing
     /// is left as a test set it).
@@ -155,6 +189,11 @@ pub trait Host: System + Default + Sized {
     fn set_reader(&mut self, _on: bool) -> Vec<Event> {
         Vec::new()
     }
+    /// A computer plays through the player (the USB sound card: the speech
+    /// is laid over it).
+    fn computer_plays(&self) -> bool {
+        false
+    }
     /// Music plays (the speech is mixed over it: Music while speaking,
     /// TTS-3).
     fn music_playing(&self) -> bool {
@@ -163,6 +202,12 @@ pub trait Host: System + Default + Sized {
     /// After each time step with the reader on: `speaking` (speech sounds
     /// or waits) for Music while speaking › Paused (TTS-3).
     fn speech_step(&mut self, _speaking: bool, _now_ms: u64) {}
+    /// After each time step and each key (once the screen reader has
+    /// looked): read aloud's step (BOOK-3) with the voice. `home`: the
+    /// root screen shows; `key`: a key is held. True: it made a step.
+    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) -> bool {
+        false
+    }
 }
 
 /// The screen reader in the simulator (A11Y-1): the chords, the reader and
@@ -177,6 +222,10 @@ pub struct A11y {
     on: bool,
     /// The keys were locked at the last look.
     locked: bool,
+    /// Says that a computer records the microphone (UAC-4), and whether it
+    /// was said.
+    mic: a11y::mic::MicNotice,
+    mic_told: bool,
 }
 
 /// The simulator: frame buffer, input mapper, shell and fake services.
@@ -271,6 +320,8 @@ impl<H: Host> Sim<H> {
                 desc: Desc::new(),
                 on: false,
                 locked: false,
+                mic: a11y::mic::MicNotice::new(),
+                mic_told: true,
             }));
         }
         s.draw();
@@ -329,11 +380,14 @@ impl<H: Host> Sim<H> {
                 self.observe(Cause::Other);
             }
             Chord::WhereAmI | Chord::TimeBattery if cfg.on => {
-                let status = self.sys.status();
+                let (status, mic) = (self.sys.status(), self.sys.mic_wanted());
                 let Some(a) = self.a11y.as_mut() else { return };
                 if c == Chord::WhereAmI {
                     self.shell.describe(&mut self.sys, &mut a.desc);
-                    a.reader.where_am_i(&a.desc, &cfg, &mut a.speech);
+                    a.reader.where_am_i(&a.desc, mic, &cfg, &mut a.speech);
+                    if mic {
+                        a.mic.named();
+                    }
                 } else {
                     a.reader.time_battery(&status, &cfg, &mut a.speech);
                 }
@@ -377,8 +431,41 @@ impl<H: Host> Sim<H> {
         self.sys.backlight(g.screen_on || g.saver, self.now.0).unwrap_or(0)
     }
 
-    /// Run the shell's draw pass.
+    /// Run the shell's draw pass, and what the services draw after it.
     pub fn draw(&mut self) {
+        if self.sys.unhold(self.shell.overlay_shown()) {
+            self.shell.invalidate();
+        }
+        self.draw_pass();
+        // (A screen may ask for the next thing when it hears the answer.)
+        for _ in 0..8 {
+            let overlay = self.shell.overlay_shown();
+            if !self.sys.after_draw(&mut self.fb, overlay) {
+                break;
+            }
+            self.settle();
+            self.draw_pass();
+        }
+    }
+
+    /// How many lines `s` takes in `font`, wrapped at `w` px.
+    pub fn wrapped_lines(&mut self, s: &str, font: orpheus_ui::font::FontId, w: i16) -> usize {
+        let pal = self.sys.palette(self.theme, self.accent);
+        let mut dirty = DirtySet::new();
+        let fb = Fallback { cache: &mut self.cache, src: self.font.as_mut() };
+        Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb)).wrap(s, font, w, |_, _| {})
+    }
+
+    /// The width of `s` in `font` with the simulator's glyphs, all scripts
+    /// (px).
+    pub fn text_width(&mut self, s: &str, font: orpheus_ui::font::FontId) -> i16 {
+        let pal = self.sys.palette(self.theme, self.accent);
+        let mut dirty = DirtySet::new();
+        let fb = Fallback { cache: &mut self.cache, src: self.font.as_mut() };
+        Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb)).measure(s, font)
+    }
+
+    fn draw_pass(&mut self) {
         let pal = self.sys.palette(self.theme, self.accent);
         let mut dirty = DirtySet::new();
         {
@@ -386,6 +473,8 @@ impl<H: Host> Sim<H> {
             let mut g = Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb));
             self.shell.draw(&mut self.sys, &mut g);
         }
+        let told = self.a11y.as_ref().is_none_or(|a| a.mic_told);
+        self.sys.mic_shown(self.shell.mic_shown() && told);
         if !dirty.is_empty() {
             self.frames += 1;
             self.dirty_pixels +=
@@ -462,6 +551,17 @@ impl<H: Host> Sim<H> {
             self.handle_requests(r);
             self.settle();
             self.observe(Cause::Key(k, p));
+            self.read_aloud();
+        }
+    }
+
+    /// Read aloud's step (BOOK-3), and the events it makes.
+    fn read_aloud(&mut self) {
+        let home = self.shell.top_id() == H::Screens::HOME;
+        let key = self.mapper.any_down();
+        let Some(a) = self.a11y.as_mut() else { return };
+        if self.sys.read_aloud(&mut a.speech, home, key, self.now.0) {
+            self.settle();
         }
     }
 
@@ -482,9 +582,9 @@ impl<H: Host> Sim<H> {
             self.sys.advance(dt);
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
+                a.speech.computer = self.sys.computer_plays();
                 a.speech.advance(dt);
-                let speaking = a.on && a.speech.busy();
-                self.sys.speech_step(speaking, self.now.0);
+                self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {
                     self.chord(c);
                 }
@@ -494,6 +594,8 @@ impl<H: Host> Sim<H> {
             if let Some(c) = self.sys.reader_config() {
                 t = c.timeouts(t);
             }
+            self.shell.mic_wakes(&self.sys);
+            t = t.keep_on(self.sys.mic_wanted());
             if self.timer.step(&mut self.shell.gate, t, self.now.0) && self.shell.gate.locked {
                 self.shell.invalidate();
             }
@@ -504,9 +606,19 @@ impl<H: Host> Sim<H> {
                 self.handle_requests(r);
                 self.settle();
             }
+            if let (Some(a), Some(cfg)) = (self.a11y.as_mut(), self.sys.reader_config()) {
+                a.mic_told = a.mic.step(self.now.0, self.sys.mic_wanted(), &cfg, &mut a.speech);
+            }
             self.draw();
             self.observe(Cause::Other);
+            self.read_aloud();
         }
+    }
+
+    /// The screen on top moves by itself (the UI loop then wakes 30 times
+    /// a second).
+    pub fn moves(&self) -> bool {
+        self.shell.wants_ticks(&self.sys)
     }
 
     pub fn press(&mut self, k: Key) {
@@ -640,6 +752,13 @@ impl<H: Host> Sim<H> {
                     let last = self.a11y.as_ref().and_then(|a| a.speech.last()).unwrap_or("");
                     if !last.contains(arg) {
                         bail!("expected the reader to say {arg:?}, it last said {last:?}");
+                    }
+                }
+                "expect-keys" => {
+                    let got = self.sys.pressed().join("|").replace(' ', "_");
+                    let want = if arg == "none" { "" } else { arg };
+                    if got != want {
+                        bail!("expected keys {want:?}, the computer got {got:?}");
                     }
                 }
                 "expect-typed" => {

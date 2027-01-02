@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "atj2157-pac"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "autocfg"
@@ -865,13 +865,17 @@ dependencies = [
 
 [[package]]
 name = "orpheus-apps"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embassy-futures",
  "orpheus-books",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-hid",
+ "orpheus-ir",
+ "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
@@ -887,14 +891,14 @@ dependencies = [
 
 [[package]]
 name = "orpheus-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "orpheus-backup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "orpheus-host",
@@ -903,35 +907,71 @@ dependencies = [
 
 [[package]]
 name = "orpheus-books"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "orpheus-fs",
+ "orpheus-tts",
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-bt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
-name = "orpheus-codec-conformance"
-version = "0.1.0"
+name = "orpheus-codec-aac"
+version = "0.1.1"
 dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
+ "orpheus-codecs",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-alac"
+version = "0.1.1"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-ape"
+version = "0.1.1"
+dependencies = [
+ "bytemuck",
  "md-5",
  "orpheus-audio",
+]
+
+[[package]]
+name = "orpheus-codec-conformance"
+version = "0.1.1"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
+ "orpheus-books",
  "orpheus-codecs",
+ "orpheus-dsp",
+ "orpheus-fs",
  "orpheus-meta",
+ "orpheus-midi",
+ "orpheus-mp4",
  "orpheus-ogg",
+ "orpheus-player",
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-codec-flac"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "md-5",
  "orpheus-audio",
@@ -939,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-codec-mp3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
@@ -947,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-codec-opus"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
@@ -956,59 +996,79 @@ dependencies = [
 
 [[package]]
 name = "orpheus-codec-speex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
+ "orpheus-codec-conformance",
  "orpheus-ogg",
 ]
 
 [[package]]
 name = "orpheus-codec-vorbis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
+ "orpheus-codec-conformance",
  "orpheus-ogg",
 ]
 
 [[package]]
 name = "orpheus-codec-wav"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
+]
+
+[[package]]
+name = "orpheus-codec-wavpack"
+version = "0.1.1"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
 name = "orpheus-codecs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-aac",
+ "orpheus-codec-alac",
+ "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-codec-wavpack",
+ "orpheus-mp4",
+ "orpheus-ogg",
 ]
 
 [[package]]
 name = "orpheus-dsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
 [[package]]
 name = "orpheus-fm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-fs",
  "proptest",
@@ -1016,14 +1076,14 @@ dependencies = [
 
 [[package]]
 name = "orpheus-games"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-hid"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embassy-futures",
  "proptest",
@@ -1031,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1043,17 +1103,18 @@ dependencies = [
 
 [[package]]
 name = "orpheus-img"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
+ "orpheus-fs",
  "orpheus-meta",
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-index"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-apps",
  "orpheus-audio",
@@ -1063,14 +1124,14 @@ dependencies = [
 
 [[package]]
 name = "orpheus-input"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-install-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -1082,8 +1143,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-ir"
+version = "0.1.1"
+dependencies = [
+ "orpheus-ir",
+ "orpheus-jack",
+ "proptest",
+]
+
+[[package]]
+name = "orpheus-jack"
+version = "0.1.1"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-library"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-apps",
  "orpheus-audio",
@@ -1095,15 +1174,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-meas"
+version = "0.1.1"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-input",
+ "orpheus-meas",
+ "orpheus-power",
+ "orpheus-proto",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-meta"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
+ "orpheus-ogg",
 ]
 
 [[package]]
 name = "orpheus-midi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-proto",
@@ -1112,15 +1205,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "orpheus-ogg"
-version = "0.1.0"
+name = "orpheus-mp4"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
+]
+
+[[package]]
+name = "orpheus-ogg"
+version = "0.1.1"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
 name = "orpheus-otp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chacha20",
  "chacha20poly1305",
@@ -1136,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-pager"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-pager",
  "proptest",
@@ -1144,47 +1246,63 @@ dependencies = [
 
 [[package]]
 name = "orpheus-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+ "orpheus-steps",
+ "proptest",
+]
+
+[[package]]
+name = "orpheus-playlist"
+version = "0.1.1"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-power"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-rec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
  "orpheus-codec-flac",
+ "orpheus-codec-speex",
  "orpheus-codec-wav",
+ "orpheus-fs",
+ "orpheus-ogg",
 ]
 
 [[package]]
 name = "orpheus-sdcard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "orpheus-fs",
  "proptest",
 ]
 
 [[package]]
 name = "orpheus-seq"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bytemuck",
  "orpheus-midi",
  "orpheus-synth",
  "proptest",
@@ -1192,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-settings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embassy-futures",
  "proptest",
@@ -1200,9 +1318,10 @@ dependencies = [
 
 [[package]]
 name = "orpheus-sim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "embassy-futures",
  "minifb",
  "miniz_oxide 0.9.1",
@@ -1210,7 +1329,9 @@ dependencies = [
  "orpheus-audio",
  "orpheus-books",
  "orpheus-codec-flac",
+ "orpheus-codec-speex",
  "orpheus-codec-wav",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -1218,10 +1339,14 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-input",
+ "orpheus-ir",
+ "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
@@ -1239,7 +1364,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-steps"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-proto",
  "proptest",
@@ -1247,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-synth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-dsp",
@@ -1257,8 +1382,9 @@ dependencies = [
 
 [[package]]
 name = "orpheus-tape"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "embassy-futures",
  "orpheus-apps",
  "orpheus-audio",
  "orpheus-codec-flac",
@@ -1268,12 +1394,13 @@ dependencies = [
  "orpheus-library",
  "orpheus-meta",
  "orpheus-player",
+ "orpheus-power",
  "orpheus-rec",
 ]
 
 [[package]]
 name = "orpheus-tts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-synth",
  "proptest",
@@ -1281,14 +1408,16 @@ dependencies = [
 
 [[package]]
 name = "orpheus-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embedded-graphics-core",
+ "proptest",
+ "zeroize",
 ]
 
 [[package]]
 name = "orpheus-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-proto",
  "orpheus-update",
@@ -1298,11 +1427,12 @@ dependencies = [
 
 [[package]]
 name = "orpheus-usb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embassy-futures",
  "embassy-usb",
  "embassy-usb-driver",
+ "orpheus-dsp",
  "orpheus-fs",
  "orpheus-proto",
  "proptest",
@@ -1310,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "orpheus-apps",
@@ -2052,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2060,8 +2190,12 @@ dependencies = [
  "libc",
  "object",
  "orpheus-apps",
+ "orpheus-audio",
+ "orpheus-fs",
  "orpheus-host",
  "orpheus-input",
+ "orpheus-jack",
+ "orpheus-meas",
  "orpheus-midi",
  "orpheus-pager",
  "orpheus-power",

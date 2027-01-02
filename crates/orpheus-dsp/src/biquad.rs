@@ -37,20 +37,18 @@ impl Coeffs {
         *self == Self::IDENTITY
     }
 
-    /// From real-valued normalised coefficients `[b0, b1, b2, a1, a2]`.
-    #[must_use]
-    pub fn from_f32(c: [f32; 5]) -> Self {
-        Self { b0: q28(c[0]), b1: q28(c[1]), b2: q28(c[2]), a1: q28(c[3]), a2: q28(c[4]) }
-    }
-
     /// Magnitude of the quantised section at `freq` Hz (rate `rate` Hz), as a
     /// linear factor. Design-time only (UI curves, headroom estimate).
     #[must_use]
     pub fn magnitude(&self, freq: f32, rate: u32) -> f32 {
-        let w = 2.0 * core::f32::consts::PI * freq / rate as f32;
-        let (c1, s1) = (math::cos(w), math::sin(w));
-        // cos 2w, sin 2w from the double-angle formulas (2w can exceed π).
-        let (c2, s2) = (c1 * c1 - s1 * s1, 2.0 * s1 * c1);
+        sqrt(self.power(Phase::at(freq, rate)))
+    }
+
+    /// |H|² of the quantised section at `at`.
+    #[inline(always)]
+    #[must_use]
+    pub(crate) fn power(&self, at: Phase) -> f32 {
+        let Phase { c1, s1, c2, s2 } = at;
         let f = |v: i32| crate::fixed::from_q28(v);
         let (b0, b1, b2, a1, a2) = (f(self.b0), f(self.b1), f(self.b2), f(self.a1), f(self.a2));
         let nr = b0 + b1 * c1 + b2 * c2;
@@ -59,7 +57,26 @@ impl Coeffs {
         let di = -(a1 * s1 + a2 * s2);
         let num = nr * nr + ni * ni;
         let den = dr * dr + di * di;
-        if den > 0.0 { sqrt(num / den) } else { 1.0 }
+        if den > 0.0 { num / den } else { 1.0 }
+    }
+}
+
+/// `cos` and `sin` of w and 2w for a frequency: shared by all sections.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Phase {
+    c1: f32,
+    s1: f32,
+    c2: f32,
+    s2: f32,
+}
+
+impl Phase {
+    #[inline(always)]
+    pub(crate) fn at(freq: f32, rate: u32) -> Self {
+        let w = 2.0 * core::f32::consts::PI * freq / rate as f32;
+        let (c1, s1) = (math::cos_inline(w), math::sin_inline(w));
+        // cos 2w, sin 2w from the double-angle formulas (2w can exceed π).
+        Self { c1, s1, c2: c1 * c1 - s1 * s1, s2: 2.0 * s1 * c1 }
     }
 }
 
@@ -89,12 +106,20 @@ pub enum Shape {
     HighShelf,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Sections designed by this test's thread.
+    pub(crate) static DESIGNS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// Design one section. `freq` and `rate` in Hz, `q` > 0, `gain_db` any.
 /// A gain of exactly 0 dB gives [`Coeffs::IDENTITY`] (bit-exact pass), as
 /// does a frequency at or above 0.49·`rate` (the band does not exist at this
 /// rate).
 #[must_use]
 pub fn design(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Coeffs {
+    #[cfg(test)]
+    DESIGNS.with(|n| n.set(n.get() + 1));
     let Some((c, sb, sa)) = design_dc(shape, freq, q, gain_db, rate) else {
         return Coeffs::IDENTITY;
     };
@@ -108,13 +133,6 @@ pub fn design(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Coeff
     Coeffs { b0, b1, b2, a1, a2 }
 }
 
-/// The real-valued coefficients `[b0, b1, b2, a1, a2]`, or `None` when the
-/// section is the identity.
-#[must_use]
-pub fn design_f32(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Option<[f32; 5]> {
-    design_dc(shape, freq, q, gain_db, rate).map(|d| d.0)
-}
-
 /// Coefficients plus the DC sums `b0 + b1 + b2` and `1 + a1 + a2`,
 /// computed without cancellation.
 fn design_dc(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Option<([f32; 5], f32, f32)> {
@@ -125,13 +143,13 @@ fn design_dc(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Option
     let w0 = 2.0 * core::f32::consts::PI * freq / fs;
     // cos w0 = 1 − 2 sin²(w0/2): exact near w0 = 0 where 1 − cos would
     // cancel (low bands at high rates).
-    let sh = math::sin(0.5 * w0);
+    let sh = math::sin_inline(0.5 * w0);
     let omc = 2.0 * sh * sh;
     let cw = 1.0 - omc;
-    let sw = math::sin(w0);
+    let sw = math::sin_inline(w0);
     let alpha = sw / (2.0 * q);
     // A = 10^(dB/40); √A = 10^(dB/80).
-    let a = math::pow10(gain_db / 40.0);
+    let a = math::exp2_inline(gain_db * (core::f32::consts::LOG2_10 / 40.0));
     let r = match shape {
         Shape::Peaking => {
             let a0 = 1.0 + alpha / a;
@@ -146,7 +164,7 @@ fn design_dc(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Option
             (c, s, s)
         }
         Shape::LowShelf | Shape::HighShelf => {
-            let sa = math::pow10(gain_db / 80.0);
+            let sa = math::exp2_inline(gain_db * (core::f32::consts::LOG2_10 / 80.0));
             let k = 2.0 * sa * alpha;
             let ap1 = a + 1.0;
             let am1 = a - 1.0;
@@ -314,7 +332,10 @@ impl<const N: usize> SoftCascade<N> {
         let frames = (buf.len() / CH) as u32;
         let used = &mut buf[..frames as usize * CH];
         for s in &mut self.sec {
-            if s.left == 0 && s.k == ID_K {
+            // Spelled out: `==` on arrays calls `memcmp`, for all twelve
+            // sections of every chunk.
+            let [b0, b1, b2, a1, a2] = s.k;
+            if s.left == 0 && b0 == UNITY && b1 | b2 | a1 | a2 == 0 {
                 s.cold = true;
                 continue;
             }

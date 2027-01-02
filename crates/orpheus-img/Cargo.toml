@@ -13,8 +13,17 @@ orpheus-audio = { path = "../orpheus-audio" }
 bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
 
 [dev-dependencies]
-orpheus-meta = { path = "../orpheus-meta" }
+bytemuck = "1.25"
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
+orpheus-meta = { path = "../orpheus-meta", default-features = false }
 proptest.workspace = true
+
+[features]
+default = ["region"]
+# A part of a baseline JPEG at full size without the rest in memory, and the
+# marks that let the next part start near its first row ([`marks`]): the
+# Pictures app's 100 % view (AU-14b). Off in the firmware without `photos`.
+region = []
 
 [lints]
 workspace = true

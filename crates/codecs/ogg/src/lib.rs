@@ -20,6 +20,7 @@
 //!   ones truncated and flagged), with stream selection by serial, chained
 //!   stream hand-over and gap detection; after a [`Bisect`] it resumes
 //!   exactly at the found page's granule position.
+//! * [`length::Length`]: the length of a file, from its last page.
 //!
 //! Pages up to [`CHECKED_PAGE`] bytes are CRC-checked before any of their
 //! bytes are used. Larger pages (up to 64 KiB; ffmpeg and opusenc write
@@ -40,6 +41,7 @@ extern crate std;
 use orpheus_audio::{ByteSource, View};
 
 pub mod assembled;
+pub mod length;
 pub mod ranges;
 mod seek;
 
@@ -67,7 +69,7 @@ pub const CHECKED_PAGE: usize = 8 * 1024;
 /// The CRC of each 4-bit value (a nibble at a time: 64 bytes instead of a
 /// 1 KiB byte table, which on the player is one paged rodata line less in
 /// every Ogg decoder's per-frame working set).
-const fn crc_table() -> [u32; 16] {
+static CRC: [u32; 16] = {
     let mut t = [0u32; 16];
     let mut i = 0;
     while i < 16 {
@@ -81,9 +83,7 @@ const fn crc_table() -> [u32; 16] {
         i += 1;
     }
     t
-}
-
-static CRC: [u32; 16] = crc_table();
+};
 
 /// Continue the Ogg CRC-32 over `data`.
 #[must_use]
@@ -256,13 +256,11 @@ pub(crate) fn sync_page(src: &mut dyn ByteSource) -> Sync {
             None => {
                 let k = v.len().saturating_sub(3).max(1).min(v.len());
                 src.consume(k);
-                if src.available() < HEADER_MIN {
-                    if src.at_end() {
-                        src.consume(src.available());
-                        return Sync::End;
-                    }
-                    return Sync::Need(HEADER_MIN);
+                if src.at_end() {
+                    src.consume(src.available());
+                    return Sync::End;
                 }
+                return Sync::Need(HEADER_MIN);
             }
         }
     }

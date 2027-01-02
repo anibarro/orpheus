@@ -287,7 +287,7 @@ pub fn guard_intact() -> bool {
 pub fn guard_broken() -> ! {
     // The record's kind follows from a "frame" inside the guard
     // (`persist::record_fault`); its words are whatever overran it.
-    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12);
+    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 
@@ -392,30 +392,23 @@ pub fn in_handler_mode() -> bool {
     ipsr & 0x1FF != 0
 }
 
-/// Persistent words sampled on every interrupt taken from handler mode: the
-/// interrupted PC and exception number. After a watchdog reset they show
-/// where a handler-mode loop (the RT executor) was spinning.
+/// Persistent words sampled on every interrupt: the interrupted PC and
+/// exception number (0: thread mode). After a watchdog reset they show
+/// where the player was spinning, in the RT executor or in thread mode
+/// (until 2026-12-25 only interrupts of handler mode were sampled, and a
+/// hang in thread mode showed an older place).
 pub const SAMPLE_PC: u32 = 0x0013_7FE8;
 pub const SAMPLE_EXC: u32 = 0x0013_7FE4;
-
-/// Where thread mode (the main executor) was at the last interrupt: logged
-/// when it makes no progress (`firmware::rt_beat`).
-pub const THREAD_PC: u32 = orpheus_proto::mem::DIAG_THREAD_PC;
 
 /// Common entry for all NVIC vectors; `frame` is the stacked exception
 /// frame (PC at word 6, xPSR at word 7 for basic and extended frames).
 unsafe extern "C" fn irq_dispatch(frame: *const u32) {
     // SAFETY: the hardware-stacked frame of this exception.
     let (pc, xpsr) = unsafe { (frame.add(6).read_volatile(), frame.add(7).read_volatile()) };
-    if xpsr & 0x1FF != 0 {
-        // SAFETY: two persistent-area words owned by this sampler.
-        unsafe {
-            (SAMPLE_PC as *mut u32).write_volatile(pc);
-            (SAMPLE_EXC as *mut u32).write_volatile(xpsr & 0x1FF);
-        }
-    } else {
-        // SAFETY: a persistent-area word owned by this sampler.
-        unsafe { (THREAD_PC as *mut u32).write_volatile(pc) };
+    // SAFETY: two persistent-area words owned by this sampler.
+    unsafe {
+        (SAMPLE_PC as *mut u32).write_volatile(crate::pager::link_addr(pc));
+        (SAMPLE_EXC as *mut u32).write_volatile(xpsr & 0x1FF);
     }
     let ipsr: u32;
     // SAFETY: reading IPSR has no side effects.
@@ -444,7 +437,7 @@ fn unhandled(n: usize) {
 /// Called by the fault shim with the stacked exception frame.
 #[unsafe(no_mangle)]
 extern "C" fn fault_entry(frame: *const u32, exc_return: u32, ipsr: u32) -> ! {
-    crate::persist::record_fault(frame as usize, exc_return, ipsr);
+    crate::persist::record_fault(frame as usize, exc_return, ipsr, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 

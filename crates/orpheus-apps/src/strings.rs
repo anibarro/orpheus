@@ -101,6 +101,18 @@ macro_rules! tr {
     };
 }
 
+/// A text of the table. One of exactly 4, 8, 16 or 32 bytes would go into a
+/// section of mergeable constants (`.rodata.cst16`), and those cannot be
+/// paged: 140 texts, 1,132 bytes, sat in the player's RAM (AU-14b,
+/// 2026-12-25). Such a text gets one byte more, which is not part of it.
+macro_rules! text {
+    ($en:literal) => {{
+        const T: &str = $en;
+        const LONGER: &str = concat!($en, "\0");
+        const { if matches!(T.len(), 4 | 8 | 16 | 32) { LONGER.split_at(T.len()).0 } else { T } }
+    }};
+}
+
 macro_rules! strings {
     ($($(#[$m:meta])* $id:ident = $en:literal,)*) => {
         /// String ids. Append only: packs index by number.
@@ -109,7 +121,7 @@ macro_rules! strings {
         pub enum Str { $($(#[$m])* $id,)* }
 
         /// English, indexed by `Str as usize`.
-        pub static EN: &[&str] = &[$($(#[$m])* $en,)*];
+        pub static EN: &[&str] = &[$($(#[$m])* text!($en),)*];
 
         impl Str {
             /// All ids in order (pack builders, tests).
@@ -147,7 +159,7 @@ strings! {
     Balance = "Balance",
     Bass = "Bass",
     Crossfeed = "Crossfeed",
-    ChannelMode = "Channel mode",
+    ChannelMode = "Channels",
     ReplayGain = "ReplayGain",
     VolumeLimit = "Volume limit",
     KeyClick = "Key click",
@@ -180,7 +192,7 @@ strings! {
     RepeatOne = "One",
     RepeatAll = "All",
     Gapless = "Gapless",
-    ResumeAtStart = "Resume at start-up",
+    ResumeAtStart = "Auto resume",
     SeekStep = "Seek step",
     Speed = "Speed",
     AutoBookmark = "Bookmark long files",
@@ -200,7 +212,7 @@ strings! {
     ThemeDark = "Dark",
     ThemeLight = "Light",
     ThemeAmber = "Black and amber",
-    Accent = "Accent colour",
+    Accent = "Accent",
     Blue = "Blue",
     Green = "Green",
     Pink = "Pink",
@@ -212,7 +224,7 @@ strings! {
     Clock = "Clock",
     Animations = "Animations",
     Rotate = "Rotate 180°",
-    ClockInBar = "Clock in status bar",
+    ClockInBar = "Show clock",
     HomeScreen = "Home screen",
     Always = "Always on",
     Immediately = "At once",
@@ -223,8 +235,8 @@ strings! {
     HighPerformance = "High performance",
     SleepTimer = "Sleep timer",
     EndOfTrack = "End of track",
-    AutoOff = "Auto power-off",
-    KeysLocked = "Keys when locked",
+    AutoOff = "Auto off",
+    KeysLocked = "If locked",
     KeysVolume = "Volume",
     KeysTransport = "Volume and playback",
     Battery = "Battery",
@@ -232,13 +244,13 @@ strings! {
     SetTime = "Set time",
     SetDate = "Set date",
     Clock24 = "24-hour clock",
-    DateFormat = "Date format",
-    UtcOffset = "Time zone (UTC)",
+    DateFormat = "Date",
+    UtcOffset = "Zone",
     Correction = "Clock correction",
     SetFromRds = "Set from radio (RDS)",
     // Bluetooth.
     DeviceName = "Device name",
-    Reconnect = "Reconnect automatically",
+    Reconnect = "Auto reconnect",
     // Radio.
     Region = "Region",
     Europe = "Europe",
@@ -247,7 +259,7 @@ strings! {
     Japan = "Japan",
     Wide = "Wide band",
     ForceMono = "Force mono",
-    SeekSensitivity = "Seek sensitivity",
+    SeekSensitivity = "Seek",
     // Recording.
     RecSource = "Source",
     Microphone = "Microphone",
@@ -255,23 +267,23 @@ strings! {
     LineIn = "Line-in",
     RecFormat = "Format",
     Quality = "Quality",
-    QVoice = "Voice (16 kHz)",
-    QStandard = "Standard (44.1 kHz)",
-    QHigh = "High (48 kHz)",
+    QVoice = "Voice",
+    QStandard = "Standard",
+    QHigh = "High",
     GainMode = "Gain",
     Manual = "Manual",
     Folder = "Folder",
     // USB.
-    WhenConnected = "When connected",
+    WhenConnected = "On connect",
     Ask = "Ask",
     ChargeOnly = "Charge only",
     FileTransfer = "File transfer",
-    DiskImage = "Present disk image…",
+    DiskImage = "Disk image…",
     Keyboard = "Keyboard",
-    UsbAudio = "USB audio",
+    UsbAudio = "Sound card",
     LastImage = "Last disk image",
-    ReadOnlyCard = "Read-only card reader",
-    DevChannel = "Developer channel",
+    ReadOnlyCard = "Read-only card",
+    DevChannel = "Dev channel",
     // Storage.
     CardInfo = "Card info",
     RebuildLibrary = "Rebuild library",
@@ -285,12 +297,12 @@ strings! {
     About = "About",
     UpdateFirmware = "Update firmware…",
     Diagnostics = "Diagnostics",
-    StartOriginal = "Start original firmware",
+    StartOriginal = "Original firmware",
     FactoryReset = "Factory reset…",
     RecoveryMode = "Recovery mode",
     Version = "Version",
     Build = "Build",
-    Serial = "Serial number",
+    Serial = "Serial",
     Hardware = "Hardware",
     Licences = "Licences",
     Voltage = "Voltage",
@@ -341,10 +353,10 @@ strings! {
     RebuildQ = "Rebuild the library?",
     RebuildText = "The card is scanned again in the background.",
     ClearQ = "Clear caches?",
-    ClearText = "Thumbnails and folder indexes are rebuilt when needed.",
-    StartOriginalQ = "Start the original firmware?",
+    ClearText = "Thumbnails and indexes are rebuilt later.",
+    StartOriginalQ = "Original firmware?",
     StartOriginalText = "The player restarts into the stock firmware.",
-    RecoveryQ = "Restart in recovery mode?",
+    RecoveryQ = "Recovery mode?",
     RecoveryText = "For updates from a computer (ADFU).",
     Done = "Done",
     Started = "Started",
@@ -388,7 +400,7 @@ strings! {
     Name = "Name",
     Type = "Type",
     Size = "Size",
-    Modified = "Modified",
+    Modified = "Date",
     KindFolder = "Folder",
     KindAudio = "Audio",
     KindPlaylist = "Playlist",
@@ -421,6 +433,8 @@ strings! {
     AddedFavourites = "Added to Favourites",
     BookmarkHere = "Bookmark here",
     BookmarkAdded = "Bookmark added",
+    BookmarksNotSaved = "Bookmarks not saved. Check card.",
+    GameNotSaved = "Game not saved. Check card.",
     AbRepeat = "A–B repeat",
     SetA = "Set A",
     SetB = "Set B",
@@ -434,7 +448,7 @@ strings! {
     MoveDown = "Move down",
     Codec = "Codec",
     Bitrate = "Bitrate",
-    SampleRate = "Sample rate",
+    SampleRate = "Rate",
     Channels = "Channels",
     FileLabel = "File",
     Cpu = "Decoder CPU",
@@ -447,14 +461,14 @@ strings! {
     // Pictures (05 §7.6).
     PicLoading = "Loading…",
     PicBusy = "Stop playback to view pictures",
-    PicBusyAction = "The picture decoder shares its memory with the music.",
+    PicBusyAction = "While music plays, only pictures seen before show.",
     PicFailed = "Cannot show this picture",
     PicUnsupported = "This kind of picture is not supported.",
     PicCorrupt = "The file is damaged or incomplete.",
     PicTooLarge = "The picture is too large for the player.",
     PicIo = "The card could not be read.",
     Slideshow = "Slideshow",
-    SlideInterval = "Slideshow interval",
+    SlideInterval = "Slide time",
     RotateLeft = "Rotate left",
     RotateRight = "Rotate right",
     FillScreen = "Fill the screen",
@@ -540,7 +554,7 @@ strings! {
     Kcal = "kcal",
     StepsUnit = "steps",
     DailyGoal = "Daily goal",
-    StrideLength = "Stride length",
+    StrideLength = "Stride",
     Weight = "Weight",
     Units = "Units",
     Kilometres = "Kilometres",
@@ -596,13 +610,13 @@ strings! {
     Duration = "Duration",
     ResetTodayText = "Today's count goes back to 0.",
     // USB keyboard (USB-5) and the Authenticator (OTP-2, 05 §7.9).
-    KbdLayout = "Keyboard layout",
+    KbdLayout = "Keyboard",
     KbdUs = "US",
     KbdUk = "UK",
     KbdDe = "German",
     KbdFr = "French",
-    KeypadDigits = "Digits from keypad",
-    EnterAfterCode = "Enter after code",
+    KeypadDigits = "Keypad digits",
+    EnterAfterCode = "Then Enter",
     AuthNewPin = "Choose a PIN",
     AuthConfirmPin = "Enter the PIN again",
     AuthEnterPin = "Enter PIN",
@@ -638,7 +652,7 @@ strings! {
     AuthChangePin = "Change PIN",
     AuthWipe = "Wipe vault…",
     AuthWipeQ = "Wipe the vault?",
-    AuthWipeText = "Every account is deleted.",
+    AuthWipeText = "Every account is gone for good.",
     WipeBtn = "Wipe",
     AuthFileDeleted = "File deleted",
     AuthFileKept = "File kept",
@@ -662,19 +676,19 @@ strings! {
     AuthPinTitle = "About the PIN",
     // Recorder (UI-5b, 05 §7.5).
     InputGain = "Input gain",
-    VoiceActivation = "Voice activation",
+    VoiceActivation = "Voice start",
     AutoSplit = "Auto split",
-    Monitor = "Monitor in headphones",
+    Monitor = "Monitor",
     LowCut = "Low-cut filter",
     RecReady = "Ready",
     RecRecording = "Recording",
     RecPaused = "Paused",
-    RecWaiting = "Waiting for sound",
+    RecWaiting = "No sound yet",
     RecSaving = "Saving…",
     RecLeft = "left",
     HintRecIdle = "OK record",
     HintRecording = "OK pause · Next mark",
-    HintRecPaused = "OK resume · Next mark",
+    HintRecPaused = "OK go on · Next mark",
     StopRecQ = "Stop recording?",
     StopRecText = "The recording is saved.",
     StopBtn = "Stop",
@@ -687,7 +701,7 @@ strings! {
     RecNoSource = "No input from this source",
     RecMark = "Mark",
     RecStopFirst = "Stop the recording first",
-    AutoGain = "Automatic gain",
+    AutoGain = "Auto gain",
     RecDropped = "dropped",
     // UI-8: Settings › Display.
     ListRollAround = "List roll-around",
@@ -859,8 +873,8 @@ strings! {
     GameIslands = "Islands",
     GamePlateaus = "Plateaus",
     GameMixed = "Mixed",
-    GameRoughness = "Roughness",
-    GameRelief = "Height range",
+    GameRoughness = "Rough",
+    GameRelief = "Heights",
     GameTerrainSeed = "Terrain seed",
     GameWorldWidth = "World width",
     GameGravity = "Gravity",
@@ -879,7 +893,7 @@ strings! {
     GameHeavy = "Heavy",
     GameTankHealth = "Tank health",
     GameFallDamage = "Fall damage",
-    GameWeapons = "Weapons",
+    GameWeapons = "Arms",
     GameShellsOnly = "Shells only",
     GameAllWeapons = "All seven",
     GameShop = "Shop",
@@ -967,7 +981,7 @@ strings! {
     BooksJustify = "Justify",
     BooksPalette = "Palette",
     BooksSepia = "Sepia",
-    BooksAutoTurn = "Auto page turn",
+    BooksAutoTurn = "Auto turn",
     BooksReadAloud = "Read aloud",
     BooksFindIn = "Find books in",
     BooksFolder = "Books folder",
@@ -980,14 +994,14 @@ strings! {
     TextLarge = "Large",
     TextExtraLarge = "Extra large",
     HoldDelay = "Hold delay",
-    RepeatSpeed = "Key repeat",
+    RepeatSpeed = "Key rate",
     RepeatNormal = "Normal",
     RepeatSlow = "Slow",
     RepeatSlower = "Slower",
     ClickPresses = "Presses",
     ClickHolds = "Presses and holds",
-    ThemeContrastDark = "White on black",
-    ThemeContrastLight = "Black on white",
+    ThemeContrastDark = "White/black",
+    ThemeContrastLight = "Black/white",
     // M17 Sequencer (SEQ-1). Built with and without the `seq` feature (not
     // in the firmware yet), so the numbers do not depend on it.
     AppSequencer = "Sequencer",
@@ -1049,6 +1063,14 @@ strings! {
     CodeLoads = "Code loads",
     AudioUnderruns = "Audio underruns",
     StackFree = "Free stack",
+    // Read aloud (BOOK-3).
+    BooksReadingAloud = "Reading aloud",
+    BooksStopReading = "Stop reading",
+    BooksOnlyEnglish = "Reads English only",
+    // Its speed and voice as the screen reader's.
+    BooksAsReader = "Default",
+    // The present PIN before a new one (OTP-2b).
+    AuthCurrentPin = "Current PIN",
     // SEQ-2: behind the `seq` feature (the firmware, which has no
     // Sequencer yet, cannot spare the read-only data: its stack margin is
     // within one 256-byte step of the budget). They are the last strings:
@@ -1164,13 +1186,20 @@ strings! {
     SeqNoFill = "None",
     #[cfg(feature = "seq")]
     SeqMore = "More",
+    #[cfg(feature = "seq")]
+    SeqExporting = "Exporting…",
+    // Too much to play: what the player leaves out.
+    #[cfg(feature = "seq")]
+    SeqThinReverb = "Busy: reverb off",
+    #[cfg(feature = "seq")]
+    SeqThinNotes = "Busy: fewer notes",
     // A11Y-1: the screen reader's settings, behind `screen-reader` (in the
     // firmware by default since PG-2, with the speech voice), after the
     // Sequencer's block for the same reason as it.
     #[cfg(feature = "screen-reader")]
     ScreenReader = "Screen reader",
     #[cfg(feature = "screen-reader")]
-    SpeechRate = "Speech rate",
+    SpeechRate = "Speed",
     #[cfg(feature = "screen-reader")]
     Voice = "Voice",
     #[cfg(feature = "screen-reader")]
@@ -1192,12 +1221,12 @@ strings! {
     #[cfg(feature = "screen-reader")]
     Earcons = "Sound cues",
     #[cfg(feature = "screen-reader")]
-    WhereAmIKeys = "Where am I",
+    WhereAmIKeys = "Where?",
     #[cfg(feature = "screen-reader")]
-    DarkKeys = "Keys with screen off",
+    DarkKeys = "Dark keys",
     // TTS-3: the speech's level and the music while speaking.
     #[cfg(feature = "screen-reader")]
-    SpeechVolume = "Speech volume",
+    SpeechVolume = "Volume",
     #[cfg(feature = "screen-reader")]
     MusicWhileSpeaking = "Music while speaking",
     #[cfg(feature = "screen-reader")]
@@ -1211,7 +1240,7 @@ strings! {
     TapeStop = "Stop recording",
     TapePause = "Pause tape",
     TapeResume = "Resume tape",
-    TapeSettingsDots = "Recording settings…",
+    TapeSettingsDots = "Tape settings…",
     TapeKeep = "Keep",
     KeepSongs = "Songs only",
     KeepEverything = "Everything",
@@ -1244,6 +1273,614 @@ strings! {
     TapeTurnedShort = "Side B",
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
+    ApeLevelTooHigh = "APE level too high",
+    RateTooHigh = "Sample rate too high",
+    TooFastNow = "Too fast, now",
+    // M18 Jack tools (JACK-1, JACK-3; 05 §7.17, §7.19).
+    #[cfg(feature = "jack")]
+    AppJackTools = "Jack tools",
+    #[cfg(feature = "jack")]
+    JackGenerator = "Signal generator",
+    #[cfg(feature = "jack")]
+    JackPeripherals = "Peripherals",
+    #[cfg(feature = "jack")]
+    JackWave = "Waveform",
+    #[cfg(feature = "jack")]
+    JackFreq = "Frequency",
+    #[cfg(feature = "jack")]
+    JackFine = "Fine",
+    #[cfg(feature = "jack")]
+    JackChannels = "Channels",
+    #[cfg(feature = "jack")]
+    JackPhase = "Phase",
+    #[cfg(feature = "jack")]
+    JackInvert = "Upside down",
+    #[cfg(feature = "jack")]
+    JackDuty = "Pulse width",
+    #[cfg(feature = "jack")]
+    JackFrom = "From",
+    #[cfg(feature = "jack")]
+    JackTo = "To",
+    #[cfg(feature = "jack")]
+    JackSecs = "Duration",
+    #[cfg(feature = "jack")]
+    JackLog = "Logarithmic",
+    #[cfg(feature = "jack")]
+    JackRepeat = "Repeat",
+    #[cfg(feature = "jack")]
+    JackSteps = "Steps",
+    #[cfg(feature = "jack")]
+    JackLines = "Lines",
+    #[cfg(feature = "jack")]
+    JackBurstOn = "Burst on",
+    #[cfg(feature = "jack")]
+    JackBurstOff = "Burst off",
+    #[cfg(feature = "jack")]
+    JackRate = "Rate",
+    #[cfg(feature = "jack")]
+    JackHard = "Hard edges",
+    #[cfg(feature = "jack")]
+    JackTimer = "Stop after",
+    #[cfg(feature = "jack")]
+    JackA4 = "A4 is",
+    #[cfg(feature = "jack")]
+    JackStep = "Freq. step",
+    #[cfg(feature = "jack")]
+    JackAsk = "Ask",
+    #[cfg(feature = "jack")]
+    JackLineLevel = "Line level",
+    #[cfg(feature = "jack")]
+    JackSine = "Sine",
+    #[cfg(feature = "jack")]
+    JackSquare = "Square",
+    #[cfg(feature = "jack")]
+    JackTriangle = "Triangle",
+    #[cfg(feature = "jack")]
+    JackSaw = "Sawtooth",
+    #[cfg(feature = "jack")]
+    JackPulse = "Pulse",
+    #[cfg(feature = "jack")]
+    JackWhite = "White noise",
+    #[cfg(feature = "jack")]
+    JackPink = "Pink noise",
+    #[cfg(feature = "jack")]
+    JackSweepWave = "Sweep",
+    #[cfg(feature = "jack")]
+    JackStepsWave = "Steps",
+    #[cfg(feature = "jack")]
+    JackMulti = "Multi-tone",
+    #[cfg(feature = "jack")]
+    JackImpulse = "Impulses",
+    #[cfg(feature = "jack")]
+    JackSilence = "Silence",
+    #[cfg(feature = "jack")]
+    JackBoth = "L + R",
+    #[cfg(feature = "jack")]
+    JackLeft = "Left",
+    #[cfg(feature = "jack")]
+    JackRight = "Right",
+    #[cfg(feature = "jack")]
+    JackSeparate = "L, R apart",
+    #[cfg(feature = "jack")]
+    JackNote = "Note",
+    #[cfg(feature = "jack")]
+    JackThird = "1/3 octave",
+    #[cfg(feature = "jack")]
+    JackSignal = "Signal",
+    #[cfg(feature = "jack")]
+    JackRightPage = "Right channel",
+    #[cfg(feature = "jack")]
+    JackSweepPage = "Sweep, tones",
+    #[cfg(feature = "jack")]
+    JackOutput = "Output",
+    #[cfg(feature = "jack")]
+    JackPresets = "Presets",
+    #[cfg(feature = "jack")]
+    JackPreset = "Preset",
+    #[cfg(feature = "jack")]
+    JackEmpty = "empty",
+    #[cfg(feature = "jack")]
+    JackSave = "Save here",
+    #[cfg(feature = "jack")]
+    JackSaved = "Preset saved",
+    #[cfg(feature = "jack")]
+    JackSaveFailed = "Could not be saved",
+    #[cfg(feature = "jack")]
+    JackHintStart = "▴▾ value · OK start",
+    #[cfg(feature = "jack")]
+    JackHintStop = "▴▾ value · OK stop",
+    #[cfg(feature = "jack")]
+    JackHintRig = "OK use · ◂ ▸ value",
+    #[cfg(feature = "jack")]
+    JackHintValues = "◂ ▸ change",
+    #[cfg(feature = "jack")]
+    JackLoudQ = "Loud signal",
+    #[cfg(feature = "jack")]
+    JackLoudText = "Take the headphones off first.",
+    #[cfg(feature = "jack")]
+    JackStart = "Start",
+    #[cfg(feature = "jack")]
+    JackGroundQ = "Before you connect",
+    #[cfg(feature = "jack")]
+    JackGroundText = "While on USB, plug only headphones into the jack.",
+    #[cfg(feature = "jack")]
+    JackRefDc = "A constant level",
+    #[cfg(feature = "jack")]
+    JackRefLow = "Too loud so low",
+    #[cfg(feature = "jack")]
+    JackRefRate = "Rate not possible",
+    #[cfg(feature = "jack")]
+    JackRefLevel = "Above volume limit",
+    #[cfg(feature = "jack")]
+    JackRefFreq = "Bad frequency",
+    #[cfg(feature = "jack")]
+    JackRefTiming = "Bad timing",
+    #[cfg(feature = "jack")]
+    JackRefLong = "Too long",
+    #[cfg(feature = "jack")]
+    JackGuard = "Stopped: constant level",
+    #[cfg(feature = "jack")]
+    JackInterrupted = "Stopped: the player needed the output",
+    #[cfg(feature = "jack")]
+    JackNoProfiles = "No profiles in /Peripherals",
+    #[cfg(feature = "jack")]
+    JackUnreadable = "The file cannot be read",
+    #[cfg(feature = "jack")]
+    JackLine = "Line",
+    #[cfg(feature = "jack")]
+    JackBadText = "not plain text",
+    #[cfg(feature = "jack")]
+    JackBadWord = "unknown word",
+    #[cfg(feature = "jack")]
+    JackBadMissing = "something is missing",
+    #[cfg(feature = "jack")]
+    JackBadNumber = "bad number",
+    #[cfg(feature = "jack")]
+    JackBadMuch = "too many of these",
+    #[cfg(feature = "jack")]
+    JackBadName = "unknown or double name",
+    #[cfg(feature = "jack")]
+    JackBadSequence = "sequence not closed or empty",
+    #[cfg(feature = "jack")]
+    JackBadEmpty = "no controls",
+    #[cfg(feature = "jack")]
+    JackAllOff = "All off",
+    #[cfg(feature = "jack")]
+    JackTone = "tone",
+    #[cfg(feature = "jack")]
+    JackPulses = "pulses",
+    #[cfg(feature = "jack")]
+    JackSerial = "data",
+    #[cfg(feature = "jack")]
+    JackLevelOn = "level",
+    #[cfg(feature = "jack")]
+    JackOpening = "Reading…",
+    // IR remote (05 §7.18, JACK-2): with its feature only.
+    #[cfg(feature = "ir")]
+    IrTitle = "IR remote",
+    #[cfg(feature = "ir")]
+    IrHint = "Not for headphones",
+    #[cfg(feature = "ir")]
+    IrFind = "Find a code",
+    #[cfg(feature = "ir")]
+    IrOnCard = "On the card",
+    #[cfg(feature = "ir")]
+    IrBuiltIn = "Built in",
+    #[cfg(feature = "ir")]
+    IrMacro = "Macro",
+    #[cfg(feature = "ir")]
+    IrKnown = "Known codes",
+    #[cfg(feature = "ir")]
+    IrTipRunning = "OK when it reacts",
+    #[cfg(feature = "ir")]
+    IrTipStopped = "OK start · ▲▼ step",
+    #[cfg(feature = "ir")]
+    IrAdd = "Add to favourites",
+    #[cfg(feature = "ir")]
+    IrRemove = "Remove favourite",
+    #[cfg(feature = "ir")]
+    IrAdded = "Added to favourites",
+    #[cfg(feature = "ir")]
+    IrRemoved = "Removed",
+    #[cfg(feature = "ir")]
+    IrThere = "Already a favourite",
+    #[cfg(feature = "ir")]
+    IrFull = "No room in favourites",
+    #[cfg(feature = "ir")]
+    IrNoFavourites = "No favourites yet",
+    #[cfg(feature = "ir")]
+    IrCardError = "Card error",
+    #[cfg(feature = "ir")]
+    IrNoButtons = "No buttons found",
+    #[cfg(feature = "ir")]
+    IrTooBig = "File too long",
+    #[cfg(feature = "ir")]
+    IrUnsupported = "LIRC type not supported",
+    #[cfg(feature = "ir")]
+    IrBadCode = "Code cannot be sent",
+    #[cfg(feature = "ir")]
+    IrTooHigh = " kHz is too high",
+    #[cfg(feature = "ir")]
+    IrNoOutput = "Jack not available",
+    #[cfg(feature = "ir")]
+    IrLeftOut = "left out",
+    #[cfg(feature = "ir")]
+    IrVolumeKeys = "Vol keys",
+    #[cfg(feature = "ir")]
+    IrKeysPlayer = "Player",
+    #[cfg(feature = "ir")]
+    IrKeysRemote = "This remote",
+    #[cfg(feature = "ir")]
+    IrView = "View",
+    #[cfg(feature = "ir")]
+    IrViewFile = "From file",
+    #[cfg(feature = "ir")]
+    IrViewList = "List",
+    #[cfg(feature = "ir")]
+    IrViewGrid = "Grid",
+    #[cfg(feature = "ir")]
+    IrLoading = "Loading…",
+    #[cfg(feature = "ir")]
+    IrLost = "Stopped: the player needed the output. OK: go on",
+    #[cfg(feature = "ir")]
+    IrPace = "Per code",
+    Favourites = "Favourites",
+    PlayQueue = "Queue",
+    AllSongs = "All songs",
+    AddToPlaylist = "Add to playlist…",
+    NewPlaylist = "New playlist",
+    RemoveFromPlaylist = "Remove from list",
+    AddedToPlaylist = "Added to the playlist",
+    AlreadyFavourite = "Already in Favourites",
+    RemovedFromPlaylist = "Removed from the playlist",
+    EmptyPlaylist = "Empty playlist",
+    NothingToPlay = "Nothing to play in it",
+    CouldNotChange = "Could not be changed",
+    TrackMissing = "missing",
+    SongNotFound = "Song not found",
+    MountOnUsb = "Mount on USB…",
+    // M16 USB sound card (UAC-4): behind `sound-card`, last for the same
+    // reason as the Sequencer's.
+    #[cfg(feature = "sound-card")]
+    CardWaiting = "Not connected",
+    #[cfg(feature = "sound-card")]
+    CardReady = "Ready",
+    #[cfg(feature = "sound-card")]
+    CardActive = "In use",
+    #[cfg(feature = "sound-card")]
+    CardAsleep = "Asleep",
+    #[cfg(feature = "sound-card")]
+    CardFailed = "Could not start",
+    #[cfg(feature = "sound-card")]
+    CardLoopback = "Playback",
+    #[cfg(feature = "sound-card")]
+    CardVersion = "USB Audio version",
+    #[cfg(feature = "sound-card")]
+    CardNoticeRead = "Jack notice read",
+    #[cfg(feature = "sound-card")]
+    CardMutePc = "Mute computer",
+    #[cfg(feature = "sound-card")]
+    CardMuteOut = "Mute player",
+    #[cfg(feature = "sound-card")]
+    CardMuteIn = "Mute input",
+    #[cfg(feature = "sound-card")]
+    CardGaps = "gaps in the sound",
+    #[cfg(feature = "sound-card")]
+    CardHint = "OK play · ▲▼ volume",
+    #[cfg(feature = "sound-card")]
+    CardStopQ = "Stop sound card?",
+    #[cfg(feature = "sound-card")]
+    CardStopText = "The computer is using it.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeTitle = "Caution",
+    #[cfg(feature = "sound-card")]
+    CardNoticeText = "Plug only headphones into the jack: an amplifier or mixer can damage the player.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeHint = "OK understood",
+    #[cfg(feature = "sound-card")]
+    CardNoInput = "No input",
+    // AU-14b, the rest of Pictures (05 §7.6).
+    #[cfg(feature = "photos")]
+    PicGrid = "Thumbnails",
+    #[cfg(feature = "photos")]
+    PicSetWallpaper = "Set as wallpaper",
+    #[cfg(feature = "photos")]
+    PicWallpaperSet = "Wallpaper set",
+    #[cfg(feature = "photos")]
+    PicWallpaperFailed = "The wallpaper could not be stored",
+    #[cfg(feature = "photos")]
+    PicOfCard = "Picture",
+    #[cfg(feature = "photos")]
+    PicFullSize = "Full size",
+    #[cfg(feature = "photos")]
+    PicReduced = "reduced detail",
+    // UI-6b presenter remote: behind `remote`, last for the same reason.
+    #[cfg(feature = "remote")]
+    Remote = "Remote",
+    #[cfg(feature = "remote")]
+    RemProgram = "App",
+    #[cfg(feature = "remote")]
+    RemTimer = "Timer",
+    #[cfg(feature = "remote")]
+    RemUp = "Counts up",
+    #[cfg(feature = "remote")]
+    RemDown = "Countdown",
+    #[cfg(feature = "remote")]
+    RemLength = "Length",
+    #[cfg(feature = "remote")]
+    RemWarning = "Warn at",
+    #[cfg(feature = "remote")]
+    RemScreen = "Screen",
+    #[cfg(feature = "remote")]
+    RemStaysOn = "Stays on",
+    #[cfg(feature = "remote")]
+    RemGoesDark = "Goes dark",
+    #[cfg(feature = "remote")]
+    RemBrowser = "PDF, browser",
+    #[cfg(feature = "remote")]
+    RemGeneric = "Generic",
+    #[cfg(feature = "remote")]
+    RemMedia = "Media",
+    #[cfg(feature = "remote")]
+    RemCustom = "Custom",
+    #[cfg(feature = "remote")]
+    RemKeys = "Keys",
+    #[cfg(feature = "remote")]
+    RemKeyNext = "Next",
+    #[cfg(feature = "remote")]
+    RemKeyPrev = "Previous",
+    #[cfg(feature = "remote")]
+    RemKeyOk = "OK",
+    #[cfg(feature = "remote")]
+    RemKeyOkHeld = "OK held",
+    #[cfg(feature = "remote")]
+    RemKeyUp = "Up",
+    #[cfg(feature = "remote")]
+    RemKeyDown = "Down",
+    #[cfg(feature = "remote")]
+    RemKeyVolUp = "Volume +",
+    #[cfg(feature = "remote")]
+    RemKeyVolDown = "Volume −",
+    #[cfg(feature = "remote")]
+    RemConnect = "connect",
+    #[cfg(feature = "remote")]
+    RemWaiting = "waiting",
+    #[cfg(feature = "remote")]
+    RemConnected = "connected",
+    #[cfg(feature = "remote")]
+    RemAsleep = "asleep",
+    #[cfg(feature = "remote")]
+    RemTaken = "in use",
+    #[cfg(feature = "remote")]
+    RemNotYet = "not yet",
+    #[cfg(feature = "remote")]
+    RemNoBtTitle = "Not available yet",
+    #[cfg(feature = "remote")]
+    RemNoBtText = "Keys go only over the USB cable for now.",
+    #[cfg(feature = "remote")]
+    RemBusy = "The computer uses the card",
+    #[cfg(feature = "remote")]
+    RemSlide = "Slide",
+    #[cfg(feature = "remote")]
+    RemShow = "Show running",
+    #[cfg(feature = "remote")]
+    RemReset = "Reset timer, slide",
+    #[cfg(feature = "remote")]
+    RemBlack = "Black screen",
+    #[cfg(feature = "remote")]
+    RemWhite = "White screen",
+    #[cfg(feature = "remote")]
+    RemOver = "Over time",
+    #[cfg(feature = "remote")]
+    RemSoon = "Nearly over",
+    #[cfg(feature = "remote")]
+    RemLeaveQ = "Leave the show?",
+    #[cfg(feature = "remote")]
+    RemLeaveText = "It goes on on the computer.",
+    #[cfg(feature = "remote")]
+    RemLeave = "Leave",
+    #[cfg(feature = "remote")]
+    RemHintStart = "OK start · ◀▶ slide",
+    #[cfg(feature = "remote")]
+    RemHintShow = "Hold OK end · ▼ black",
+    #[cfg(feature = "remote")]
+    RemHintPages = "Hold OK end · ◀▶ page",
+    #[cfg(feature = "remote")]
+    RemHintMedia = "OK play · ◀▶ track",
+    #[cfg(feature = "remote")]
+    RemHintCustom = "Hold OK end",
+    #[cfg(feature = "remote")]
+    RemHintLost = "Plug in the USB cable",
+    #[cfg(feature = "remote")]
+    RemHintAsleep = "The computer sleeps",
+    #[cfg(feature = "remote")]
+    RemHintTaken = "OK connect again",
+    // The games' sounds (GAME-SND).
+    #[cfg(feature = "game-sound")]
+    GameSounds = "Sounds",
+    #[cfg(feature = "game-sound")]
+    GameEffects = "Sound effects",
+    #[cfg(feature = "game-sound")]
+    GameLowerMusic = "Lower music",
+    // The Recorder: pre-record and the monitor (AU-13c).
+    #[cfg(feature = "voice-rec")]
+    PreRecord = "Pre-record 2 s",
+    #[cfg(feature = "voice-rec")]
+    MonitorQ = "Monitor?",
+    #[cfg(feature = "voice-rec")]
+    MonitorText = "Quiet on purpose: headphones howl near the mic.",
+    #[cfg(feature = "voice-rec")]
+    MonitorCut = "Monitor howled",
+    #[cfg(feature = "voice-rec")]
+    MonitorHint = "Monitor is on",
+    // Beside "Ready": the two seconds are kept.
+    #[cfg(feature = "voice-rec")]
+    PreTag = "−2 s",
+    // Typing (OTP-2b, 05 §5.2 `TextEntry`): any app's.
+    #[cfg(feature = "text-entry")]
+    HintTyping = "OK type · hold: done",
+    #[cfg(feature = "text-entry")]
+    TypeFull = "No more room",
+    #[cfg(feature = "text-entry")]
+    TypeBadChar = "Not in a file name",
+    #[cfg(feature = "text-entry")]
+    TypeBadName = "No dot or space at the end",
+    #[cfg(feature = "text-entry")]
+    TypeShort = "Too short",
+    #[cfg(feature = "text-entry")]
+    DiscardQ = "Discard the text?",
+    #[cfg(feature = "text-entry")]
+    DiscardText = "What you typed is not saved.",
+    #[cfg(feature = "text-entry")]
+    DiscardBtn = "Discard",
+    #[cfg(feature = "text-entry")]
+    Rename = "Rename…",
+    #[cfg(feature = "text-entry")]
+    Renamed = "Renamed",
+    // Names on the card (TXT-1, §7.2).
+    #[cfg(feature = "names")]
+    NewFolder = "New folder…",
+    #[cfg(feature = "names")]
+    NameNew = "New name",
+    #[cfg(feature = "names")]
+    NameNewFolder = "New folder",
+    #[cfg(feature = "names")]
+    NameStays = "This name stays",
+    #[cfg(feature = "names")]
+    NameBook = "Your place in a book goes by its name and folder.",
+    #[cfg(feature = "names")]
+    NameFolder = "The player finds this by its name.",
+    #[cfg(feature = "names")]
+    NameLong = "It is too long to be typed here.",
+    #[cfg(feature = "names")]
+    NameListsQ = "Change the name?",
+    #[cfg(feature = "names")]
+    NameLists = "Playlists find songs by name. They will show it as missing.",
+    #[cfg(feature = "names")]
+    NameBtn = "Rename",
+    #[cfg(feature = "names")]
+    FolderMade = "Folder made",
+    #[cfg(feature = "names")]
+    NameNumber = "Hold OK: numbered",
+    #[cfg(feature = "names")]
+    NameExists = "This name is taken",
+    // The Authenticator's typed accounts and passphrases (OTP-2b, §7.9).
+    #[cfg(feature = "otp-entry")]
+    AuthAddByHand = "Add by hand…",
+    #[cfg(feature = "otp-entry")]
+    AuthIssuer = "Issuer (the site)",
+    #[cfg(feature = "otp-entry")]
+    AuthAccount = "Account name",
+    #[cfg(feature = "otp-entry")]
+    AuthSecret = "Secret key",
+    #[cfg(feature = "otp-entry")]
+    AuthFormSite = "Site",
+    #[cfg(feature = "otp-entry")]
+    AuthFormAccount = "Account",
+    #[cfg(feature = "otp-entry")]
+    AuthFormSecret = "Secret",
+    #[cfg(feature = "otp-entry")]
+    AuthFormType = "Type",
+    #[cfg(feature = "otp-entry")]
+    AuthByTime = "by time",
+    #[cfg(feature = "otp-entry")]
+    AuthByCounter = "by counter",
+    #[cfg(feature = "otp-entry")]
+    AuthFormDigits = "Digits",
+    #[cfg(feature = "otp-entry")]
+    AuthFormPeriod = "Every",
+    #[cfg(feature = "otp-entry")]
+    AuthFormAlg = "Algorithm",
+    #[cfg(feature = "otp-entry")]
+    AuthFormCheck = "Check the code",
+    #[cfg(feature = "otp-entry")]
+    AuthNoName = "Type a site or a name",
+    #[cfg(feature = "otp-entry")]
+    AuthNoSecret = "Type the secret key",
+    #[cfg(feature = "otp-entry")]
+    AuthUnfinished = "A character is missing",
+    #[cfg(feature = "otp-entry")]
+    AuthTooLong = "The key is too long",
+    #[cfg(feature = "otp-entry")]
+    AuthChars = "characters",
+    #[cfg(feature = "otp-entry")]
+    AuthCharsShort = "chars",
+    #[cfg(feature = "otp-entry")]
+    AuthHintSave = "OK save · Back edit",
+    #[cfg(feature = "otp-entry")]
+    AuthNotSaved = "Not saved yet",
+    #[cfg(feature = "otp-entry")]
+    AuthFirstCode = "First code",
+    #[cfg(feature = "otp-entry")]
+    AuthNoRoom = "The vault is full",
+    #[cfg(feature = "otp-entry")]
+    AuthSetupTitle = "PIN or passphrase?",
+    #[cfg(feature = "otp-entry")]
+    AuthSetupText = "Only a long phrase stops someone with a cable.",
+    #[cfg(feature = "otp-entry")]
+    AuthPin = "PIN",
+    #[cfg(feature = "otp-entry")]
+    AuthPhrase = "Phrase",
+    #[cfg(feature = "otp-entry")]
+    AuthEnterPhrase = "Enter passphrase",
+    #[cfg(feature = "otp-entry")]
+    AuthNewPhrase = "New passphrase",
+    #[cfg(feature = "otp-entry")]
+    AuthPhraseAgain = "The same again",
+    #[cfg(feature = "otp-entry")]
+    AuthPhraseShort = "At least 12 characters",
+    #[cfg(feature = "otp-entry")]
+    AuthPhraseSimple = "Too simple: mix words",
+    #[cfg(feature = "otp-entry")]
+    AuthPhrasesDiffer = "They differ: again",
+    #[cfg(feature = "otp-entry")]
+    AuthWrongPhrase = "Wrong phrase",
+    #[cfg(feature = "otp-entry")]
+    AuthUsePhrase = "Use passphrase…",
+    #[cfg(feature = "otp-entry")]
+    AuthChangePhrase = "New passphrase…",
+    #[cfg(feature = "otp-entry")]
+    AuthUsePin = "Use a PIN…",
+    #[cfg(feature = "otp-entry")]
+    AuthUsePinQ = "Use a PIN?",
+    #[cfg(feature = "otp-entry")]
+    AuthPhraseSet = "Passphrase set",
+    #[cfg(feature = "otp-entry")]
+    AuthChanging = "Changing…",
+    #[cfg(feature = "otp-entry")]
+    AuthCurrentPhrase = "Current passphrase",
+    // UI-7: Stop recording? while a tape runs, Partial songs off.
+    TapeStopLoses = "Finished songs are kept, this one is not.",
+    // UI-7: a library list without a library.
+    NoLibrary = "No library: Settings, Storage, Rebuild library",
+    // REC-FIX.
+    // (The gaps of a finished recording, their number after it.)
+    RecGaps = "Gaps:",
+    // GAPS-1: the alarm's sound.
+    AlarmVolume = "Alarm volume",
+    AlarmRising = "Rising volume",
+    AlarmBeep = "Beep",
+    AlarmAsPlayer = "As player",
+    // (The jack is the only way out: no speaker, and not over Bluetooth.)
+    AlarmJack = "Headphones only",
+    TabMonth = "Month",
+    CheckKeys = "Keys",
+    CheckMotion = "Motion",
+    CheckLeft = "Left",
+    CheckBoth = "Left and right",
+    CheckRight = "Right",
+    CheckHoldBack = "Hold Back to leave",
+    CheckOkTone = "OK tone on/off",
+    CardSpeed = "Card speed",
+    CardWrites = "Write",
+    CardReads = "Read",
+    CardDiffers = "The data came back wrong",
+    RecTryAdpcm = "try ADPCM",
+    TapeGaps = "This card is slow: the tape has gaps",
+    TapeGapsShort = "Slow card: the tape has gaps",
+    TapeSaving = "saving songs",
+    StopSavingQ = "Stop saving?",
+    StopSavingText = "Songs not saved yet are lost.",
 }
 
 /// Number of strings.
@@ -1254,6 +1891,16 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// Texts of 4, 8, 16 and 32 bytes get a byte more in memory (`text!`),
+    /// which must never be seen.
+    #[test]
+    fn texts_are_what_is_written() {
+        assert!(EN.iter().all(|t| !t.contains('\0')));
+        for t in ["Size", "Duration", "The tape is full", "Only test images may be written.", "Music"] {
+            assert!(EN.contains(&t), "{t}");
+        }
+    }
 
     fn build(code: &str, name: &str, entries: &[(Str, &str)]) -> Vec<u8> {
         let mut v = Vec::from(&MAGIC[..]);

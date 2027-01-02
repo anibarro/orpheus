@@ -53,7 +53,7 @@ if (!existsSync(join(pkg, 'orpheus_install_web_bg.wasm'))) {
 async function suite() {
   const w = await import(pathToFileURL(join(pkg, 'orpheus_install_web.js')));
   await w.default({ module_or_path: readFileSync(join(pkg, 'orpheus_install_web_bg.wasm')) });
-  const { WebUsbTransport, waitForBuild } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
+  const { WebUsbTransport } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
   const { MockUsb } = await import(pathToFileURL(join(ROOT, 'site/install/mockusb.js')));
   const P = { monitor: w.mockPayload('monitor'), norread: w.mockPayload('norread'), norwrite: w.mockPayload('norwrite'), norwrite0: w.mockPayload('norwrite0') };
   const quiet = () => {};
@@ -91,23 +91,79 @@ async function suite() {
     assert.equal(mock.violations(), 0);
   });
 
-  // 2026-12-31, the first update of a real player: the page asked before the
-  // player had left USB, got the old build and called the update failed.
-  await test('regress: the old build before the restart is no failure', async () => {
-    const player = { vendorId: 0x1209, productId: 1 };
-    const fast = { ms: 2000, leave: 200, step: 5 };
-    // What the player answers in turn; null: away; the last one stays.
-    const run = (answers) => {
-      let i = 0;
-      const next = () => answers[Math.min(i++, answers.length - 1)];
-      let now;
-      const usb = { getDevices: async () => ((now = next()) ? [player] : []) };
-      return waitForBuild(usb, 'new', async () => { if (now === 'lost') throw new Error('gone'); return now; }, fast);
+  await test('regress_update_sent_its_chunks_without_a_pause: the page pauses too', async () => {
+    const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
+    const t = await open(mock);
+    const file = w.mockOfw(2, '0.2.0');
+    let run = 0;
+    let most = 0;
+    let pauses = 0;
+    // A player that takes 45 ms a chunk (the simulated one takes none).
+    let took = 0;
+    const now = t.now.bind(t);
+    t.now = () => now() + took;
+    const out = t.controlOut.bind(t);
+    t.controlOut = (request, value, ...rest) => {
+      if (value === 1) {
+        most = Math.max(most, ++run);
+        took += 45;
+      }
+      return out(request, value, ...rest);
     };
-    assert.equal(await run(['old', 'old', 'old', null, null, 'new']), player);
-    assert.equal(await run(['old', 'lost', null, 'old', null, 'new']), player);
-    await assert.rejects(run(['old', null, 'old']), /previous firmware/);
-    await assert.rejects(run(['old']), /did not restart/);
+    const sleep = t.sleep.bind(t);
+    t.sleep = async (ms) => {
+      const t0 = performance.now();
+      await sleep(ms);
+      // (A timer may be early by a fraction of a millisecond.)
+      if (performance.now() - t0 > 18) {
+        if (run) pauses++;
+        run = 0;
+      }
+    };
+    assert.equal(await w.update(t, file, quiet), 1);
+    assert.ok(most > 0 && most <= 5 && pauses >= 6, `${most} chunks without a pause, ${pauses} pauses`);
+  });
+
+  await test('regress_page_took_the_firmware_before_for_the_restarted_one', async () => {
+    // The player of 2026-12-31: 0.1 s after the restart's command the
+    // firmware from before still answered, and the page said that it was done
+    // (or, from another version, that the new one had not started).
+    const { waitRestart } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
+    const player = (answers) => {
+      let n = 0;
+      return {
+        getDevices: async () => (answers[Math.min(n, answers.length - 1)] === 'off' ? (n++, []) : [{ vendorId: 0x1209, productId: 0x0001 }]),
+        info: async () => {
+          const a = answers[Math.min(n++, answers.length - 1)];
+          if (a === 'silent') throw new Error('The device was disconnected.');
+          return { uptime_ms: a };
+        },
+        asked: () => n,
+      };
+    };
+    const good = player([164_000, 164_300, 'silent', 'off', 'silent', 900]);
+    await waitRestart(good, good.info, 163_900);
+    assert.equal(good.asked(), 6);
+    const stays = player([164_000]);
+    await assert.rejects(waitRestart(stays, stays.info, 163_900, 700), /the player did not restart/);
+    const dark = player(['silent', 'off']);
+    await assert.rejects(waitRestart(dark, dark.info, 163_900, 700), /Orpheus did not start/);
+  });
+
+  await test('an update that breaks off says that the version before still runs', async () => {
+    const { advice } = await import(pathToFileURL(join(ROOT, 'site/install/advice.js')));
+    const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
+    const t = await open(mock);
+    const out = t.controlOut.bind(t);
+    const gone = () => Promise.reject(new Error("Failed to execute 'controlTransferOut' on 'USBDevice': The device was disconnected."));
+    t.controlOut = (request, value, index, ...rest) => (value === 1 && index >= 20 ? gone() : out(request, value, index, ...rest));
+    t.controlIn = gone;
+    const e = await w.update(t, w.mockOfw(2, '0.2.0'), quiet).then(() => assert.fail(), (x) => x);
+    assert.match(`${e.message}`, /^chunk 20: .*disconnected/);
+    for (const text of [`${e.name} ${e.message}`, 'Error update failed: read-back differs', 'Error commit: refused']) {
+      assert.match(advice(text), /still runs the version it had.*once more.*switch the player off and on first.*orpheus-….ofw.*Update firmware/, text);
+    }
+    assert.equal(mock.booted(), 0);
   });
 
   await test('a damaged update file never reaches the player', async () => {
@@ -191,6 +247,66 @@ async function suite() {
     assert.equal(mock.mode(), 'adfu', 'the original firmware is not Orpheus (no slot): the mock stays in recovery');
   });
 
+  // Regression (review of the fork, FORK-2, 2026-12-30): "Reinstall" had no backup
+  // and no look at the player before it wrote.
+  await test('reinstall and switch refuse a player with its original firmware', async () => {
+    const mock = w.MockDevice.stock(9);
+    const t = await open(mock);
+    const before = mock.chip();
+    await assert.rejects(w.reinstall(t, P.monitor, P.norread, P.norwrite, release().ofw, quiet), /not installed/);
+    await assert.rejects(w.switchSlot(t, P.monitor, P.norread, P.norwrite), /not installed/);
+    assert.deepEqual(mock.chip(), before, 'nothing written');
+  });
+
+  await test('restore refuses the backup of another player', async () => {
+    const mock = w.MockDevice.stock(10);
+    const t = await open(mock);
+    const before = mock.chip();
+    const other = w.MockDevice.stock(11).chip();
+    await assert.rejects(w.restore(t, P.monitor, P.norread, P.norwrite, P.norwrite0, other, true, quiet), /another player/);
+    assert.deepEqual(mock.chip(), before, 'nothing written');
+  });
+
+  await test('a damaged backup file is known by the checksum in its name', async () => {
+    const { backupName, sumInName, undamaged } = await import(pathToFileURL(join(ROOT, 'site/install/backup.js')));
+    const b = w.MockDevice.stock(12).chip();
+    const name = backupName(0, w.sha256Hex(b));
+    assert.match(name, /^ym03-backup-1970-01-01-[0-9a-f]{8}\.bin$/);
+    assert.ok(undamaged(name, w.sha256Hex(b)) && undamaged(name.replace('.bin', ' (1).bin'), w.sha256Hex(b)));
+    b[0x123456] ^= 1;
+    assert.ok(!undamaged(name, w.sha256Hex(b)) && !undamaged(name.replace('.bin', ' (1).bin'), w.sha256Hex(b)));
+    for (const other of ['ym03-backup.bin', 'nor-20261230.bin']) assert.equal(sumInName(other), null);
+  });
+
+  await test('every error says what to do next', async () => {
+    const { advice } = await import(pathToFileURL(join(ROOT, 'site/install/advice.js')));
+    const kinds = {
+      'no player chosen': /Choose the player/,
+      'the player is not in recovery mode': /Restart into recovery mode/,
+      "SecurityError Failed to execute 'open' on 'USBDevice': Access denied.": /WinUSB.*udev/,
+      "NetworkError Failed to execute 'claimInterface' on 'USBDevice': Unable to claim interface.": /Another program/,
+      'the backup does not show the original firmware: use Update or Recovery instead': /before the first install/,
+      'choose the backup file you saved first, so that it can be checked': /downloads folder/,
+      "the player's flash chip is write-protected: nothing was written": /keeps its firmware/,
+      'stage1.bin does not match the release manifest (SHA-256): not used': /Nothing was written/,
+      'the player did not enter recovery mode': /hold Next/,
+      'Orpheus did not start': /by itself/,
+      'no other firmware to switch to': /Reinstall/,
+      'an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one': /this very player.*"Restore" with it/,
+      'the install that was begun with this backup cannot be continued, as something else has been written to the player since': /"Restore" with the same backup/,
+      'there is no Orpheus in the player to replace: use First install or Restore (nothing was written)': /Continue.*Restore/,
+    };
+    for (const [text, want] of Object.entries(kinds)) assert.match(advice(text), want, text);
+    // What the flows themselves say, whatever its wording.
+    const mock = w.MockDevice.stock(10);
+    const t = await open(mock);
+    const said = (p) => p.then(() => assert.fail(), (e) => advice(`${e.message || e}`, true));
+    assert.match(await said(w.restore(t, P.monitor, P.norread, P.norwrite, P.norwrite0, w.MockDevice.stock(11).chip(), true, quiet)), /this very player/);
+    assert.match(await said(w.reinstall(t, P.monitor, P.norread, P.norwrite, release().ofw, quiet)), /First install/);
+    assert.match(advice('bulk OUT: no answer within 1000 ms', true), /press Continue/);
+    assert.match(advice('bulk OUT: no answer within 1000 ms'), /try once more/);
+  });
+
   await test('the transport reports a stalled transfer', async () => {
     const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
     const t = await open(mock);
@@ -242,6 +358,16 @@ async function browser(url, headed, profile) {
   });
   const port = new URL(wsUrl).port;
   const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page');
+  const first = await tab(page, url);
+  return {
+    ...first,
+    /// Another tab of the same browser: the same storage and locks.
+    another: async (u) => tab(await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json(), u),
+    close: () => { first.close(); proc.kill(); },
+  };
+}
+
+async function tab(page, url) {
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((ok, err) => { ws.onopen = ok; ws.onerror = err; });
   let id = 0;
@@ -255,7 +381,15 @@ async function browser(url, headed, profile) {
       m.error ? p.bad(new Error(m.error.message)) : p.ok(m.result);
     }
   };
-  const call = (method, params = {}) => new Promise((ok, bad) => { pending.set(++id, { ok, bad }); ws.send(JSON.stringify({ id, method, params })); });
+  // A call that is never answered says which one it was.
+  const call = (method, params = {}) => new Promise((ok, bad) => {
+    const n = ++id;
+    // (A whole update of a real player with its restart takes about 45 s.)
+    const t = setTimeout(() => bad(new Error(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)}`)), 180000);
+    const end = (f) => (v) => { clearTimeout(t); f(v); };
+    pending.set(n, { ok: end(ok), bad: end(bad) });
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
   await call('Runtime.enable');
   await call('Page.navigate', { url });
   const evaluate = async (expr) => {
@@ -269,11 +403,13 @@ async function browser(url, headed, profile) {
     await new Promise((r) => setTimeout(r, 200));
   }
   const shot = async (path) => {
+    // A tab behind another one may never paint, and the call then hangs.
+    await call('Page.bringToFront');
     await call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 1400, deviceScaleFactor: 1, mobile: false });
     const r = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(path, Buffer.from(r.data, 'base64'));
   };
-  return { evaluate, shot, close: () => { ws.close(); proc.kill(); } };
+  return { evaluate, shot, close: () => ws.close() };
 }
 
 async function page() {
@@ -292,7 +428,374 @@ async function page() {
     console.log(`installer page (demo, Chromium): update ok: ${status}; screenshot ${png}`);
   } finally {
     b.close();
-    server.close();
+  }
+  await releasePage(server);
+  await stockPage(server);
+  await halfWayPage(server);
+  await keptBackupsPage(server).finally(() => server.close());
+}
+
+// A stock demo player in the browser, and the steps of a visitor; `again`
+// opens the page anew, as after a reload, with the same browser storage.
+async function stockTabs(server) {
+  const url = `http://127.0.0.1:${server.address().port}/install.html?demo=stock&hil`;
+  const b = await browser(url, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
+  const text = (t, id) => t.evaluate(`document.getElementById('${id}').textContent`);
+  const until = async (t, want, what) => {
+    for (const t0 = Date.now(); !want.test(await text(t, 'inst-status')); ) {
+      if (Date.now() - t0 > 60000) throw new Error(`${what}: ${await text(t, 'inst-status')}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const press = async (t, id, want) => {
+    assert.ok(!(await t.evaluate(`document.getElementById('${id}').disabled`)), `${id} is off`);
+    await t.evaluate(`document.getElementById('inst-status').textContent = ''; document.getElementById('${id}').click()`);
+    await until(t, want, id);
+  };
+  // `bytes`: an expression with `w` (the module) and `own` (the downloaded backup).
+  const choose = async (t, name, bytes, want) => {
+    await t.evaluate(`(async () => {
+      document.getElementById('inst-status').textContent = '';
+      const w = await import('/install/pkg/orpheus_install_web.js');
+      const a = document.querySelector('#inst-download a');
+      const own = a && new Uint8Array(await (await fetch(a.href)).arrayBuffer());
+      const t = new DataTransfer();
+      t.items.add(new File([${bytes}], ${JSON.stringify(name)}));
+      const i = document.getElementById('inst-backup-file');
+      i.files = t.files;
+      i.dispatchEvent(new Event('change'));
+    })()`);
+    await until(t, want, name);
+  };
+  const friend = (t) => choose(t, 'friend.bin', 'w.MockDevice.stock(9).chip()', /Backup file read/);
+  const sum = async (t) => (await text(t, 'inst-backup-info')).match(/SHA-256 ([0-9a-f]{16})/)?.[1];
+  const again = async (query = '') => {
+    const t = await b.another(url + query);
+    assert.equal(await t.evaluate('orpheusInstall.connect()'), 'adfu');
+    return t;
+  };
+  const tick = (t, id) => t.evaluate(`document.getElementById('inst-confirm-${id}').checked = true`);
+  return { b, text, press, choose, friend, sum, again, tick };
+}
+
+// An install that broke off, and what happens then (VER-2, 2027-01-01).
+// Regression: with the site's files replaced by a later release's, "Continue"
+// refused the right backup once the original firmware had run since it was
+// read; the refusal took "Continue" itself away too; and the end of one
+// player's job ended another's.
+async function halfWayPage(server) {
+  const { b, text, press, choose, sum, again, tick } = await stockTabs(server);
+  const TOP = 0x7e0000;
+  const chip = () => b.evaluate(`orpheusInstall.sha(orpheusInstall.mock.chip().subarray(0, ${TOP}))`);
+  const offered = (t) => t.evaluate("!document.getElementById('inst-resume').hidden");
+  const ran = () => b.evaluate(`for (let i = 0; i < 32; i++) orpheusInstall.mock.poke(${TOP} + i * 4096, new Uint8Array(16).fill(Math.random() * 255))`);
+  const later = (seed) => b.evaluate(`(async () => {
+    const w = await import('/install/pkg/orpheus_install_web.js');
+    const ofw = w.mockOfw(${seed}, '0.3.${seed}-demo');
+    orpheusInstall.files.set('orpheus-demo.ofw', ofw);
+    return JSON.parse(w.checkOfw(ofw)).build;
+  })()`);
+  // Breaks off as soon as the firmware is begun.
+  const broken = async () => {
+    const begun = () => b.evaluate('orpheusInstall.sha(orpheusInstall.mock.chip().subarray(0x2000, 0x3000))');
+    const before = await begun();
+    for (let cut = 140; (await begun()) === before; cut += 3) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0)');
+    assert.equal(await b.evaluate('orpheusInstall.mock.booted()'), -1, 'not whole yet');
+  };
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    const original = await chip();
+    await press(b, 'inst-backup', /identical \(stock\)/);
+    await choose(b, 'mine.bin', 'own', /is complete/);
+    const mine = await sum(b);
+    await tick(b, 'first');
+    await tick(b, 'restore');
+
+    await ran();
+    await broken();
+    const build = await later(9);
+    await press(b, 'inst-resume-go', /^Installed/);
+    assert.equal((await b.evaluate('orpheusInstall.mock.booted()')), 0);
+    assert.ok(!(await offered(b)), 'done: nothing to continue');
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    await press(b, 'inst-slots-read', /Slots read/);
+    assert.ok((await text(b, 'inst-slots')).includes(`Slot A: valid, build ${build.slice(0, 12)}`), await text(b, 'inst-slots'));
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+
+    // Broken off while the rest was erased: Orpheus is whole and has been
+    // started. "Continue" wants recovery mode again, and is not lost.
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    for (let cut = 200; (await b.evaluate('orpheusInstall.mock.booted()')) !== 0; cut += 5) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0); orpheusInstall.mock.restart()');
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'orpheus');
+    await press(b, 'inst-resume-go', /not in recovery mode.*Restart into recovery mode/);
+    assert.ok(await offered(b));
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    await press(b, 'inst-resume-go', /^Installed/);
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+
+    // "Continue" on another player: refused, and still there.
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    await ran();
+    await broken();
+    const two = await again('&seed=9');
+    await tick(two, 'first');
+    assert.ok(await offered(two));
+    await press(two, 'inst-resume-go', /this very player/);
+    assert.ok(await offered(two), 'refused, but still offered');
+    assert.equal(await sum(two), mine);
+    // That player's own install from begin to end leaves the first one's.
+    await press(two, 'inst-backup', /identical \(stock\)/);
+    await choose(two, 'theirs.bin', 'own', /is complete/);
+    await press(two, 'inst-first', /^Installed/);
+    assert.ok(await offered(two), "the other player's job stays");
+    two.close();
+
+    // Something else was written: no way on, but the way back, with this backup.
+    await b.evaluate('orpheusInstall.mock.poke(0x300000, new Uint8Array(4096))');
+    await press(b, 'inst-resume-go', /cannot be continued.*"Restore" with the same backup/);
+    assert.ok(await offered(b), 'refused, but still offered');
+    assert.equal(await sum(b), mine);
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+    assert.ok(!(await offered(b)), 'the restore ends the install of this player');
+    assert.equal(await b.evaluate('orpheusInstall.mock.violations()'), 0);
+    console.log("installer page (Chromium): half way: continued with a later release, refused and still offered, Restore with the same backup, another player's job ok");
+  } finally {
+    b.close();
+  }
+}
+
+// The backups that the browser keeps. Regression (VER-2, 2027-01-01): "First
+// install" and "Restore" put the chosen file in the place of the one kept
+// backup before the player had been looked at. With another player's file the
+// step was refused, and the kept backup of this player was gone, in the
+// middle of an install too. The backup of a second player replaced the first
+// one's as well, without a word.
+async function keptBackupsPage(server) {
+  const { b, text, press, choose, friend, sum, again, tick } = await stockTabs(server);
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    await press(b, 'inst-backup', /identical \(stock\).*The file is the one that counts/);
+    await choose(b, 'mine.bin', 'own', /is complete/);
+    const mine = await sum(b);
+
+    for (const id of ['first', 'restore']) {
+      await tick(b, id);
+      await friend(b);
+      await press(b, `inst-${id}`, /this very player/);
+      assert.equal(await sum(b), mine, `${id}: back to this player's backup`);
+      const t = await again();
+      assert.equal(await sum(t), mine, `${id}: still kept`);
+      assert.ok(await t.evaluate("document.getElementById('inst-resume').hidden"), 'nothing was begun');
+      t.close();
+    }
+
+    // In the middle of an install, where it is the way on and the way back.
+    const chip = () => b.evaluate('orpheusInstall.sha(orpheusInstall.mock.chip())');
+    const original = await chip();
+    for (let cut = 140; (await chip()) === original; cut += 5) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0)');
+    for (const id of ['inst-first', 'inst-restore']) {
+      await friend(b);
+      await press(b, id, /this very player/);
+      assert.equal(await sum(b), mine, id);
+      const t = await again();
+      assert.equal(await sum(t), mine, `after an interrupted install, ${id}`);
+      assert.match(await text(t, 'inst-resume-text'), /first install/, 'Continue goes on with the install');
+      t.close();
+    }
+    await press(b, 'inst-resume-go', /^Installed/);
+
+    // Regression (VER-2, 2027-01-01): a file that was cut short, or no
+    // backup at all, was answered with "Backup file read", in green; the
+    // buttons stayed off without a reason, and the good one was let go.
+    for (const [name, bytes, want] of [
+      ['short.bin', 'own.subarray(0, 0x700000)', /short\.bin is not a whole backup: it has 7340032 bytes, a backup has 8388608/],
+      ['empty.bin', 'new Uint8Array(0)', /not a whole backup/],
+      ['song.bin', 'new Uint8Array(0x800000).fill(7)', /not a backup of the original firmware/],
+      ['late.bin', 'orpheusInstall.mock.chip()', /Orpheus was installed already/],
+    ]) {
+      await choose(b, name, bytes, want);
+      assert.equal(await sum(b), mine, `${name}: the good one stays chosen`);
+    }
+
+    // A second player: both are kept, and each can be had as a file again.
+    const two = await again('&seed=9');
+    await press(two, 'inst-backup', /identical \(stock\)/);
+    const other = await sum(two);
+    assert.notEqual(other, mine);
+    const three = await again();
+    const list = await text(three, 'inst-kept-list');
+    assert.ok(list.includes(mine) && list.includes(other), list);
+    assert.equal(await sum(three), undefined, 'with two players the page does not guess');
+    await three.shot(join(ROOT, 'target/orpheus/install-demo-kept.png'));
+    await three.evaluate(`[...document.querySelectorAll('#inst-kept-list p')].find((p) => p.textContent.includes('${mine}')).querySelectorAll('button').forEach((b) => b.click())`);
+    assert.equal(await sum(three), mine);
+    assert.match(await text(three, 'inst-download'), new RegExp(`-${mine.slice(0, 8)}\\.bin`));
+    await choose(three, 'again.bin', 'own', /is complete/);
+
+    // What the page of 0.1.0 had kept, in the middle of an install.
+    await three.evaluate(`new Promise((ok, bad) => {
+      const r = indexedDB.open('orpheus-install', 1);
+      r.onsuccess = () => {
+        const t = r.result.transaction('kv', 'readwrite');
+        const s = t.objectStore('kv');
+        const all = s.getAll(IDBKeyRange.bound('kept:', 'kept:z'));
+        all.onsuccess = () => {
+          s.clear();
+          s.put(all.result.find((x) => x.sha.startsWith('${mine}')), 'backup');
+          s.put({ flow: 'first', date: 1 }, 'job');
+        };
+        t.oncomplete = () => { r.result.close(); ok(); };
+        t.onerror = () => bad(t.error);
+      };
+    })`);
+    const old = await again();
+    assert.equal(await sum(old), mine);
+    assert.ok((await text(old, 'inst-kept-list')).includes(mine));
+    await tick(old, 'first');
+    await press(old, 'inst-resume-go', /^Installed/);
+    console.log('installer page (Chromium): backups kept: another player\'s file, an interrupted install, two players, the store of 0.1.0 ok');
+  } finally {
+    b.close();
+  }
+}
+
+// The page as visitors get it, without a player: what it says and offers
+// with the site's release files, or without any.
+async function releasePage(server) {
+  const file = join(site, 'release/manifest.json');
+  const release = existsSync(file) ? JSON.parse(readFileSync(file)) : null;
+  const b = await browser(`http://127.0.0.1:${server.address().port}/install.html?hil`, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
+  try {
+    const text = await b.evaluate("document.getElementById('inst-release').textContent");
+    if (release) assert.ok(text.includes(release.version), text);
+    else assert.match(text, /No release is published here yet/);
+    const tools = await b.evaluate("[...document.querySelectorAll('#inst-tools a')].map((a) => a.download)");
+    assert.deepEqual(tools, Object.keys(release?.files || {}).filter((n) => n.startsWith('orpheus-recovery-')));
+    const on = await b.evaluate("[...document.querySelectorAll('#install section button')].filter((b) => !b.disabled).map((b) => b.id)");
+    assert.deepEqual(on, [], 'nothing to press without a player');
+    console.log(`installer page (Chromium, ${release ? `release ${release.version}` : 'no release'}): ok`);
+  } finally {
+    b.close();
+  }
+}
+
+// The page's own steps on a simulated player with its original firmware, as
+// a visitor takes them: nothing can be written before the saved backup file
+// was read again and the step confirmed; an install that breaks off goes on
+// with Continue, in the same page and after a reload; the restore gives the
+// first chip back; a second tab is turned away.
+async function stockPage(server) {
+  const url = `http://127.0.0.1:${server.address().port}/install.html?demo=stock&hil`;
+  const b = await browser(url, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
+  const steps = (b) => {
+    const status = () => b.evaluate("document.getElementById('inst-status').textContent");
+    return {
+      status,
+      disabled: (id) => b.evaluate(`document.getElementById('${id}').disabled`),
+      hidden: (id) => b.evaluate(`document.getElementById('${id}').hidden`),
+      tick: (id) => b.evaluate(`document.getElementById('${id}').checked = true`),
+      chip: () => b.evaluate('orpheusInstall.sha(orpheusInstall.mock.chip().subarray(0, 0x7e0000))'),
+      // Press a button and wait for the text the step ends with.
+      press: async (id, want) => {
+        assert.ok(!(await b.evaluate(`document.getElementById('${id}').disabled`)), `${id} is off`);
+        await b.evaluate(`document.getElementById('${id}').click()`);
+        const t0 = Date.now();
+        while (!want.test(await status())) {
+          if (Date.now() - t0 > 60000) throw new Error(`${id}: ${await status()}`);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      },
+      // Choose the downloaded file, `damage`d or not.
+      choose: (damage) => b.evaluate(`(async () => {
+        const a = document.querySelector('#inst-download a');
+        const d = new Uint8Array(await (await fetch(a.href)).arrayBuffer());
+        if (${damage}) d[0x300000] ^= 1;
+        const t = new DataTransfer();
+        t.items.add(new File([d], a.download));
+        const i = document.getElementById('inst-backup-file');
+        i.files = t.files;
+        i.dispatchEvent(new Event('change'));
+        await new Promise((r) => setTimeout(r, 1500));
+      })()`),
+    };
+  };
+  const p = steps(b);
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    const original = await p.chip();
+    assert.ok((await p.disabled('inst-first')) && (await p.disabled('inst-update')), 'no install without a backup');
+    await p.press('inst-reinstall', /not installed.*First install/);
+
+    // Two tabs: while one works the other does not start.
+    const q = await b.another(url);
+    const second = steps(q);
+    await b.evaluate("document.getElementById('inst-backup').click()");
+    await second.press('inst-slots-read', /another tab/);
+    const t0 = Date.now();
+    while (!/identical \(stock\)/.test(await p.status())) {
+      if (Date.now() - t0 > 60000) throw new Error(await p.status());
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await second.press('inst-slots-read', /Slots read/);
+    // Regression (REL-1, 2026-12-30): every step switched this button on
+    // again, whatever the slots held.
+    assert.ok(await second.disabled('inst-switch'), 'no other firmware to start');
+
+    assert.ok((await p.disabled('inst-first')) && (await p.disabled('inst-restore')), 'not before the file was read again');
+    await p.choose(true);
+    assert.match(await p.status(), /damaged/);
+    assert.ok(await p.disabled('inst-first'), 'a damaged file does not count');
+    await p.choose(false);
+    assert.match(await p.status(), /is complete/);
+    await p.press('inst-first', /not confirmed/);
+    await p.press('inst-restore', /not confirmed/);
+    assert.equal(await p.chip(), original, 'nothing written so far');
+
+    // The cable comes out in the middle.
+    await p.tick('inst-confirm-first');
+    assert.ok(await p.hidden('inst-resume'));
+    for (let cut = 200; (await p.chip()) === original; cut += 200) {
+      await b.evaluate(`document.getElementById('inst-status').textContent = ''; orpheusInstall.mock.failCall(${cut})`);
+      await p.press('inst-first', /failed.*Continue/);
+    }
+    for (let i = 0; i < 50 && (await p.hidden('inst-resume')); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(!(await p.hidden('inst-resume')), 'Continue is offered at once');
+    // The browser is opened again: backup and job are still there.
+    const later = steps(await b.another(url));
+    assert.ok(!(await later.hidden('inst-resume')));
+    await later.press('inst-resume-go', /not confirmed/);
+    await b.evaluate('orpheusInstall.mock.failCall(0)');
+    await p.press('inst-resume-go', /^Installed/);
+    assert.ok(await p.hidden('inst-resume'));
+    const png = join(ROOT, 'target/orpheus/install-demo-stock.png');
+    await b.shot(png);
+
+    // And back.
+    await b.evaluate('orpheusInstall.mock.toRecovery(); orpheusInstall.connect()');
+    await p.tick('inst-confirm-restore');
+    await p.press('inst-restore', /^Restored/);
+    assert.equal(await p.chip(), original, 'the first chip, byte for byte');
+    assert.equal(await b.evaluate('orpheusInstall.mock.violations()'), 0);
+    console.log(`installer page (demo from the original firmware, Chromium): backup, two tabs, interrupted first install, Continue, restore ok; screenshot ${png}`);
+  } finally {
+    b.close();
   }
 }
 

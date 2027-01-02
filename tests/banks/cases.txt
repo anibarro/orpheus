@@ -1,0 +1,37 @@
+# name | script to the screen | script that is counted (tests/banks/frames.py)
+blocks | set:gameseed=7 goto:Blocks wait:100 expect-screen:Blocks | wait:3000
+bricks | set:gameseed=7 goto:Bricks wait:100 expect-screen:Bricks press:ok release:ok | wait:2000
+salvo | set:gameseed=7 goto:Salvo wait:100 expect-screen:Salvo | press:ok release:ok wait:1500
+# Solitaire counts too high: `Board::stuck` is inlined into code of the same bank
+# in the firmware, and its calls of `legal` (350 a frame) are no changes.
+solitaire | set:gameseed=7 goto:Solitaire wait:100 | next wait:30 next wait:30 next wait:30 next wait:30
+tiles | set:gameseed=7 goto:Game4096 wait:100 | left wait:300 down wait:300 right wait:300
+gamelist | set:games=on goto:Games wait:100 | down wait:50 down wait:50 up wait:50 up wait:50
+booklist | set:books=on goto:Books wait:50 | down wait:50 up wait:50 down wait:50 up wait:50
+reader | set:books=on goto:Books wait:50 down ok wait:50 expect-screen:Reader | next wait:50 next wait:50 next wait:50 next wait:50
+pictures | next*5 ok wait:100 expect-screen:Pictures ok wait:300 | next wait:500 prev wait:500
+# `photos`: the card's pictures are decoded; build the simulator with
+#   --config 'profile.dev.package.orpheus-img.opt-level=3' --config 'profile.dev.package.orpheus-fs.opt-level=3'
+# or these four take very long.
+grid | set:photocard=1 next*5 ok wait:1500 expect-screen:Pictures | next wait:50 down wait:50 down wait:50 down wait:50 up wait:50
+viewer | set:photocard=1 next*5 ok wait:1500 next*2 ok wait:500 expect-screen:PictureViewer | wait:1000
+pan | set:photocard=1 next*5 ok wait:1500 next*2 ok wait:500 expect-screen:PictureViewer ok wait:400 ok wait:1500 | next wait:300 down wait:300 next wait:300 up wait:300
+wallhome | set:photocard=1 set:wallpaper=/Pictures/Lake.bmp set:0x0306=1 goto:Home wait:300 | next wait:100 down wait:100 prev wait:100 up wait:100
+clocks | goto:Stopwatch wait:100 | wait:3000
+home | goto:Home wait:100 | down wait:50 up wait:50 down wait:50 up wait:50
+nowplaying | set:queue=kino goto:NowPlaying wait:100 | wait:3000
+auth | goto:Authenticator wait:100 | down wait:300 up wait:300
+drive | goto:UsbDrive wait:100 | wait:3000
+steps | goto:Steps wait:100 | wait:3000
+bluetooth | goto:Bluetooth wait:100 | down wait:50 down wait:50 up wait:50
+quickpanel | goto:Home wait:100 goto:QuickPanel wait:50 | down wait:50 down wait:50 up wait:50
+settings | goto:Settings wait:100 | down wait:50 down wait:50 up wait:50
+files | goto:Files wait:100 | down wait:50 down wait:50 up wait:50
+radio | goto:Radio wait:300 expect-screen:Radio | next wait:500 prev wait:500
+recorder | goto:Recorder wait:300 expect-screen:Recorder | press:ok release:ok wait:2000
+# Feature `seq` (off by default: build the firmware with it).
+seqlist | set:seq=on set:seqdemo=1 set:seqsong=1 goto:Sequencer wait:100 expect-screen:Sequencer | down wait:50 down wait:50 up wait:50 up wait:50
+seqgrid | set:seq=on set:seqsong=1 goto:Sequencer wait:50 down ok wait:100 expect-screen:SeqGrid | next wait:50 down wait:50 ok wait:50 up wait:50
+seqplaying | set:seq=on set:seqsong=1 goto:Sequencer wait:50 down ok wait:100 expect-screen:SeqGrid menu ok wait:300 | wait:2000
+seqkeys | set:seq=on set:seqsong=1 goto:Sequencer wait:50 down ok wait:100 expect-screen:SeqGrid down*8 menu down*10 ok wait:100 expect-screen:SeqKeys | next wait:50 next wait:50 up wait:50 down wait:50
+seqtransport | set:seq=on set:seqsong=1 goto:Sequencer wait:50 down ok wait:100 expect-screen:SeqGrid menu down ok wait:100 expect-screen:SeqTransport | down wait:50 next wait:50 down wait:50 up wait:50

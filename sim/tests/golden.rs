@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use orpheus_sim::keyboard::{type_base32, type_text};
 use orpheus_sim::{AppSim, DemoSim, Shot, png_bytes};
 
 const THEMES: [&str; 2] = ["dark", "light"];
@@ -98,6 +99,38 @@ fn run_case(script: &str) -> Vec<Shot> {
     r.unwrap_or_else(|e| panic!("script `{script}`: {e:#}"))
 }
 
+/// TXT-1: Rename… and New folder… in Files: the name typed, a name that is
+/// taken, why a folder of the player's keeps its name, the question for a
+/// song that playlists may name.
+fn names_cases(add: &mut dyn FnMut(String, String)) {
+    let new = "next ok wait:100 menu down*7 ok wait:200 expect-screen:Names";
+    let song = "next ok down*2 ok down*2 ok ok wait:100 menu down*6 ok wait:200 expect-screen:Names";
+    let journeys = [
+        ("names_new", format!("{new} {}", type_text("demo"))),
+        ("names_taken", format!("{new} {} hold:ok wait:100 expect-screen:Names", type_text("music"))),
+        ("names_rename", song.to_string()),
+        ("names_playlists", format!("{song} {} hold:ok wait:100", type_text("x"))),
+        (
+            "names_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*5 ok wait:100 expect-screen:Names".into(),
+        ),
+        (
+            "names_new_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*4 ok wait:100 ok wait:100 \
+             expect-screen:Names"
+                .into(),
+        ),
+        ("names_stays", "next ok wait:100 menu down*6 ok wait:200 expect-screen:Files".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in &journeys {
+                add(format!("{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+}
+
 /// UI-3 / UI-4: Files, text viewer, Music root, Now Playing views,
 /// equaliser. `{album}` is the script's album (`set:queue=`), `{artist}`
 /// the rows down to its artist folder in /Music, `{book}` the rows down to
@@ -112,19 +145,19 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_big_sorted", "next ok down*2 ok ok wait:600 down*3 wait:100"),
         ("files_letter", "next ok down*2 ok ok wait:600 press:next wait:700"),
         ("files_menu", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu"),
-        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
-        ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*4 ok"),
-        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
-        ("files_hidden", "next ok menu down*4 ok menu wait:100"),
+        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*9 ok"),
+        ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
+        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_hidden", "next ok menu down*9 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
-        ("files_notice", "next ok wait:100 down*7 ok expect-screen:Notice"),
+        ("files_notice", "goto:UsbDrive down*2 ok wait:100 down*6 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),
         ("text", "next ok ok wait:100 down*{book} ok wait:200 expect-screen:TextViewer"),
         ("text_page", "next ok ok wait:100 down*{book} ok wait:200 next wait:200 next wait:200"),
         ("music", "ok wait:100 expect-screen:Music"),
         ("music_playing", "set:queue={album} ok wait:100"),
         ("music_resume", "set:0x0204=0 set:resume=1 ok wait:100"),
-        ("music_folders", "ok down*8 ok wait:100 expect-screen:Folders"),
+        ("music_folders", "ok down*7 ok wait:100 expect-screen:Folders"),
         ("bookmarks", "set:queue={album} set:pos=61000 set:bookmark=1 ok down*10 ok wait:100"),
         ("np", "set:queue={album} set:track=1 set:pos=47000 goto:NowPlaying wait:100"),
         ("np_paused", "set:queue={album} set:track=1 set:pos=47000 goto:NowPlaying ok wait:100"),
@@ -140,13 +173,24 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             "np_lyrics",
             "set:0x0d03=2 set:queue={album} set:track={lyr} set:pos=25000 goto:NowPlaying wait:100",
         ),
+        (
+            "np_lyrics_plain",
+            "set:0x0d03=2 set:queue=lyrics set:track=0 set:pos=70000 goto:NowPlaying wait:200",
+        ),
+        (
+            "np_lyrics_long",
+            "set:0x0d03=2 set:queue=lyrics set:track=1 set:pos=125000 goto:NowPlaying wait:200",
+        ),
         ("np_upnext", "set:0x0d03=3 set:queue={album} goto:NowPlaying wait:100 down"),
+        ("np_upnext_file", "set:0x0d03=3 set:queue={album} goto:NowPlaying wait:100 down menu ok wait:100"),
         // MIDI-1: a karaoke file's lyrics in Now Playing (the demo songs are
         // written to /Music/MIDI by `set:queue=midi`; Hill Song is track 1).
         ("np_kar_lyrics", "set:0x0d03=2 set:queue=midi set:track=1 set:pos=8200 goto:NowPlaying wait:100"),
         ("np_details", "set:0x0d03=4 set:queue={album} set:track=1 goto:NowPlaying wait:100"),
         ("np_levels", "set:0x0d03=5 set:queue={album} set:pos=12000 goto:NowPlaying wait:100"),
         ("np_menu", "set:queue={album} goto:NowPlaying wait:100 menu"),
+        // Scrolled to Speed (AU-6).
+        ("np_menu_speed", "set:0x0206=6 set:queue={album} goto:NowPlaying wait:100 menu down*6"),
         ("np_idle", "goto:NowPlaying wait:100"),
         ("eq", "set:queue={album} goto:Equaliser wait:100"),
         ("eq_custom", "set:queue={album} goto:Equaliser up*3 next up*2 next down*2 wait:100"),
@@ -167,8 +211,11 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             }
         }
     }
+    names_cases(add);
     pictures_cases(add);
+    photos_cases(add);
     library_cases(add);
+    playlist_cases(add);
     bluetooth_cases(add);
     radio_cases(add);
     tape_cases(add);
@@ -180,6 +227,127 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     games_cases(add);
     books_cases(add);
     seq_cases(add);
+    ir_cases(add);
+    sound_card_cases(add);
+    remote_cases(add);
+}
+
+/// UAC-4: the USB sound card with the simulator's computer
+/// (`sim/src/soundcard.rs`): the choice, the notice, waiting, idle, in use
+/// both ways, 24 bits, muted, a headset connected, gaps, its menus, the
+/// question at Back, Settings › USB.
+fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
+    let open = |pc: &str| {
+        format!(
+            "set:0x1405=1 set:uachost={pc} goto:SoundCard wait:50 set:usb=host wait:200 expect-screen:SoundCard"
+        )
+    };
+    let journeys: &[(&str, String)] = &[
+        ("choose", "set:usb=host wait:100 expect-screen:UsbConnect down*4".into()),
+        ("notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        ("no_input", format!("set:0x1401=3 {}", open("both"))),
+        ("waiting", "set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
+        ("ready", open("ready")),
+        ("failed", "set:uacbroken=1 set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
+        ("asleep", open("asleep")),
+        ("play", format!("set:uacformat=44100/24 {}", open("play"))),
+        ("both", format!("set:uacvolume=-12 {}", open("both"))),
+        ("muted", format!("set:uacmute=1 set:0x1401=1 {} menu down*2 ok wait:100", open("both"))),
+        ("headset", format!("set:bt=streaming set:0x1401=2 {}", open("both"))),
+        ("gaps", format!("set:uacgaps=3 set:0x1403=1 {}", open("both"))),
+        ("volume", format!("{} vol-", open("both"))),
+        ("menu", format!("{} menu", open("both"))),
+        ("menu_gain", format!("{} menu down*3 ok", open("both"))),
+        ("menu_source", format!("{} menu down*4 ok", open("both"))),
+        ("stop_ask", format!("{} back", open("both"))),
+        ("settings", "prev ok down*8 ok wait:50 down*6".into()),
+    ];
+    // The microphone's icon: every place of the status bar taken, a full
+    // screen, a menu over the screen.
+    let everything = "set:bt=connected set:charge=charging set:0x0d32=1";
+    for t in ["dark", "light", "amber"] {
+        for (name, then) in
+            [("home", "goto:Home wait:100"), ("charging", "goto:Charging wait:100"), ("menu", "menu wait:50")]
+        {
+            add(
+                format!("soundcard_mic_{name}_{t}"),
+                format!("@apps theme:{t} {everything} {} {then}", open("record")),
+            );
+        }
+    }
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in journeys {
+                add(format!("soundcard_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+    add("soundcard_both_amber".into(), format!("@apps theme:amber {}", open("both")));
+    add("soundcard_notice_amber".into(), "@apps theme:amber goto:SoundCard wait:50".into());
+    for size in [1, 2] {
+        add(
+            format!("soundcard_both_text{size}"),
+            format!("@apps theme:dark set:0x1001={size} {}", open("both")),
+        );
+        add(
+            format!("soundcard_notice_text{size}"),
+            format!("@apps theme:dark set:0x1001={size} goto:SoundCard wait:50"),
+        );
+    }
+}
+
+/// UI-6b presenter remote with the fake computer (`sim/src/remote.rs`):
+/// the ways to a computer, the show with its timer and slides, what is
+/// said when the keys do not arrive, the Custom program's keys.
+fn remote_cases(add: &mut dyn FnMut(String, String)) {
+    let open = |set: &str| {
+        format!("set:0x0901=1 set:usb=host wait:100 {set} goto:Remote ok wait:600 expect-screen:Present")
+    };
+    let show = "ok next*11 wait:754000";
+    let journeys: &[(&str, String)] = &[
+        ("bluetooth", "goto:Bluetooth up".into()),
+        ("connect", "goto:Remote wait:50".into()),
+        ("connected", format!("{} back wait:50 down*4", open("set:0x1501=9 set:0x1502=1"))),
+        ("not_yet", "goto:Remote down ok wait:50".into()),
+        ("idle", open("")),
+        ("black", format!("{} ok next*2 down", open(""))),
+        ("countdown", format!("{} ok next*3", open("set:0x1502=1"))),
+        ("media", open("set:0x1501=8")),
+        ("lost", format!("{} ok next set:usb=off wait:100", open(""))),
+        ("asleep", format!("{} ok set:remotepc=asleep wait:100", open(""))),
+        ("menu", format!("{} menu", open("set:0x1502=1"))),
+        ("leave_ask", format!("{} ok back wait:50", open(""))),
+        ("keys", "goto:RemoteKeys wait:50".into()),
+        ("key", "goto:RemoteKeys wait:50 down*3 ok wait:50 expect-screen:RemoteKey".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in journeys {
+                add(format!("remote_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+    let timed = open("set:0x1502=1 set:0x1503=0 set:0x1504=1");
+    for t in ["dark", "light", "amber", "contrast-dark", "contrast-light"] {
+        for (name, script) in [
+            ("show", format!("{} {show}", open(""))),
+            ("nearly_over", format!("{timed} ok next*7 wait:200000")),
+            ("over", format!("{timed} ok next*9 wait:330000")),
+        ] {
+            add(format!("remote_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    add(
+        "remote_taken_dark".into(),
+        format!("@apps set:0x1405=1 {} goto:SoundCard wait:50 goto:Present wait:50", open("")),
+    );
+    // Ninety minutes and more, a three-digit slide.
+    add("remote_hours_dark".into(), format!("@apps {} ok next*110 wait:5405000", open("set:0x1501=4")));
+    for size in [1, 2] {
+        for (name, script) in [("connect", "goto:Remote wait:50".into()), ("idle", open(""))] {
+            add(format!("remote_{name}_text{size}"), format!("@apps theme:dark set:0x1001={size} {script}"));
+        }
+    }
 }
 
 /// M17 Sequencer (SEQ-1): the project list, the grid (empty, the demo
@@ -222,6 +390,101 @@ fn seq_cases(add: &mut dyn FnMut(String, String)) {
         add(format!("seq_{name}_amber"), format!("@apps theme:amber {script}"));
     }
     seq2_cases(add);
+    jack_cases(add);
+}
+
+/// M18 Jack tools (JACK-1, JACK-3; 05 §7.17, §7.19): the list of tools,
+/// the signal generator's readouts (one frequency, a range, noise, two
+/// channels), its settings pages, presets and dialogs, the peripheral
+/// profiles of `docs/hardware/profiles/` (`set:profiles=demo`) and a
+/// profile with a mistake. `set:0x121D=1`: the note about USB was seen.
+fn jack_cases(add: &mut dyn FnMut(String, String)) {
+    let gen_ = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator";
+    let list =
+        "set:jack=on set:0x121D=1 set:profiles=demo goto:JackTools down ok wait:50 expect-screen:Peripherals";
+    let open = |n: usize| format!("{list} down*{n} ok wait:50 expect-screen:Peripheral");
+    for t in THEMES {
+        for (name, script) in [
+            ("home", "set:jack=on prev*2".to_string()),
+            ("tools", "set:jack=on goto:JackTools wait:50 expect-screen:JackTools".into()),
+            ("ground", "set:jack=on goto:JackTools ok wait:50".into()),
+            ("gen", gen_.into()),
+            ("gen_playing", format!("{gen_} next ok wait:3100")),
+            ("gen_sweep", format!("{gen_} set:0x1201=7 next*2 up")),
+            ("gen_two", format!("{gen_} set:0x1205=3 set:0x1206=2 set:0x1207=440 set:0x1208=51 next*3")),
+            ("gen_loud", format!("{gen_} set:0x1204=0 ok wait:50")),
+            ("gen_menu", format!("{gen_} menu")),
+            ("page_signal", format!("{gen_} menu down ok expect-screen:JackSettings down*2 next*5")),
+            ("page_sweep", format!("{gen_} menu down*3 ok expect-screen:JackSettings down*5")),
+            ("page_output", format!("{gen_} menu down*4 ok expect-screen:JackSettings")),
+            ("presets", format!("{gen_} menu ok wait:50 expect-screen:JackPresets up*2")),
+            ("profiles", list.into()),
+            ("camera", open(0)),
+            ("camera_running", format!("{} down*3 ok wait:50 next ok wait:12500", open(0))),
+            ("servo", format!("{} next*3 ok wait:50 next ok wait:500", open(4))),
+            (
+                "profile_wrong",
+                String::from(
+                    "set:jack=on set:0x121D=1 set:profile=name_Test|level_-6|buton_~A~ goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral",
+                ),
+            ),
+        ] {
+            add(format!("jack_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    add("jack_gen_amber".into(), format!("@apps theme:amber {gen_}"));
+    add(
+        "jack_status_music".into(),
+        format!("@apps set:queue=takk set:track=1 {gen_} ok wait:200 menu down ok"),
+    );
+}
+
+/// M18 IR remote (JACK-2, 05 §7.18): the remotes (with and without files on
+/// the card), a remote as a grid of two and three columns and as a list,
+/// scrolled, sending, its menu, a macro, a carrier too high, a file with
+/// lines left out, empty and filled favourites, the search stopped, running
+/// and saved, a setting's choice, the output taken by the music. Large text for the grid. Strings are
+/// English until the packs have them.
+fn ir_cases(add: &mut dyn FnMut(String, String)) {
+    let list = "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList";
+    let room = format!("{list} down*4 ok wait:50 expect-screen:IrRemote");
+    let samsung = "goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".to_string();
+    let search = "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch";
+    let journeys: &[(&str, String)] = &[
+        ("list", list.into()),
+        ("list_built_in", format!("{list} down*7")),
+        ("list_no_files", "goto:JackTools down*2 ok wait:50".into()),
+        ("grid", samsung.clone()),
+        ("grid_sending", format!("{samsung} next press:ok wait:60")),
+        ("grid_scrolled", format!("{samsung} down*8 ok wait:300")),
+        ("room", room.clone()),
+        ("room_macro", format!("{room} down*2 next ok wait:700")),
+        ("room_too_high", format!("{room} down*3 next ok wait:50")),
+        ("menu", format!("{samsung} menu")),
+        ("as_list", format!("set:0x1302=1 {room} down*3")),
+        ("lirc", format!("{list} down*2 ok wait:50 down ok wait:300")),
+        ("favourites_empty", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("added", format!("{samsung} menu ok wait:50")),
+        (
+            "favourites",
+            format!("{samsung} menu ok wait:50 down menu ok wait:2500 back wait:50 up*2 ok wait:50"),
+        ),
+        ("search", search.into()),
+        ("search_running", format!("{search} next ok wait:3000")),
+        ("search_menu", format!("{search} menu")),
+        ("view", format!("{samsung} menu down ok wait:50 expect-screen:Choice")),
+        ("large_grid", format!("set:0x1001=1 {samsung}")),
+        ("lost", format!("{samsung} set:queue=takk wait:300")),
+    ];
+    for t in ["dark", "light"] {
+        for (name, script) in journeys {
+            add(format!("ir_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    for name in ["grid", "search"] {
+        let script = &journeys.iter().find(|(n, _)| *n == name).expect("journey").1;
+        add(format!("ir_{name}_amber"), format!("@apps theme:amber {script}"));
+    }
 }
 
 /// M17 Sequencer, SEQ-2: the demo song "Tram Lights" (`set:seqsong=1`:
@@ -258,6 +521,8 @@ fn seq2_cases(add: &mut dyn FnMut(String, String)) {
         ("settings", settings.into()),
         ("settings_choice", format!("{settings} ok wait:50")),
         ("exported", format!("{song} menu down*11 ok down*3 ok wait:100")),
+        ("exporting", format!("{song} set:seqlate=on menu down*11 ok down*2 ok wait:400")),
+        ("thinned", format!("{song} menu ok wait:50 set:seqthin=2 wait:300")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {
@@ -288,7 +553,7 @@ fn books_cases(add: &mut dyn FnMut(String, String)) {
         ("library_searching", "set:books=on set:booksteps=12 goto:Books wait:10".into()),
         ("library_menu", format!("{lib} menu")),
         ("library_progress", format!("{} next next back wait:50 down*2", open(0))),
-        ("preparing", format!("{lib} down*4 set:booksteps=3 ok")),
+        ("preparing", format!("{lib} down*4 set:booksteps=8 ok")),
         ("alice", open(0)),
         ("alice_page2", format!("{} next wait:50", open(0))),
         ("alice_line_down", format!("{} next wait:50 down down wait:50", open(0))),
@@ -347,6 +612,24 @@ fn books_cases(add: &mut dyn FnMut(String, String)) {
         ("goto_set", format!("{} ok wait:50 down*3 ok up*7 next*2", open(4))),
         ("goto_done", format!("{} ok wait:50 down*3 ok next*5 ok wait:50 expect-screen:Reader", open(4))),
         ("quick_menu", format!("{} menu", open(4))),
+        // BOOK-3: read aloud, the sentence marked.
+        ("read_aloud", format!("{} menu up ok wait:1500", open(0))),
+        ("read_aloud_across", format!("{} menu up ok wait:500 next*3 wait:1500", open(1))),
+        ("read_aloud_paused", format!("{} menu up ok wait:500 next ok wait:200", open(3))),
+        (
+            "read_aloud_sepia",
+            format!("set:0x0f05=3 set:0x0f04=1 {} menu up ok wait:300 next wait:300", open(1)),
+        ),
+        (
+            "read_aloud_large",
+            format!("set:0x0f01=2 set:0x0f05=2 {} menu up ok wait:300 next wait:300", open(0)),
+        ),
+        ("read_aloud_menu", format!("{} menu up ok wait:300 hold:ok wait:50 up*2 wait:50", open(1))),
+        ("read_aloud_quick", format!("{} menu up ok wait:300 menu up", open(1))),
+        ("read_aloud_rate", format!("{} ok wait:50 up*3 ok expect-screen:Slider", open(1))),
+        ("read_aloud_rate_set", format!("{} ok wait:50 up*3 ok next*6 expect-screen:Slider", open(1))),
+        ("read_aloud_voice", format!("{} ok wait:50 up*2 ok expect-screen:Choice", open(1))),
+        ("read_aloud_russian", format!("{} menu up ok wait:200", open(4))),
         ("find_in_card", format!("set:0x0f07=1 {lib} wait:50 down*5")),
         ("find_in_menu", format!("{lib} menu down ok")),
         ("find_in_chosen", format!("{lib} menu down ok down ok back back wait:50 down*4")),
@@ -505,6 +788,10 @@ fn games_cases(add: &mut dyn FnMut(String, String)) {
         ("list_bricks", format!("{list} down*4")),
         ("bricks_help", format!("{bricks} back down*3 ok expect-screen:GameHelp")),
         ("bricks_help_end", format!("{bricks} back down*3 ok down*40")),
+        // GAME-SND: the sounds every game shares.
+        ("sounds", format!("{play} back down*4 ok expect-screen:GameSettings")),
+        ("sounds_volume", format!("{play} back down*4 ok down ok expect-screen:Choice")),
+        ("sounds_changed", format!("set:0x0ec1=0 set:0x0ec2=2 set:0x0ec3=1 {play} back down*4 ok down")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {
@@ -559,6 +846,7 @@ fn drive_cases(add: &mut dyn FnMut(String, String)) {
         ("writing", format!("set:drivehost=1 set:drivewrite=8 {test} up ok down ok wait:3000")),
         ("stop_ask", format!("set:drivehost=1 set:drivewrite=8 {test} up ok down ok wait:3000 back")),
         ("fragmented", format!("{app} down ok wait:100 ok ok wait:100")),
+        ("recent", format!("{iso} ok wait:500 back wait:100 back wait:100 down*3")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -615,6 +903,7 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
         ("no_file", format!("set:vault=empty {app} menu ok wait:100")),
         ("provision", format!("{open} set:provision=demo wait:50")),
         ("change_pin", format!("{open} menu down*4 ok")),
+        ("change_pin_new", format!("{open} menu down*4 ok ok next ok next ok down next ok hold:ok wait:200")),
         ("wipe", format!("{open} menu down*6 ok")),
         ("damaged", format!("set:vault=damaged {app}")),
     ];
@@ -625,6 +914,7 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
             }
         }
     }
+    auth_entry_cases(add);
     // Time check at Time zone +01:00: UTC is an hour behind the clock (DOC-2).
     add(
         "auth_time_check_tz_dark_latin".into(),
@@ -637,19 +927,123 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
     add("auth_usb_settings_dark_latin".into(), "@apps prev ok down*8 ok down*5".into());
 }
 
+/// OTP-2b: the typed parts of the Authenticator (`set:otpentry=on`): the
+/// on-screen keyboard in its layers, a masked field with and without the
+/// last character, the form, the code before saving, passphrases, the
+/// messages. Only RFC 6238's test secret and a made-up passphrase.
+fn auth_entry_cases(add: &mut dyn FnMut(String, String)) {
+    let app = "set:otpentry=on goto:Authenticator wait:100 expect-screen:Authenticator";
+    let secret = type_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    let open = format!("set:vault=unlocked {app}");
+    let add_ = format!("{open} menu down ok wait:50");
+    let site = format!("{add_} {}", type_text("Example"));
+    let account = format!("{site} hold:ok wait:50 {}", type_text("alice@example.org"));
+    let to_secret = format!("{account} hold:ok wait:50");
+    let form = format!("{to_secret} {secret} hold:ok wait:50");
+    let locked = format!("set:vault=phrase-locked {app}");
+    let phrase = type_text("correct horse battery");
+    let journeys: &[(&str, String)] = &[
+        ("setup", app.into()),
+        ("menu", format!("{open} down menu")),
+        ("menu_end", format!("{open} down menu down*9")),
+        ("site_empty", add_.clone()),
+        ("site", format!("{site} wait:1100")),
+        ("account_long", account.clone()),
+        ("shift", format!("{add_} down*3 ok up*3")),
+        ("shift_lock", format!("{add_} down*3 ok ok")),
+        ("caret", format!("{site} down*3 next*3 ok ok")),
+        ("numbers", format!("{add_} menu down next*3")),
+        ("symbols", format!("{add_} menu menu down*2")),
+        ("full", format!("{add_} {} ok", type_text(&"m".repeat(32)))),
+        ("no_name", format!("{add_} hold:ok wait:50 hold:ok wait:50")),
+        ("secret_empty", to_secret.clone()),
+        ("secret_shown", format!("{to_secret} {} down next*3 press:ok release:ok", type_base32("GEZD"))),
+        ("secret_masked", format!("{to_secret} {} wait:1100", type_base32("GEZDGNBV"))),
+        ("secret_partial", format!("{to_secret} {} hold:ok wait:50", type_base32("GEZ"))),
+        ("form", form.clone()),
+        ("form_end", format!("{form} up")),
+        ("form_hotp", format!("{form} down*3 ok wait:50")),
+        ("form_part", format!("{site} hold:ok wait:50 back wait:50 up")),
+        ("check", format!("{form} up ok wait:50")),
+        ("check_hotp", format!("{form} down*3 ok up*4 ok wait:50")),
+        ("check_no_clock", format!("set:clockvalid=0 {form} up ok wait:50")),
+        ("saved", format!("{form} up ok wait:50 ok wait:100")),
+        ("rename", format!("{open} down*3 menu down*4 ok wait:50")),
+        ("discard", format!("{site} down*3 prev*2 ok wait:50")),
+        ("phrase_locked", locked.clone()),
+        ("phrase_typed", format!("{locked} {phrase} wait:1100")),
+        ("phrase_wrong", format!("{locked} ok hold:ok wait:200")),
+        ("phrase_backoff", format!("{locked} set:wrongpin=4 wait:50")),
+        ("phrase_unlocking", format!("{locked} {phrase} press:ok wait:510")),
+        ("phrase_new", format!("{app} next ok wait:50")),
+        ("phrase_short", format!("{app} next ok wait:50 ok*3 hold:ok wait:50")),
+        ("phrase_simple", format!("{app} next ok wait:50 ok*12 hold:ok wait:50")),
+        ("phrase_again", format!("{app} next ok wait:50 {phrase} hold:ok wait:50")),
+        ("phrase_differ", format!("{app} next ok wait:50 {phrase} hold:ok wait:50 ok hold:ok wait:50")),
+        ("phrase_menu_end", format!("set:vault=phrase {app} down menu down*9")),
+        ("use_pin", format!("set:vault=phrase {app} menu down*7 ok wait:50")),
+        ("phrase_current", format!("set:vault=phrase {app} menu down*7 ok wait:50 next ok wait:50")),
+    ];
+    let mut one = |style: &str, tag: &str, names: Option<&[&str]>| {
+        for (name, script) in journeys {
+            if names.is_none_or(|n| n.contains(name)) {
+                add(format!("auth_type_{name}_{tag}"), format!("@apps {style} {script}"));
+            }
+        }
+    };
+    let some =
+        ["site", "symbols", "secret_shown", "secret_partial", "form", "check", "phrase_typed", "setup"];
+    one("theme:dark lang:latin", "dark_latin", None);
+    one("theme:light lang:latin", "light_latin", Some(&some));
+    one("theme:amber lang:latin", "amber", Some(&some));
+    one("theme:contrast-dark lang:latin", "contrast_dark", Some(&some));
+    one("theme:contrast-light lang:latin", "contrast_light", Some(&some));
+    let texts = [
+        "setup",
+        "menu",
+        "menu_end",
+        "site",
+        "form",
+        "form_end",
+        "check",
+        "phrase_short",
+        "phrase_locked",
+        "discard",
+    ];
+    one("theme:dark lang:cyrillic", "dark_cyrillic", Some(&texts));
+    one("theme:dark lang:cjk", "dark_cjk", Some(&texts));
+    let large = [
+        "setup",
+        "menu",
+        "site",
+        "symbols",
+        "secret_shown",
+        "secret_partial",
+        "form",
+        "form_end",
+        "check",
+        "phrase_locked",
+        "phrase_backoff",
+        "discard",
+    ];
+    one("theme:dark lang:latin set:0x1001=1", "large", Some(&large));
+    one("theme:light lang:latin set:0x1001=2", "xlarge", Some(&large));
+}
+
 /// UI-5b: the Recorder over the recording session and the fake ADC
 /// (`sim/src/recorder.rs`), writing to the simulated card. Home grid: the
 /// Recorder is the fifth app. Menu rows while ready: Source, Format,
-/// Quality, Automatic gain, Voice activation, Auto split, Monitor, Low-cut,
-/// Recordings…. The stop question focuses Stop.
+/// Quality, Automatic gain, Voice activation, Auto split, Pre-record, Monitor,
+/// Low-cut, Recordings…. The stop question focuses Stop.
 fn recorder_cases(add: &mut dyn FnMut(String, String)) {
     let app = "next*4 ok wait:200 expect-screen:Recorder";
     let two = format!(
         "{app} ok wait:1500 hold:ok ok wait:200 set:clock=12:45:10 ok wait:2500 hold:ok ok wait:3500"
     );
     // The menu: Format, Quality, Automatic gain, Voice activation, Auto
-    // split, Monitor, Low-cut, Recordings… (Source left with UI-5e).
-    let list = format!("{two} menu down*7 ok wait:200 expect-screen:Recordings");
+    // split, Pre-record, Monitor, Low-cut, Recordings… (Source left with
+    // UI-5e).
+    let list = format!("{two} menu down*8 ok wait:200 expect-screen:Recordings");
     let journeys: &[(&str, String)] = &[
         ("ready", format!("{app} wait:1500")),
         ("recording", format!("set:recsignal=tone {app} ok wait:12340")),
@@ -660,6 +1054,17 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
             "dropped",
             format!("set:0x0803=2 set:recsignal=noise {app} ok wait:500 set:recstall=3000 wait:3000"),
         ),
+        // AU-13c: Speex with pre-record, before and after the start; the
+        // monitor's question, its hint, and when it howled.
+        ("speex_ready", format!("set:0x0802=3 set:0x080B=1 set:0x0808=1 {app} wait:4000")),
+        (
+            "speex",
+            format!("set:0x0802=3 set:0x080B=1 set:0x0808=1 set:recsignal=tone {app} wait:3000 ok wait:9000"),
+        ),
+        ("menu_more", format!("{app} menu down*8")),
+        ("monitor_ask", format!("{app} menu down*6 ok")),
+        ("monitor_hint", format!("set:0x0808=1 {app}")),
+        ("monitor_cut", format!("set:0x0808=1 set:recsignal=loud {app} wait:900")),
         ("menu", format!("{app} menu")),
         ("menu_recording", format!("{app} ok wait:1000 menu")),
         ("format", format!("{app} menu ok")),
@@ -671,7 +1076,7 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
         ("list", list.clone()),
         ("list_menu", format!("{list} menu")),
         ("list_delete", format!("{list} menu down*2 ok")),
-        ("list_empty", format!("{app} menu down*7 ok wait:200")),
+        ("list_empty", format!("{app} menu down*8 ok wait:200")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -724,6 +1129,8 @@ fn update_cases(add: &mut dyn FnMut(String, String)) {
     add("update_writing_amber".into(), format!("@apps theme:amber {install} wait:2700"));
 }
 
+const MONTH: &str = "set:week=6482/9120/3400/12010/7700/0/5230/8800/4100/10400/2600/7300/9900/6100/0/3300/11800/5600/8200/7000/1500/9400/10100/4800/6600/13200/300/5900/8700/7600";
+
 /// UI-5c: Steps over the fake accelerometer (`sim/src/steps.rs`). Home
 /// grid: Steps is the seventh app (`next*6 ok`). The week: today (a
 /// Tuesday) first.
@@ -743,6 +1150,8 @@ fn steps_cases(add: &mut dyn FnMut(String, String)) {
         ("no_clock", format!("set:clockvalid=0 set:steps=120 {app}")),
         ("background_off", format!("set:0x0d24=0 {week} {app}")),
         ("miles", format!("set:0x0d23=1 {week} {app}")),
+        ("month", format!("{MONTH} {app} prev")),
+        ("month_day", format!("{MONTH} {app} prev down*16")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -777,6 +1186,8 @@ fn tools_cases(add: &mut dyn FnMut(String, String)) {
         ("timer_alert", format!("{timer} ok wait:60100 expect-screen:Alert")),
         ("alarm", format!("set:0x0d35=1 {alarm}")),
         ("alarm_menu", format!("{alarm} menu")),
+        ("alarm_sounds", format!("set:0x0d35=1 set:0x0d48=1 set:0x0d4a=2 {alarm} down*5")),
+        ("alarm_volume", format!("{timer} menu down ok wait:100")),
         ("alarm_picker", format!("{alarm} down menu ok wait:100 expect-screen:Picker up*2")),
         ("alarm_days", format!("{alarm} down*2 menu down ok wait:100 expect-screen:AlarmDays down*5")),
         ("alarm_alert", ring.into()),
@@ -875,7 +1286,7 @@ fn bluetooth_cases(add: &mut dyn FnMut(String, String)) {
 
 /// AU-12: the music library, built for real from the card image
 /// (`set:library=ready`). Music root rows: Shuffle all, Artists, Albums,
-/// Songs, Genres, Playlists, Recently added, Folders, Bookmarks.
+/// Songs, Genres, Playlists, Folders, Recently added, Bookmarks.
 fn library_cases(add: &mut dyn FnMut(String, String)) {
     let lib = "set:library=ready ok wait:100";
     let journeys: &[(&str, String)] = &[
@@ -886,24 +1297,52 @@ fn library_cases(add: &mut dyn FnMut(String, String)) {
         ("albums", format!("{lib} down*2 ok wait:100 down*3")),
         ("songs", format!("{lib} down*3 ok wait:100")),
         ("genres", format!("{lib} down*4 ok wait:100")),
-        ("recent", format!("{lib} down*6 ok wait:100")),
+        ("recent", format!("{lib} down*7 ok wait:100")),
         ("menu", format!("{lib} down ok wait:100 menu")),
         ("play", format!("{lib} down ok wait:100 down*2 ok wait:100 ok wait:100 down ok wait:100")),
-        // Now Playing's menu without Speed (hidden until the time stretch,
-        // owner 2026-11-26): Go to album is the 8th row down.
-        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*7".into()),
+        // Now Playing's menu with playlists' two rows and Speed: Go to album is
+        // the 10th row, Go to artist the 11th.
+        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9".into()),
         (
             "goto_album",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*7 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
         ),
         (
             "goto_artist",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*10 ok wait:100".into(),
         ),
     ];
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {
         for (name, script) in journeys {
             add(format!("library_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+        }
+    }
+}
+
+/// UI-4b: playlists over lists as other programs write them
+/// (`set:playlists=demo`).
+fn playlist_cases(add: &mut dyn FnMut(String, String)) {
+    let lists = "set:playlists=demo set:library=ready ok down*5 ok wait:100";
+    let journeys: &[(&str, String)] = &[
+        ("root", lists.into()),
+        ("entries", format!("{lists} down*4 ok wait:100 down")),
+        ("entries_menu", format!("{lists} down*4 ok wait:100 menu down*6")),
+        ("favourites_empty", format!("{lists} ok wait:100")),
+        ("queue", format!("{lists} set:queue=kino down ok wait:100")),
+        ("cue", "set:playlists=demo next ok down*2 ok wait:100 up ok wait:100".into()),
+        ("choose", format!("{lists} down*4 ok wait:100 menu down*5 ok wait:100")),
+        ("added", format!("{lists} down*4 ok wait:100 menu down*5 ok wait:100 down ok wait:100")),
+        ("container_menu", format!("{lists} down*4 menu down*2")),
+        ("files_menu", "set:playlists=demo next ok down*2 ok wait:100 menu down*4".into()),
+        ("np_menu", "set:queue=kino goto:NowPlaying wait:100 menu down*3".into()),
+        (
+            "all_songs",
+            "set:playlists=demo set:library=ready ok down ok wait:100 down ok wait:100 down*2".into(),
+        ),
+    ];
+    for (t, l) in [("dark", "latin"), ("light", "cjk")] {
+        for (name, script) in journeys {
+            add(format!("playlist_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
         }
     }
 }
@@ -927,12 +1366,18 @@ fn tape_cases(add: &mut dyn FnMut(String, String)) {
         ("settings", format!("{on} menu down*4 ok")),
         ("settings_length", format!("{on} menu down*4 ok down*5 ok")),
         ("stop_ask", format!("{rec} wait:2000 hold:ok")),
+        // TAPE-2: a slow card's last songs, saved after the stop.
+        ("saving", format!("{rec} wait:90000 set:tapestall=60000 hold:ok wait:100 ok wait:200")),
+        (
+            "saving_ask",
+            format!("{rec} wait:90000 set:tapestall=60000 hold:ok wait:100 ok wait:200 hold:ok wait:200"),
+        ),
         ("already", format!("{rec} wait:226000")),
         ("home", format!("{rec} wait:2000 back wait:200 expect-screen:Home")),
         (
             "folder",
             format!(
-                "{rec} wait:160000 {stop} goto:Recorder wait:200 menu down*7 ok wait:200 \
+                "{rec} wait:160000 {stop} goto:Recorder wait:200 menu down*8 ok wait:200 \
                  expect-screen:Recordings ok wait:200 ok wait:200"
             ),
         ),
@@ -955,7 +1400,8 @@ fn tape_cases(add: &mut dyn FnMut(String, String)) {
 /// opens at the card's /Pictures (UI-PIC): Aurora.png, Iceland.jpg
 /// (damaged), Lake.bmp, Sunset.qoi (portrait), Москва.png (damaged).
 fn pictures_cases(add: &mut dyn FnMut(String, String)) {
-    let open = "next*5 ok wait:100 expect-screen:Pictures";
+    // The list (the grid is `photos_cases`).
+    let open = "set:0x0D04=0 next*5 ok wait:100 expect-screen:Pictures";
     let journeys: &[(&str, String)] = &[
         ("folder", open.into()),
         ("folder_menu", format!("{open} menu")),
@@ -977,6 +1423,53 @@ fn pictures_cases(add: &mut dyn FnMut(String, String)) {
     }
 }
 
+/// AU-14b: the rest of Pictures, on a card with photographs
+/// (`sim/src/photo_card.rs`): the grid while its thumbnails come, whole, at
+/// its end, in its menu, with nothing to show; full size at the middle, at a
+/// corner, a small picture; the viewer's menu, Delete's question, the
+/// slideshow's menu; the wallpaper behind Home and the lock screen.
+fn photos_cases(add: &mut dyn FnMut(String, String)) {
+    let grid = "set:photocard=1 next*5 ok wait:1200 expect-screen:Pictures";
+    let corot = format!("{grid} next*2 ok wait:100 expect-screen:PictureViewer");
+    let wall = "set:wallpaper=/Pictures/Lake.bmp set:0x0306=1";
+    let journeys: &[(&str, String)] = &[
+        ("grid_coming", "set:photocard=1 next*5 ok wait:150".into()),
+        ("grid", grid.into()),
+        ("grid_picture", format!("{grid} down*2 next")),
+        ("grid_end", format!("{grid} prev wait:1200")),
+        ("grid_menu", format!("{grid} next*2 menu")),
+        ("grid_folder", format!("{grid} ok wait:300")),
+        ("grid_text_large", format!("set:0x1001=1 {grid} next*2")),
+        ("grid_busy", "set:photocard=1 set:queue=podcast next*5 ok wait:1200".into()),
+        ("full_size", format!("{corot} ok*2 wait:100")),
+        ("full_size_corner", format!("{corot} ok*2 down*3 next*3 wait:100")),
+        ("full_size_png", format!("{grid} prev*3 wait:300 ok wait:100 ok*2 wait:100")),
+        ("full_size_small", format!("{grid} prev wait:300 ok wait:100 ok*2 wait:100")),
+        ("exif_turned", format!("{grid} next*3 ok wait:100")),
+        ("progressive_full_size", format!("{grid} prev*2 wait:300 ok wait:100 ok*2 wait:200")),
+        ("viewer_menu", format!("{corot} menu down*7")),
+        ("wallpaper_set", format!("{corot} menu down*7 ok wait:200")),
+        ("delete_question", format!("{corot} menu up ok")),
+        (
+            "delete_last",
+            format!("{grid} ok wait:300 ok wait:100 menu up ok next ok wait:100 menu up ok next ok wait:200"),
+        ),
+        ("slideshow_menu", format!("{corot} menu ok wait:100")),
+        ("wallpaper_home", format!("{wall} wait:100")),
+        ("wallpaper_home_moved", format!("{wall} next*2 down wait:100")),
+        ("wallpaper_home_playing", format!("{wall} set:playing=1 next wait:1100")),
+        ("wallpaper_home_menu", format!("{wall} menu")),
+        ("wallpaper_lock", format!("{wall} set:playing=1 power down expect-screen:Lock")),
+        ("wallpaper_setting", "prev ok down*2 ok expect-screen:SettingsGroup down*5 ok wait:100".into()),
+    ];
+    for (t, l) in [("dark", "latin"), ("light", "cjk")] {
+        for (name, script) in journeys {
+            add(format!("photos_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+        }
+    }
+    add("photos_wallpaper_home_amber".into(), format!("@apps theme:amber {wall} wait:100"));
+}
+
 /// UI-2: Home, Settings and the system screens, through the real apps.
 /// Settings is the last app on Home: `prev ok` opens it.
 fn app_cases(add: &mut dyn FnMut(String, String)) {
@@ -995,14 +1488,25 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("about_fallback", "set:slot=B set:slotfailed=A prev ok down*11 ok ok expect-screen:Info"),
         ("card_info", "prev ok down*10 ok ok expect-screen:Info"),
         ("battery", "prev ok down*3 ok down*4 ok expect-screen:Info"),
-        ("reset_dialog", "prev ok down*11 ok down*4 ok"),
+        ("reset_dialog", "prev ok down*11 ok down*3 ok"),
+        ("reset_dialog_focus", "prev ok down*11 ok down*3 ok next"),
         ("format_dialog", "prev ok down*10 ok down*4 ok"),
         // VER-13 (DOC-2 findings): Storage's card work and Diagnostics.
         ("check_card", "prev ok down*10 ok down*3 ok wait:50"),
         ("check_card_problems", "set:cardbad=1 prev ok down*10 ok down*3 ok wait:50"),
         ("formatted", "prev ok down*10 ok down*4 ok next ok wait:50"),
         ("diagnostics", "prev ok down*11 ok down*2 ok expect-screen:Info"),
+        // GAPS-1: its checks.
+        ("diagnostics_checks", "prev ok down*11 ok down*2 ok down*9"),
+        ("check_keys", "prev ok down*11 ok down*2 ok down*5 ok down up ok menu press:next wait:50"),
+        ("check_display", "prev ok down*11 ok down*2 ok down*6 ok expect-screen:Checks"),
+        ("check_display_ramps", "prev ok down*11 ok down*2 ok down*6 ok next"),
+        ("check_display_grid", "prev ok down*11 ok down*2 ok down*6 ok next*2"),
+        ("check_sound", "prev ok down*11 ok down*2 ok down*7 ok down ok wait:50"),
+        ("check_motion", "prev ok down*11 ok down*2 ok down*8 ok wait:50"),
+        ("card_speed", "prev ok down*11 ok down*2 ok down*9 ok wait:50"),
         ("home_apps", "prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2"),
+        ("home_apps_moved", "prev ok down*2 ok down*11 ok down*2 menu ok wait:50"),
         ("power_menu", "hold:power expect-screen:PowerMenu"),
         ("quick", "set:playing=1 set:bt=connected hold:menu expect-screen:QuickPanel down*3 next"),
         ("lock", "set:playing=1 power down expect-screen:Lock"),
@@ -1014,10 +1518,19 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ),
         ("usb_read_only", "set:0x0902=1 set:usb=host expect-screen:UsbConnect down"),
         ("no_card", "set:card=absent ok expect-screen:Notice"),
-        // Every app opens since USB-6 (USB Drive was the last): a
-        // playlist (Files › Music › Mix.m3u8) is what is not built yet.
-        ("not_yet", "next ok wait:100 down*2 ok wait:100 down*5 ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
+        ("ape_level", "set:skipped=ape-level wait:200 expect-screen:Home"),
+        // DSP-96: a sample rate the player cannot decode in time, and a
+        // speed: the track goes on at the nearest that works, and the menu
+        // says so.
+        ("rate_too_high", "set:skipped=rate wait:200 expect-screen:Home"),
+        // A queued song whose file is gone is passed over.
+        ("song_missing", "set:skipped=missing wait:200 expect-screen:Home"),
+        ("speed_too_fast", "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:200"),
+        (
+            "speed_too_fast_menu",
+            "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:6000 menu down*6 wait:200",
+        ),
         ("charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging"),
         ("usb", "set:usb=host expect-screen:UsbConnect"),
         ("boot", "goto:Boot expect-screen:Boot"),
@@ -1027,7 +1540,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("developer_unlock", "prev ok down*11 ok ok expect-screen:Info ok*5 wait:200"),
         (
             "developer",
-            "set:developer=1 set:drain=on set:drainrows=42 prev ok down*11 ok down*6 ok expect-screen:Developer",
+            "set:developer=1 set:drain=on set:drainrows=42 prev ok down*11 ok down*5 ok expect-screen:Developer",
         ),
     ];
     for t in ["dark", "light"] {
@@ -1048,6 +1561,12 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
     // loaded).
     for (t, l) in [("dark", "latin"), ("light", "cyrillic"), ("dark", "cjk")] {
         let p = format!("@apps theme:{t} lang:{l}");
+        // The longest value of the settings beside its label (GAPS-1): in the
+        // focused row (the value moves) and under it.
+        let radio = format!("{p} set:0x0701=1 prev ok down*6 ok");
+        add(format!("app_value_long_{t}_{l}"), radio.clone());
+        add(format!("app_value_long_moved_{t}_{l}"), format!("{radio} down*2 up*2 wait:2300"));
+        add(format!("app_value_long_below_{t}_{l}"), format!("{radio} down"));
         add(format!("app_list_roll_{t}_{l}"), format!("{p} prev ok down*2 ok down*10"));
         add(format!("app_list_roll_off_{t}_{l}"), format!("{p} prev ok down*2 ok down*10 ok"));
         add(format!("app_group_rolled_{t}_{l}"), format!("{p} prev ok down*2 ok up"));
@@ -1080,7 +1599,7 @@ fn a11y_cases(add: &mut dyn FnMut(String, String)) {
         ("display", "prev ok down*2 ok expect-screen:SettingsGroup down*3".into()),
         ("now_playing", format!("{PLAY} goto:NowPlaying wait:100")),
         ("nothing_playing", "goto:NowPlaying wait:100".into()),
-        ("dialog", "prev ok down*11 ok down*4 ok".into()),
+        ("dialog", "prev ok down*11 ok down*3 ok".into()),
     ];
     let looks = [
         ("large_dark_latin", "theme:dark lang:latin set:0x1001=1"),
@@ -1180,7 +1699,13 @@ fn golden_images() {
 
     let mut rows = Vec::new();
     let mut names = BTreeSet::new();
+    // `ORPHEUS_GOLDEN=jack_`: only the cases of that prefix (while drawing a
+    // screen; nothing is reported stale then).
+    let only = std::env::var("ORPHEUS_GOLDEN").ok();
     for (name, script) in cases() {
+        if only.as_ref().is_some_and(|p| !name.starts_with(p.as_str())) {
+            continue;
+        }
         let shots = run_case(&script);
         assert_eq!(shots.len(), 1, "case {name} must take exactly one shot");
         let shot = &shots[0];
@@ -1213,7 +1738,8 @@ fn golden_images() {
         let p = e.unwrap().path();
         if p.extension().is_some_and(|x| x == "png") {
             let stem = p.file_stem().unwrap().to_string_lossy().to_string();
-            if !names.contains(&stem) {
+            // A run of some cases says nothing about the others' files.
+            if only.is_none() && !names.contains(&stem) {
                 if blessing {
                     std::fs::remove_file(&p).unwrap();
                 } else {
@@ -1314,4 +1840,206 @@ fn deterministic() {
     let a = run_case(&script).pop().unwrap().png().unwrap();
     let b = run_case(&script).pop().unwrap().png().unwrap();
     assert_eq!(a, b);
+}
+
+/// Regression (UI-7, 2026-12-26): with the text size Extra large the lines of
+/// "Stopped: the player needed the output" were drawn over each other, and
+/// buttons of Infrared ("Power") and the title "Tape settings…" were cut.
+#[test]
+fn regress_large_text_cut_buttons_and_overlapped() {
+    let mut seen = 0;
+    for (name, script) in cases() {
+        let ir = name.starts_with("ir_") && name.ends_with("_dark");
+        if !ir && name != "tape_settings_dark_latin" {
+            continue;
+        }
+        let Some(script) = script.strip_prefix("@apps ") else { continue };
+        // What is too long in the normal size already (a name on the card).
+        let mut long = Vec::new();
+        for size in 0..=2 {
+            let mut sim = AppSim::new();
+            sim.run_script(&format!("set:0x1001={size} {script}")).unwrap();
+            sim.shell.invalidate();
+            orpheus_ui::trace::start();
+            sim.draw();
+            let all = orpheus_ui::trace::take();
+            seen += 1;
+            for d in all.iter().filter(|d| d.cut && !d.list && !d.moves) {
+                if size == 0 {
+                    long.push(d.text.clone());
+                }
+                assert!(long.contains(&d.text), "{name}, size {size}: {:?} is cut", d.text);
+            }
+            if size == 0 || sim.shell.overlay_shown() {
+                continue;
+            }
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let both = a.rect.intersect(&b.rect);
+                    assert!(
+                        both.is_empty() || both.h <= 3,
+                        "{name}, size {size}: {:?} over {:?}",
+                        b.text,
+                        a.text
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// 05 §2.7, and regression (UI-7, 2026-12-26): "Preparing the book", a
+/// focused row's value, "FM", a red button, tiles of 4096 and the screen
+/// saver in the light themes were below 4.5:1. Every text of the golden
+/// images' screens is measured where it is drawn, in every theme (the accents
+/// are `theme.rs`'s). The Sequencer's grid and keys followed (pattern 3.0,
+/// track names 3.9, muted ones 2.2).
+#[test]
+fn regress_texts_too_faint() {
+    fn lum(c: u16) -> f32 {
+        let [r, g, b] = orpheus_ui::color::to_rgb888(c);
+        let f = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    let mut scripts = std::collections::BTreeMap::<String, String>::new();
+    for (name, script) in cases() {
+        let Some(s) = script.strip_prefix("@apps ") else { continue };
+        let own = ["theme:", "lang:", "accent:", "shot:"];
+        let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
+        scripts.entry(s.join(" ")).or_insert(name);
+    }
+    let looks = ["dark", "light", "amber", "contrast-dark", "contrast-light"];
+    let jobs: Vec<_> = scripts.iter().flat_map(|s| looks.map(|l| (s, l))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| {
+                while let Some(((script, name), look)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let mut sim = AppSim::new();
+                    sim.run_script(&format!("theme:{look} {script}")).unwrap();
+                    sim.shell.invalidate();
+                    orpheus_ui::trace::start();
+                    sim.draw();
+                    for d in orpheus_ui::trace::take() {
+                        // (The best of three places: a glyph before may lie
+                        // under one of them.)
+                        let c = d.under.map(|u| {
+                            let (a, b) = (lum(d.fg), lum(u));
+                            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+                        });
+                        let c = c.into_iter().fold(0.0, f32::max);
+                        if c < 4.5 {
+                            let what = format!("{look} {} {:?}: {c:.1}:1", sim.screen(), d.text);
+                            found.lock().unwrap().insert(what, name.to_string());
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let list: Vec<String> = found.iter().map(|(t, n)| format!("{t} in {n}")).collect();
+    assert!(found.is_empty(), "{} texts too faint:\n{}", found.len(), list.join("\n"));
+}
+
+/// `t` is a part of the joined line `line`: between two " · ", or the words
+/// before a number there.
+fn joined(line: &str, t: &str) -> bool {
+    line.split(" · ").any(|part| {
+        part == t
+            || part.strip_prefix(t).is_some_and(|v| v.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Regression (UI-7, 2026-12-26): hints, dialogs, menus and the lines of a
+/// screen do not scroll, and in many of them the firmware's own text was cut
+/// ("OK resume · Next m…"). Every screen of the golden images is drawn in the
+/// three scripts, and each text of the string table
+/// that is cut and does not move is a fault, also as a part of a joined line
+/// ("WAV · 44.1 kHz · Mono", "Read 1.0 MB") and in lists of the normal text
+/// size, whose focused row alone scrolls ("Clock in sta…"). Lists in Russian
+/// and Japanese and joined lines were let through at first (found by the
+/// coordinator in the golden images, 2026-12-26).
+#[test]
+fn regress_texts_that_never_scroll_were_cut() {
+    let mut scripts = std::collections::BTreeMap::<String, String>::new();
+    for (name, script) in cases() {
+        let Some(s) = script.strip_prefix("@apps ") else { continue };
+        // (Drawn to show a value too long for its row.)
+        if name.starts_with("app_value_long") {
+            continue;
+        }
+        let own = ["theme:", "lang:", "accent:", "shot:"];
+        let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
+        scripts.entry(s.join(" ")).or_insert(name);
+    }
+    // The settings' groups, page by page.
+    for g in 0..orpheus_apps::settings::GROUPS.len() {
+        for page in 0..4 {
+            let s = format!("prev ok down*{g} ok down*{}", 4 * page);
+            scripts.entry(s.clone()).or_insert(s);
+        }
+    }
+    let langs = [
+        ("latin", orpheus_apps::strings::Lang::ENGLISH),
+        ("cyrillic", orpheus_sim::packs::russian()),
+        ("cjk", orpheus_sim::packs::japanese()),
+    ];
+    let jobs: Vec<_> = scripts.iter().flat_map(|s| (0..langs.len()).map(move |l| (s, l))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| {
+                while let Some(((script, name), l)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let (look, lang) = &langs[*l];
+                    let mut sim = AppSim::new();
+                    sim.run_script(&format!("lang:{look} {script}")).unwrap();
+                    sim.shell.invalidate();
+                    orpheus_ui::trace::start();
+                    sim.draw();
+                    for d in orpheus_ui::trace::take().iter().filter(|d| d.cut && !d.moves) {
+                        let normal = orpheus_ui::shell::System::text_size(&sim.sys)
+                            == orpheus_ui::font::TextSize::Normal;
+                        if d.list && !normal {
+                            continue;
+                        }
+                        // (A dialog's last line is the rest of its text.)
+                        let own = orpheus_apps::strings::Str::ALL.iter().find(|s| {
+                            let t = lang.get(**s);
+                            t == d.text
+                                || d.text.chars().count() > 5 && t.ends_with(&d.text)
+                                || joined(&d.text, t)
+                        });
+                        // The radio's line scrolls (it draws itself); the
+                        // Sequencer's names are not looked at yet.
+                        let own = own.filter(|s| {
+                            **s != orpheus_apps::strings::Str::RadioAntenna
+                                // (Before the name of a file, which is what is cut.)
+                                && **s != orpheus_apps::strings::Str::UpdThisOne
+                                && !format!("{s:?}").starts_with("Seq")
+                        });
+                        if let Some(id) = own {
+                            found.lock().unwrap().insert(
+                                format!("{look} {id:?} {:?} ({} px)", d.text, d.rect.w),
+                                name.to_string(),
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let list: Vec<String> = found.iter().map(|(t, n)| format!("{t} in {n}")).collect();
+    assert!(found.is_empty(), "{} texts cut:\n{}", found.len(), list.join("\n"));
 }

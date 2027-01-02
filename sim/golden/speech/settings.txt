@@ -22,15 +22,15 @@
   11200 stop
   11200 say Theme, Dark, submenu, 4 of 12
   11300 stop
-  11300 say Accent colour, Blue, submenu, 5 of 12
+  11300 say Accent, Blue, submenu, 5 of 12
   11400 stop
   11400 say Wallpaper, None, submenu, 6 of 12
   13500 stop
   13560 earcon enter
-  13560 say Wallpaper. None, option, selected
+  13560 say Wallpaper. None, option, selected, 1 of 2
   15100 stop
   15160 earcon back
   15160 say Display. Wallpaper, None, submenu, 6 of 12
   17200 stop
-  17200 say Accent colour, Blue, submenu, 5 of 12
-audio 16000 Hz mono, 328752 samples, fnv64 a327cd6386141838
+  17200 say Accent, Blue, submenu, 5 of 12
+audio 16000 Hz mono, 323472 samples, fnv64 2fdec711ec1cb131

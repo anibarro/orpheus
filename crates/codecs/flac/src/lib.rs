@@ -28,7 +28,7 @@ extern crate std;
 
 mod frame;
 
-use frame::{FrameError, FrameHeader, Params};
+use frame::{FrameError, FrameHeader, Params, Part};
 use orpheus_audio::arena::{self, Arena};
 use orpheus_audio::source::skip;
 use orpheus_audio::{
@@ -38,6 +38,12 @@ use orpheus_audio::{
 
 /// Interleaving buffer, in `i32` words (1 KiB).
 const OUT_WORDS: usize = 256;
+/// A stream whose frames may be larger is decoded channel by channel as the
+/// bytes arrive: on the player the ring holds 16 KiB, less a sector, and a
+/// frame of 96 kHz/24-bit music from 3 Mbit/s on, or one of unknown length,
+/// never fitted (DSP-96). Smaller frames are taken whole: after a damaged
+/// one the search then goes on inside it.
+const WHOLE: usize = 14 * 1024;
 /// SEEKTABLE points kept.
 pub const SEEK_POINTS: usize = 32;
 /// Largest STREAMINFO maximum block size accepted.
@@ -81,7 +87,7 @@ fn parse_head(src: &dyn ByteSource) -> Result<StreamHead, OpenError> {
     if bh & 0x7F != 0 || v.u32_be(4).unwrap_or(0) & 0xFF_FFFF < 34 {
         return Err(Unsupported::BadHeader.into());
     }
-    let si: [u8; 34] = v.array(8).ok_or(Unsupported::BadHeader)?;
+    let si: [u8; 34] = v.array(8).unwrap_or([0; 34]);
     let min_block = u32::from(u16::from_be_bytes([si[0], si[1]]));
     let max_block = u32::from(u16::from_be_bytes([si[2], si[3]]));
     let max_frame = (u32::from(si[7]) << 16) | (u32::from(si[8]) << 8) | u32::from(si[9]);
@@ -144,6 +150,8 @@ struct SeekSt {
     at: u64,
     /// Walking forward from a known frame start.
     linear: bool,
+    /// `lo` is what the seek table says; no frame has confirmed it.
+    table: bool,
     started: bool,
 }
 
@@ -162,6 +170,8 @@ pub struct FlacDecoder<'a> {
     /// The decoded block: its length, how much has been handed out.
     block: usize,
     cursor: usize,
+    /// A frame larger than the ring, begun ([`WHOLE`]).
+    part: Option<Part>,
     /// Samples still to drop after a seek.
     discard: u64,
     seek: Option<SeekSt>,
@@ -181,6 +191,8 @@ enum Got {
 impl FlacDecoder<'_> {
     /// Walk the metadata blocks after STREAMINFO (seek table kept, the rest
     /// skipped as it streams past).
+    #[cold]
+    #[inline(never)]
     fn metadata(&mut self, src: &mut dyn ByteSource) -> Option<usize> {
         loop {
             match self.meta {
@@ -222,7 +234,8 @@ impl FlacDecoder<'_> {
                     let sample = v.u64_be(0).unwrap_or(u64::MAX);
                     let offset = v.u64_be(8).unwrap_or(0);
                     src.consume(18);
-                    if sample != u64::MAX && index % step == 0 && self.n_points < self.points.len() {
+                    // (`step` leaves no more points than there is room.)
+                    if sample != u64::MAX && index % step == 0 {
                         let ok = self.n_points == 0 || self.points[self.n_points - 1][0] < sample;
                         if ok {
                             self.points[self.n_points] = [sample, offset];
@@ -272,13 +285,21 @@ impl FlacDecoder<'_> {
         }
     }
 
-    /// Decode the next frame into `planar`.
+    /// Decode the next frame into `planar`, or its next channels.
     fn next_frame(&mut self, src: &mut dyn ByteSource) -> Got {
+        if let Some(p) = self.part.take() {
+            return self.parts(src, p);
+        }
         let h = match self.sync(src) {
             Ok(h) => h,
             Err(g) => return g,
         };
         let want = self.want();
+        if want > WHOLE {
+            let p = Part::new(h, &View::of(src));
+            src.consume(h.len);
+            return self.parts(src, p);
+        }
         if src.available() < want && !src.at_end() {
             return Got::Need(want);
         }
@@ -286,9 +307,7 @@ impl FlacDecoder<'_> {
         match frame::decode(&v, &h, self.planar, self.stride) {
             Ok(len) => {
                 src.consume(len);
-                self.block = h.block as usize;
-                self.cursor = 0;
-                self.next_sample = h.first + u64::from(h.block);
+                self.begin(&h);
                 Got::Block
             }
             Err(FrameError::Short) if !src.at_end() && v.len() < MAX_PEEK => {
@@ -300,6 +319,41 @@ impl FlacDecoder<'_> {
                 Got::Corrupt
             }
         }
+    }
+
+    /// Decode what is left of a frame that does not fit the ring, a channel
+    /// at a time as they arrive.
+    fn parts(&mut self, src: &mut dyn ByteSource, mut p: Part) -> Got {
+        loop {
+            // Rarely more than five eighths of the largest frame.
+            let want = p.most().min(self.want() / 8 * 5);
+            if src.available() < want && !src.at_end() {
+                self.part = Some(p);
+                return Got::Need(want);
+            }
+            match p.next(&View::of(src), self.planar, self.stride) {
+                Ok((n, done)) => {
+                    src.consume(n);
+                    if done {
+                        self.begin(&p.h);
+                        return Got::Block;
+                    }
+                }
+                Err(FrameError::Short) if !src.at_end() && src.available() < p.most() => {
+                    self.part = Some(p);
+                    return Got::Need(p.most().min(MAX_PEEK));
+                }
+                // Lost up to here; the next call looks for the next frame.
+                Err(_) => return Got::Corrupt,
+            }
+        }
+    }
+
+    /// The block of a decoded frame is there.
+    fn begin(&mut self, h: &FrameHeader) {
+        self.block = h.block as usize;
+        self.cursor = 0;
+        self.next_sample = h.first + u64::from(h.block);
     }
 
     /// Interleave the next part of the decoded block into `out`; returns
@@ -316,6 +370,15 @@ impl FlacDecoder<'_> {
         let c0 = self.cursor;
         if wide {
             let shift = 32 - u32::from(self.head.params.bps);
+            if ch == 2 {
+                let (l, r) = self.planar.split_at(self.stride);
+                let out = self.out[..2 * n].as_chunks_mut::<2>().0;
+                for ((o, &a), &b) in out.iter_mut().zip(&l[c0..c0 + n]).zip(&r[c0..c0 + n]) {
+                    *o = [a << shift, b << shift];
+                }
+                self.cursor += n;
+                return n * ch;
+            }
             for (f, o) in self.out[..n * ch].chunks_exact_mut(ch).enumerate() {
                 for (c, s) in o.iter_mut().enumerate() {
                     *s = self.planar[c * self.stride + c0 + f] << shift;
@@ -344,6 +407,16 @@ impl FlacDecoder<'_> {
         n * ch
     }
 
+    /// The seek table is wrong (a file cut or put together without
+    /// rewriting it): search from the start of the audio, below `hi`, where
+    /// the frame of sample `hi_s` is.
+    #[cold]
+    fn without_table(&self, st: &SeekSt, hi: u64, hi_s: u64) -> SeekSt {
+        let lo = self.audio_start;
+        let linear = hi <= lo;
+        SeekSt { lo, lo_s: 0, hi, hi_s, probes: 0, linear, table: false, started: false, ..*st }
+    }
+
     /// One step of the seek search.
     fn seek_step(&mut self, src: &mut dyn SeekSource, mut st: SeekSt) -> Result<SeekStep, DecodeError> {
         let nominal = u64::from(self.head.params.max_block);
@@ -353,7 +426,7 @@ impl FlacDecoder<'_> {
                 let pos = if st.linear || st.hi <= st.lo + 2 * self.want() as u64 {
                     st.linear = true;
                     st.lo
-                } else if st.probes == 0 && st.lo_s <= st.target {
+                } else if st.probes == 0 {
                     // First probe at the seek point itself.
                     st.lo
                 } else {
@@ -375,7 +448,7 @@ impl FlacDecoder<'_> {
                 st.at = pos;
                 src.seek(pos)?;
             }
-            if !st.linear && src.position() >= st.hi && st.at < st.hi {
+            if !st.linear && src.position() >= st.hi {
                 // The probe scanned past the bracket without a header: no
                 // frame starts between the probe and `hi`.
                 st.hi = st.at.max(st.lo);
@@ -396,6 +469,10 @@ impl FlacDecoder<'_> {
                     }
                     if h.first > st.target {
                         if st.linear || at <= st.lo {
+                            if st.table {
+                                st = self.without_table(&st, at, h.first);
+                                continue;
+                            }
                             // The walk passed the target (a gap): land here.
                             self.seek = None;
                             self.block = 0;
@@ -412,6 +489,7 @@ impl FlacDecoder<'_> {
                     // Before the target.
                     st.lo = at;
                     st.lo_s = h.first + u64::from(h.block);
+                    st.table = false;
                     if st.linear || st.target - h.first < 8 * nominal {
                         st.linear = true;
                         // Step over this header; the next sync is the next frame.
@@ -426,6 +504,10 @@ impl FlacDecoder<'_> {
                 }
                 Err(Got::Corrupt) => {}
                 Err(Got::End | Got::Block) => {
+                    if st.linear && st.table {
+                        st = self.without_table(&st, st.lo, 0);
+                        continue;
+                    }
                     if st.linear {
                         // Ran off the end: the target is past the last frame.
                         self.seek = None;
@@ -486,6 +568,7 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
             audio_start,
             block: 0,
             cursor: 0,
+            part: None,
             discard: 0,
             seek: None,
             ended: false,
@@ -499,6 +582,9 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
     // (AU-PERF; inlined, the codecs' frame code was interleaved there).
     #[inline(never)]
     fn decode(&mut self, src: &mut dyn ByteSource) -> Result<Step<'_>, DecodeError> {
+        // Not a call per block to hear that there is none left: `metadata`
+        // lies elsewhere, and on the player it took the lines of the
+        // decimator and the ditherer (2026-12-26).
         if self.meta != Meta::Done {
             if let Some(n) = self.metadata(src) {
                 return Ok(Step::NeedData(n));
@@ -510,14 +596,11 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
         loop {
             if self.cursor < self.block {
                 let n = self.emit();
-                if n > 0 {
-                    return Ok(Step::Pcm(if self.head.params.bps > 16 {
-                        PcmBlock::I32(&mut self.out[..n])
-                    } else {
-                        PcmBlock::I16(&mut arena::as_i16(self.out)[..n])
-                    }));
-                }
-                continue;
+                return Ok(Step::Pcm(if self.head.params.bps > 16 {
+                    PcmBlock::I32(&mut self.out[..n])
+                } else {
+                    PcmBlock::I16(&mut arena::as_i16(self.out)[..n])
+                }));
             }
             if self.ended {
                 return Ok(Step::EndOfStream);
@@ -529,15 +612,25 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
                     self.ended = true;
                     return Ok(Step::EndOfStream);
                 }
-                Got::Corrupt => return Err(DecodeError::Corrupt),
+                Got::Corrupt => {
+                    // The frame a seek went into: the next one plays whole.
+                    self.discard = 0;
+                    return Err(DecodeError::Corrupt);
+                }
             }
         }
+    }
+
+    #[inline(always)]
+    fn ready(&self) -> usize {
+        self.block - self.cursor
     }
 
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         if let Some(n) = self.metadata(src) {
             return Ok(SeekStep::NeedData(n));
         }
+        self.part = None;
         let st = match self.seek {
             Some(st) if st.target == frame.min(self.total_or_max()) => st,
             _ => {
@@ -550,11 +643,13 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
                 }
                 let end = src.len().unwrap_or(u64::MAX).max(self.audio_start);
                 let (mut lo, mut lo_s, mut hi, mut hi_s) = (self.audio_start, 0, end, self.head.total);
+                let mut table = false;
                 for p in &self.points[..self.n_points] {
                     let at = self.audio_start.saturating_add(p[1]);
                     if p[0] <= target && at >= lo && at < end {
                         lo = at;
                         lo_s = p[0];
+                        table = true;
                     } else if p[0] > target && at < hi {
                         hi = at;
                         hi_s = p[0];
@@ -564,7 +659,8 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
                 if hi == u64::MAX {
                     hi = lo;
                 }
-                SeekSt { target, lo, lo_s, hi, hi_s, probes: 0, at: lo, linear: hi <= lo, started: false }
+                let linear = hi <= lo;
+                SeekSt { target, lo, lo_s, hi, hi_s, probes: 0, at: lo, linear, table, started: false }
             }
         };
         self.seek_step(src, st)

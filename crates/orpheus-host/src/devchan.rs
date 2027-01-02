@@ -16,16 +16,50 @@ use crate::transport::{Control, Progress, Transport};
 
 const T_MS: u32 = 2000;
 
+/// The pauses in an update's run of chunks (UPD-TURN, 2026-12-31). A player
+/// whose next chunk is always there already never leaves its USB loop: the
+/// rest of its firmware stands still, and after 5.6 s its watchdog restarts
+/// it. The firmware cures that itself since then; these pauses get an
+/// update through on players that run an older one.
+struct Pauses {
+    /// End of the last pause, and the chunks sent since.
+    at: u64,
+    chunks: u32,
+}
+
+impl Pauses {
+    /// Ample for the player's loop to come round to waiting (up to 3 ms of
+    /// code loads at its slowest flash clock) and for the tasks behind it.
+    const MS: u32 = 20;
+    /// A pause is due after this time, looked at before every chunk: a
+    /// chunk takes about 10 ms, one with a slow erase a few 100.
+    const EVERY_MS: u64 = 200;
+    /// And after this many chunks, whatever the clock says.
+    const EVERY_CHUNKS: u32 = 32;
+
+    async fn before_chunk<T: Transport>(&mut self, t: &mut T) {
+        if self.chunks >= Self::EVERY_CHUNKS || t.now_ms().saturating_sub(self.at) >= Self::EVERY_MS {
+            t.sleep_ms(Self::MS).await;
+            *self = Pauses { at: t.now_ms(), chunks: 0 };
+        }
+        self.chunks += 1;
+    }
+}
+
 /// The developer channel over a transport.
 pub struct Link<T: Transport> {
     pub t: T,
     /// Largest data stage used per request.
     pub chunk: u16,
+    /// Pauses in an update ([`Pauses`]). Off only to test the player:
+    /// whether its firmware takes a whole update from a host that never
+    /// pauses (`xtask dev update --no-pauses`, `dev update-check`).
+    pub pauses: bool,
 }
 
 impl<T: Transport> Link<T> {
     pub fn new(t: T) -> Self {
-        Self { t, chunk: 1024 }
+        Self { t, chunk: 1024, pauses: true }
     }
 
     pub async fn control_in(&mut self, request: u8, value: u16, index: u16, len: u16) -> Result<Vec<u8>> {
@@ -111,6 +145,10 @@ impl<T: Transport> Link<T> {
     /// below that many image bytes, then `ABORT` (a measurement of the
     /// write path: nothing is committed, the target stays invalid as it
     /// was from `BEGIN` on). `Ok(None)` when stopped.
+    ///
+    /// After an error the player is told that the update is over, if it
+    /// still answers: else it keeps its installer until it restarts, and its
+    /// Update screen refuses. A finished install is left as it is.
     pub async fn update_part(
         &mut self,
         file: &[u8],
@@ -118,6 +156,23 @@ impl<T: Transport> Link<T> {
         progress: Progress<'_>,
     ) -> Result<Option<u8>> {
         let (h, _) = check_file(file)?;
+        let r = self.update_send(&h, file, stop_after, progress).await;
+        if r.is_err()
+            && let Ok(s) = self.update_status().await
+            && !matches!(s.state, State::Done | State::Card)
+        {
+            let _ = self.control_out(REQ_UPDATE, wire::OP_ABORT, 0, &[]).await;
+        }
+        r
+    }
+
+    async fn update_send(
+        &mut self,
+        h: &ofw::Header,
+        file: &[u8],
+        stop_after: Option<usize>,
+        progress: Progress<'_>,
+    ) -> Result<Option<u8>> {
         let image = &file[ofw::HEADER_SIZE..];
         let mut begin = Vec::with_capacity(wire::BEGIN_LEN);
         begin.extend_from_slice(&file[..ofw::HEADER_SIZE]);
@@ -126,12 +181,16 @@ impl<T: Transport> Link<T> {
             return Err(self.update_fail("player refused the update").await);
         }
         let total = u64::from(h.image_len);
+        let mut pauses = Pauses { at: self.t.now_ms(), chunks: 0 };
         for (i, c) in image.chunks(wire::CHUNK).enumerate() {
             if stop_after.is_some_and(|n| i * wire::CHUNK >= n) {
                 let _ = self.control_out(REQ_UPDATE, wire::OP_ABORT, 0, &[]).await;
                 return Ok(None);
             }
             let idx = u16::try_from(i).map_err(|_| anyhow!("image too large"))?;
+            if self.pauses {
+                pauses.before_chunk(&mut self.t).await;
+            }
             // One retry: a lost acknowledgement makes the player see the
             // chunk again, which it compares instead of writing.
             let first = self.control_out(REQ_UPDATE, wire::OP_DATA, idx, c).await;

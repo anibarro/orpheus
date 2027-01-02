@@ -7,6 +7,7 @@ mod bluetooth;
 mod books;
 #[cfg(feature = "bricks")]
 mod bricks;
+mod checks;
 mod clocks;
 mod drive;
 mod edit;
@@ -16,12 +17,20 @@ mod game;
 #[cfg(feature = "games")]
 mod games;
 mod home;
+#[cfg(feature = "ir")]
+mod ir;
+#[cfg(feature = "jack")]
+mod jack;
 mod library;
 mod lists;
+#[cfg(feature = "names")]
+mod names;
 mod pictures;
 mod player;
 mod radio;
 mod recorder;
+#[cfg(feature = "remote")]
+mod remote;
 mod rows;
 #[cfg(feature = "salvo")]
 mod salvo;
@@ -29,6 +38,8 @@ mod salvo;
 mod seq;
 #[cfg(feature = "games")]
 mod solitaire;
+#[cfg(feature = "sound-card")]
+mod soundcard;
 mod steps;
 mod system;
 mod text;
@@ -38,6 +49,7 @@ pub use auth::AuthScreen;
 pub use bluetooth::{BluetoothScreen, BtConnectScreen, BtView, bt_kind_icon, connect_arg, phase_label};
 #[cfg(feature = "books")]
 pub use books::{BookList, BookListScreen, GotoScreen, ReaderScreen};
+use checks::CheckScreen;
 pub use clocks::{
     AlarmDaysScreen, AlertScreen, PICK_ALARM, PICK_TIMER, ToolsScreen, push_days, push_hm, push_hms,
     push_lap, push_stopwatch,
@@ -50,15 +62,27 @@ pub use game::GameScreen;
 #[cfg(feature = "games")]
 pub use games::{GameHelpScreen, GameList, GameListScreen, game_screen, push_time};
 pub use home::HomeScreen;
+#[cfg(feature = "ir")]
+pub use ir::{IrListScreen, IrRemoteScreen, IrSearchScreen};
+#[cfg(feature = "jack")]
+pub use jack::{GeneratorScreen, JackList, JackListScreen, PeripheralScreen};
 pub use library::LibraryScreen;
 pub use lists::{ListKind, ListScreen};
+#[cfg(feature = "names")]
+pub use names::NameScreen;
 pub use pictures::PictureScreen;
 pub use player::{EqualiserScreen, NowPlayingScreen};
 pub use radio::{PresetsScreen, RadioScreen};
 pub use recorder::RecorderScreen;
+#[cfg(feature = "remote")]
+pub use remote::{PresentScreen, RemoteListScreen, RemoteView};
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
-pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
+pub use seq::{
+    GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen, WithProject,
+};
+#[cfg(feature = "sound-card")]
+pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
 pub use system::{BootScreen, ChargingScreen, GoodbyeScreen, LockScreen, Notice, NoticeScreen};
 pub use text::TextScreen;
@@ -69,7 +93,9 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, radio_event, tools_event};
+use crate::services::{
+    Services, UsbMode, bt_event, other, player_event, playlist_event, radio_event, tools_event,
+};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -229,6 +255,115 @@ pub const SEQ_SONG: ScreenId = ScreenId(71);
 /// The Sequencer's settings.
 #[cfg(feature = "seq")]
 pub const SEQ_SETTINGS: ScreenId = ScreenId(72);
+/// Jack tools (M18; feature `jack`; 73–79, the infrared remote from 80):
+/// the list of tools.
+#[cfg(feature = "jack")]
+pub const JACK: ScreenId = ScreenId(73);
+/// The signal generator (05 §7.17, JACK-1).
+#[cfg(feature = "jack")]
+pub const JACK_GEN: ScreenId = ScreenId(74);
+/// A page of its settings. Arg: the page (`crate::jack::PAGES`).
+#[cfg(feature = "jack")]
+pub const JACK_PAGE: ScreenId = ScreenId(75);
+#[cfg(feature = "jack")]
+pub const JACK_PRESETS: ScreenId = ScreenId(76);
+/// The device profiles on the card (05 §7.19, JACK-3). Arg: `DirId`.
+#[cfg(feature = "jack")]
+pub const PERIPHERALS: ScreenId = ScreenId(77);
+/// An open profile. Arg: the file's row in the current listing.
+#[cfg(feature = "jack")]
+pub const PERIPHERAL: ScreenId = ScreenId(78);
+/// The IR remote (05 §7.18, JACK-2; feature `ir`): its remotes. A row of
+/// the jack tools opens it.
+#[cfg(feature = "ir")]
+pub const IR: ScreenId = ScreenId(80);
+/// A remote's buttons. Arg: `ir::Source::arg`.
+#[cfg(feature = "ir")]
+pub const IR_REMOTE: ScreenId = ScreenId(81);
+/// The search for a device's power code.
+#[cfg(feature = "ir")]
+pub const IR_SEARCH: ScreenId = ScreenId(82);
+#[cfg(feature = "sound-card")]
+pub const SOUND_CARD: ScreenId = ScreenId(90);
+/// The presenter remote (05 §7.12, UI-6b; feature `remote`): the ways to a
+/// computer and the settings. A row of the Bluetooth app opens it.
+#[cfg(feature = "remote")]
+pub const REMOTE: ScreenId = ScreenId(95);
+/// Presenting: the only screen whose keys go to the computer.
+#[cfg(feature = "remote")]
+pub const REMOTE_PRESENT: ScreenId = ScreenId(96);
+/// The Custom profile's keys.
+#[cfg(feature = "remote")]
+pub const REMOTE_KEYS: ScreenId = ScreenId(97);
+/// What one of them presses. Arg: its number.
+#[cfg(feature = "remote")]
+pub const REMOTE_KEY: ScreenId = ScreenId(98);
+/// The checks of System › Diagnostics. Arg: [`checks::KEYS`] and so on.
+pub const CHECKS: ScreenId = ScreenId(100);
+/// A name typed on the player ([`crate::names`]).
+#[cfg(feature = "names")]
+pub const NAME_ENTRY: ScreenId = ScreenId(99);
+
+/// What stopping the tape keeps: a song cut off is dropped unless Partial
+/// songs is on (05 §7.3.1).
+fn tape_stop_text<S: Services + ?Sized>(svc: &S) -> Str {
+    if svc.setting(crate::settings::id::TAPE_PARTIAL) != 0 { Str::TapeStopText } else { Str::TapeStopLoses }
+}
+
+/// The question before a tape ends, its text, and what ends it.
+pub(crate) fn tape_stop<S: Services + ?Sized>(svc: &S) -> (Str, Str, crate::services::TapeRequest) {
+    use crate::services::TapeRequest;
+    if svc.tape().phase == crate::services::TapePhase::Stopping {
+        // (A slow card's songs are saved after the tape: minutes.)
+        (Str::StopSavingQ, Str::StopSavingText, TapeRequest::GiveUp)
+    } else {
+        (Str::StopRecQ, tape_stop_text(svc), TapeRequest::Stop)
+    }
+}
+
+/// What is being recorded: the question before it ends, its text, and what
+/// ends a tape (`None`: the Recorder).
+fn captures<S: Services + ?Sized>(svc: &S) -> Option<(Str, Str, Option<crate::services::TapeRequest>)> {
+    use crate::services::RecPhase;
+    let r = svc.recorder().phase;
+    if svc.tape().phase.is_on() {
+        let (q, text, end) = tape_stop(svc);
+        Some((q, text, Some(end)))
+    } else if r.is_recording() && r != RecPhase::Saving {
+        Some((Str::StopRecQ, Str::StopRecText, None))
+    } else {
+        None
+    }
+}
+
+/// Before music, the Recorder, a USB personality, a jack tool or reading
+/// aloud: they need the card's task or the output, which a tape or a
+/// recording has. True: nothing is being recorded, or the user agreed and
+/// it stops. False: the question is open, and the event comes again with
+/// Stop (05 §7.3.1).
+// Out of line and once for all callers: its dialog stays out of the
+// screens' frames.
+#[inline(never)]
+pub(crate) fn end_capture<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
+    let Some((question, text, tape)) = captures(cx.svc) else { return true };
+    let l = cx.svc.lang();
+    let d = orpheus_ui::widgets::dialog::DialogSpec::confirm(
+        0,
+        l.get(question),
+        l.get(text),
+        l.get(Str::Cancel),
+        l.get(Str::StopBtn),
+    );
+    if !cx.ui.ask(d) {
+        return false;
+    }
+    if let Some(end) = tape {
+        cx.svc.tape_request(end);
+    } else {
+        cx.svc.rec_request(crate::services::RecRequest::Stop);
+    }
+    true
+}
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -261,6 +396,7 @@ pub enum AppScreen {
     Recorder(RecorderScreen),
     Drive(UsbDriveScreen),
     Update(UpdateScreen),
+    Checks(CheckScreen),
     #[cfg(feature = "games")]
     GameList(GameListScreen),
     #[cfg(feature = "games")]
@@ -276,15 +412,37 @@ pub enum AppScreen {
     #[cfg(feature = "seq")]
     SeqList(SeqListScreen),
     #[cfg(feature = "seq")]
-    SeqGrid(GridScreen),
+    SeqGrid(WithProject<GridScreen>),
     #[cfg(feature = "seq")]
-    SeqEdit(SeqEditScreen),
+    SeqEdit(WithProject<SeqEditScreen>),
     #[cfg(feature = "seq")]
-    SeqSong(SongScreen),
+    SeqSettings(SeqEditScreen),
     #[cfg(feature = "seq")]
-    SeqKeys(KeysScreen),
+    SeqSong(WithProject<SongScreen>),
     #[cfg(feature = "seq")]
-    SeqLive(LiveScreen),
+    SeqKeys(WithProject<KeysScreen>),
+    #[cfg(feature = "seq")]
+    SeqLive(WithProject<LiveScreen>),
+    #[cfg(feature = "jack")]
+    JackList(JackListScreen),
+    #[cfg(feature = "jack")]
+    Generator(GeneratorScreen),
+    #[cfg(feature = "jack")]
+    Peripheral(PeripheralScreen),
+    #[cfg(feature = "ir")]
+    IrList(IrListScreen),
+    #[cfg(feature = "ir")]
+    IrRemote(IrRemoteScreen),
+    #[cfg(feature = "ir")]
+    IrSearch(IrSearchScreen),
+    #[cfg(feature = "sound-card")]
+    SoundCard(SoundCardScreen),
+    #[cfg(feature = "remote")]
+    RemoteList(RemoteListScreen),
+    #[cfg(feature = "remote")]
+    Present(PresentScreen),
+    #[cfg(feature = "names")]
+    Names(NameScreen),
 }
 
 macro_rules! each {
@@ -317,6 +475,7 @@ macro_rules! each {
             AppScreen::Recorder($s) => $e,
             AppScreen::Drive($s) => $e,
             AppScreen::Update($s) => $e,
+            AppScreen::Checks($s) => $e,
             #[cfg(feature = "games")]
             AppScreen::GameList($s) => $e,
             #[cfg(feature = "games")]
@@ -336,11 +495,33 @@ macro_rules! each {
             #[cfg(feature = "seq")]
             AppScreen::SeqEdit($s) => $e,
             #[cfg(feature = "seq")]
+            AppScreen::SeqSettings($s) => $e,
+            #[cfg(feature = "seq")]
             AppScreen::SeqSong($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqKeys($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::JackList($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::Generator($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch($s) => $e,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard($s) => $e,
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList($s) => $e,
+            #[cfg(feature = "remote")]
+            AppScreen::Present($s) => $e,
+            #[cfg(feature = "names")]
+            AppScreen::Names($s) => $e,
         }
     };
 }
@@ -360,18 +541,44 @@ fn enter_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &mut Cx<'_, S>, a
     s.enter(cx, arg);
 }
 
+/// As [`event_of`], for drawing (PG-4, 2026-12-25): inlined, the draws of
+/// all screens were one function of 41,992 B in the common code window;
+/// apart, a screen's draw goes where its feature is (a code bank), and a
+/// frame pages in the open screen's own code. One call a frame.
+#[inline(never)]
+fn draw_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
+    s.draw(cx, g, dirty);
+}
+
+/// As [`draw_of`], for the menu (once per Menu key).
+#[inline(never)]
+fn menu_of<S: Services + ?Sized, T: Screen<S>>(s: &T, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+    s.menu(cx, out);
+}
+
+/// As [`draw_of`], for the screen reader's description (once per move).
+#[cfg(feature = "screen-reader")]
+#[inline(never)]
+fn describe_of<S: Services + ?Sized, T: Screen<S>>(s: &T, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
+    s.describe(cx, d);
+}
+
 impl<S: Services + ?Sized> Screen<S> for AppScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
+        #[cfg(feature = "ir")]
+        crate::ir::on_enter(cx.svc, ScreenSet::<S>::id(self));
+        #[cfg(feature = "remote")]
+        crate::remote::on_enter(cx.svc, ScreenSet::<S>::id(self));
         each!(self, s => enter_of(s, cx, arg));
     }
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         each!(self, s => event_of(s, cx, ev))
     }
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
-        each!(self, s => s.draw(cx, g, dirty));
+        each!(self, s => draw_of(s, cx, g, dirty));
     }
     fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
-        each!(self, s => s.menu(cx, out));
+        each!(self, s => menu_of(s, cx, out));
     }
     fn wants(&self) -> Wants {
         each!(self, s => Screen::<S>::wants(s))
@@ -386,13 +593,38 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
     /// its strip hint ("OK start · Next lap").
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
-        each!(self, s => s.describe(cx, d));
+        each!(self, s => describe_of(s, cx, d));
         if d.focus.is_none()
             && let orpheus_ui::nav::StripUse::Hint(h) = Screen::<S>::wants(self).strip
         {
             d.say(h);
         }
     }
+}
+
+/// What a finished playlist action says. Not in the shell's frame (56 B
+/// there, on the UI's deepest stack).
+#[inline(never)]
+fn playlist_toast(event: u32) -> Str {
+    // (A `match` of 16 numbers becomes a 32-byte table, which stays
+    // resident: 02 §3.4.)
+    static SAYS: &[(u32, Str)] = &[
+        (playlist_event::ADDED, Str::AddedToPlaylist),
+        (playlist_event::FAVOURITE, Str::AddedFavourites),
+        (playlist_event::ALREADY, Str::AlreadyFavourite),
+        (playlist_event::REMOVED, Str::RemovedFromPlaylist),
+        (playlist_event::DELETED, Str::Deleted),
+        (playlist_event::NOTHING, Str::NothingToPlay),
+        (playlist_event::BOOKMARKS_NOT_SAVED, Str::BookmarksNotSaved),
+        (playlist_event::GAME_NOT_SAVED, Str::GameNotSaved),
+        #[cfg(feature = "names")]
+        (playlist_event::RENAMED, Str::Renamed),
+        #[cfg(feature = "names")]
+        (playlist_event::FOLDER_MADE, Str::FolderMade),
+        #[cfg(feature = "names")]
+        (playlist_event::NAME_EXISTS, Str::NameExists),
+    ];
+    SAYS.iter().find(|(e, _)| *e == event).map_or(Str::CouldNotChange, |s| s.1)
 }
 
 impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
@@ -448,6 +680,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             DRIVE_OPTIONS => AppScreen::Drive(UsbDriveScreen::new(DriveView::Options)),
             DRIVE_STATUS => AppScreen::Drive(UsbDriveScreen::new(DriveView::Status)),
             UPDATE => AppScreen::Update(UpdateScreen::default()),
+            CHECKS => AppScreen::Checks(CheckScreen::default()),
             #[cfg(feature = "games")]
             GAMES => AppScreen::GameList(GameListScreen::new(GameList::Games)),
             #[cfg(feature = "games")]
@@ -485,25 +718,55 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             SEQ => AppScreen::SeqList(SeqListScreen::default()),
             #[cfg(feature = "seq")]
-            SEQ_GRID => AppScreen::SeqGrid(GridScreen::default()),
+            SEQ_GRID => AppScreen::SeqGrid(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_TRANSPORT => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Transport)),
+            SEQ_TRANSPORT => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Transport))),
             #[cfg(feature = "seq")]
-            SEQ_STEP => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Step)),
+            SEQ_STEP => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Step))),
             #[cfg(feature = "seq")]
-            SEQ_TRACK => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Track)),
+            SEQ_TRACK => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Track))),
             #[cfg(feature = "seq")]
-            SEQ_MIXER => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Mixer)),
+            SEQ_MIXER => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Mixer))),
             #[cfg(feature = "seq")]
-            SEQ_SOUND => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Sound)),
+            SEQ_SOUND => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Sound))),
             #[cfg(feature = "seq")]
-            SEQ_SETTINGS => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Settings)),
+            SEQ_SETTINGS => AppScreen::SeqSettings(SeqEditScreen::new(SeqEdit::Settings)),
             #[cfg(feature = "seq")]
-            SEQ_SONG => AppScreen::SeqSong(SongScreen::default()),
+            SEQ_SONG => AppScreen::SeqSong(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_KEYS => AppScreen::SeqKeys(KeysScreen::default()),
+            SEQ_KEYS => AppScreen::SeqKeys(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_LIVE => AppScreen::SeqLive(LiveScreen::default()),
+            SEQ_LIVE => AppScreen::SeqLive(WithProject::default()),
+            #[cfg(feature = "jack")]
+            JACK => AppScreen::JackList(JackListScreen::new(JackList::Tools)),
+            #[cfg(feature = "jack")]
+            JACK_PAGE => AppScreen::JackList(JackListScreen::new(JackList::Page(0))),
+            #[cfg(feature = "jack")]
+            JACK_PRESETS => AppScreen::JackList(JackListScreen::new(JackList::Presets)),
+            #[cfg(feature = "jack")]
+            JACK_GEN => AppScreen::Generator(GeneratorScreen::default()),
+            #[cfg(feature = "jack")]
+            PERIPHERALS => AppScreen::Files(FilesScreen::new(BrowseMode::Profiles)),
+            #[cfg(feature = "jack")]
+            PERIPHERAL => AppScreen::Peripheral(PeripheralScreen::default()),
+            #[cfg(feature = "ir")]
+            IR => AppScreen::IrList(IrListScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_REMOTE => AppScreen::IrRemote(IrRemoteScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_SEARCH => AppScreen::IrSearch(IrSearchScreen::default()),
+            #[cfg(feature = "sound-card")]
+            SOUND_CARD => AppScreen::SoundCard(SoundCardScreen::default()),
+            #[cfg(feature = "remote")]
+            REMOTE => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Connect)),
+            #[cfg(feature = "remote")]
+            REMOTE_KEYS => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Keys)),
+            #[cfg(feature = "remote")]
+            REMOTE_KEY => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Key(0))),
+            #[cfg(feature = "remote")]
+            REMOTE_PRESENT => AppScreen::Present(PresentScreen::default()),
+            #[cfg(feature = "names")]
+            NAME_ENTRY => AppScreen::Names(NameScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -525,6 +788,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 BrowseMode::Pictures => PICTURES,
                 BrowseMode::Recordings => RECORDINGS,
                 BrowseMode::DiskImages => DRIVE_FILES,
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => PERIPHERALS,
             },
             AppScreen::Text(_) => TEXT_VIEW,
             AppScreen::NowPlaying(_) => NOW_PLAYING,
@@ -543,6 +808,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Recorder(_) => RECORDER,
             AppScreen::Drive(d) => d.screen_id(),
             AppScreen::Update(_) => UPDATE,
+            AppScreen::Checks(_) => CHECKS,
             #[cfg(feature = "games")]
             AppScreen::GameList(l) => l.screen_id(),
             #[cfg(feature = "games")]
@@ -560,13 +826,35 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             AppScreen::SeqGrid(_) => SEQ_GRID,
             #[cfg(feature = "seq")]
-            AppScreen::SeqEdit(e) => e.screen_id(),
+            AppScreen::SeqEdit(e) => e.0.screen_id(),
+            #[cfg(feature = "seq")]
+            AppScreen::SeqSettings(_) => SEQ_SETTINGS,
             #[cfg(feature = "seq")]
             AppScreen::SeqSong(_) => SEQ_SONG,
             #[cfg(feature = "seq")]
             AppScreen::SeqKeys(_) => SEQ_KEYS,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => SEQ_LIVE,
+            #[cfg(feature = "jack")]
+            AppScreen::JackList(l) => l.screen_id(),
+            #[cfg(feature = "jack")]
+            AppScreen::Generator(_) => JACK_GEN,
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral(_) => PERIPHERAL,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => IR,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => IR_REMOTE,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => IR_SEARCH,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => SOUND_CARD,
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList(l) => l.screen_id(),
+            #[cfg(feature = "remote")]
+            AppScreen::Present(_) => REMOTE_PRESENT,
+            #[cfg(feature = "names")]
+            AppScreen::Names(_) => NAME_ENTRY,
         }
     }
 
@@ -587,6 +875,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 BrowseMode::Pictures => "Pictures",
                 BrowseMode::Recordings => "Recordings",
                 BrowseMode::DiskImages => "DriveFiles",
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => "Peripherals",
             },
             AppScreen::Text(_) => "TextViewer",
             AppScreen::NowPlaying(_) => "NowPlaying",
@@ -605,6 +895,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Recorder(_) => "Recorder",
             AppScreen::Drive(d) => d.name(),
             AppScreen::Update(_) => "UpdateFirmware",
+            AppScreen::Checks(_) => "Checks",
             #[cfg(feature = "games")]
             AppScreen::GameList(l) => l.name(),
             #[cfg(feature = "games")]
@@ -622,13 +913,35 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             AppScreen::SeqGrid(_) => "SeqGrid",
             #[cfg(feature = "seq")]
-            AppScreen::SeqEdit(e) => e.name(),
+            AppScreen::SeqEdit(e) => e.0.name(),
+            #[cfg(feature = "seq")]
+            AppScreen::SeqSettings(e) => e.name(),
             #[cfg(feature = "seq")]
             AppScreen::SeqSong(_) => "SeqSong",
             #[cfg(feature = "seq")]
             AppScreen::SeqKeys(_) => "SeqKeys",
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => "SeqLive",
+            #[cfg(feature = "jack")]
+            AppScreen::JackList(l) => l.name(),
+            #[cfg(feature = "jack")]
+            AppScreen::Generator(_) => "Generator",
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral(_) => "Peripheral",
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => "IrList",
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => "IrRemote",
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => "IrSearch",
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => "SoundCard",
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList(l) => l.name(),
+            #[cfg(feature = "remote")]
+            AppScreen::Present(_) => "Present",
+            #[cfg(feature = "names")]
+            AppScreen::Names(_) => "Names",
         }
     }
 
@@ -651,10 +964,25 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 5 => Nav::Push(NOTICE, Arg(Notice::BatteryLow.arg())),
                 _ => Nav::Stay,
             },
+            // Offered from its own screen before the cable was plugged in:
+            // the computer has what it is to have.
+            #[cfg(feature = "sound-card")]
+            ServiceEvent::Usb { host: true } if cx.svc.sound_card().phase.is_on() => Nav::Stay,
+            #[cfg(feature = "remote")]
+            ServiceEvent::Usb { host: true } if cx.svc.remote_link().is_on() => Nav::Stay,
+            #[cfg(feature = "remote")]
+            ServiceEvent::Other { kind: other::REMOTE, .. } => {
+                crate::remote::link_changed(cx.svc);
+                Nav::Stay
+            }
             ServiceEvent::Usb { host: true } => match cx.svc.setting(id::USB_WHEN_CONNECTED) {
                 0 => Nav::Push(USB_CONNECT, Arg(0)),
+                // It would end what is being recorded: the user chooses.
+                2 if captures(cx.svc).is_some() => Nav::Push(USB_CONNECT, Arg(0)),
                 // Present disk image…: the USB Drive app chooses the image.
                 4 => Nav::Push(USB_DRIVE, Arg(0)),
+                #[cfg(feature = "sound-card")]
+                5 if cx.svc.usb_audio_built() => Nav::Push(SOUND_CARD, Arg(0)),
                 n => {
                     let mode = match n {
                         2 => UsbMode::FileTransfer,
@@ -698,11 +1026,38 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 }
                 Nav::Stay
             }
+            // The card task answers a while after the menu (it finds the
+            // file's folder first): the user may be anywhere by then.
+            ServiceEvent::Other { kind: other::PLAYLIST, value } => {
+                if !playlist_event::quiet(value) {
+                    cx.ui.toast(lang.get(playlist_toast(value)));
+                }
+                Nav::Stay
+            }
             // The timer or an alarm rings: the alert goes over whatever
             // is shown (an older alert under it closes itself).
             ServiceEvent::Other { kind: other::TOOLS, value: tools_event::ALERT } => Nav::Push(ALERT, Arg(0)),
-            ServiceEvent::CardRemoved => {
-                cx.ui.toast(lang.get(Str::CardRemoved));
+            // One call for all: this frame is on the deepest stack chain.
+            ServiceEvent::CardRemoved | ServiceEvent::Other { kind: other::PLAYER, .. } => {
+                let mut b = orpheus_ui::text::StrBuf::<48>::new();
+                cx.ui.toast(match se {
+                    ServiceEvent::Other { value: player_event::APE_LEVEL, .. } => {
+                        lang.get(Str::ApeLevelTooHigh)
+                    }
+                    ServiceEvent::Other { value: player_event::RATE, .. } => lang.get(Str::RateTooHigh),
+                    ServiceEvent::Other { value: player_event::MISSING, .. } => lang.get(Str::SongNotFound),
+                    ServiceEvent::Other { value, .. } => {
+                        b.push_str(lang.get(Str::TooFastNow));
+                        b.push(' ');
+                        b.push_u32(value / 100);
+                        b.push('.');
+                        let c = value % 100;
+                        b.push_u32(if c % 10 == 0 { c / 10 } else { c });
+                        b.push('×');
+                        b.as_str()
+                    }
+                    _ => lang.get(Str::CardRemoved),
+                });
                 Nav::Stay
             }
             ServiceEvent::SettingChanged(k) if [id::THEME.0, id::ACCENT.0, id::LANGUAGE.0].contains(&k) => {

@@ -47,3 +47,10 @@ path = "fuzz_targets/books_epub.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "books_say"
+path = "fuzz_targets/books_say.rs"
+test = false
+doc = false
+bench = false

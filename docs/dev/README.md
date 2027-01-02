@@ -7,7 +7,8 @@ Orpheus is two Cargo workspaces, a desktop simulator and one tool,
 |---|---|
 | [Getting started](getting-started.md) | Toolchain, simulator, golden images, the gate, a first change, working with the player safely |
 | [Architecture](architecture.md) | Memory, boot, demand paging, executors, crates, on one page |
-| [How-to guides](how-to/README.md) | Add a screen, a setting, a codec, a driver, a test command, a fuzz target; profile; read a fault record |
+| [How-to guides](how-to/README.md) | Add a screen, a setting, a codec, a driver, a test command, a fuzz target; profile; measure with the cable out; read a fault record; run the code banks in an emulator; make a release |
+| [Test a first install](test-install.md) | For volunteers: a first install and the way back on your own player, and what to send |
 | [Contributing](../../CONTRIBUTING.md) | How changes are proposed and reviewed |
 
 The plan and the log are the deeper sources; these pages link to them

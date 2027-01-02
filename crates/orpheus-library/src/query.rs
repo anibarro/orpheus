@@ -287,16 +287,19 @@ impl Library {
             if (len as usize) < HEADER || store.read_at(file, 0, &mut b)? != HEADER {
                 continue;
             }
-            let Some(h) = Header::decode(&b) else { continue };
-            if u64::from(len) != h.file_len() {
-                continue;
-            }
-            let l = Library::from_parts(file, slot as u8, &h);
+            let Some(l) = Self::open_header(file, slot as u8, len, &b) else { continue };
             if best.is_none_or(|x| l.generation.wrapping_sub(x.generation) as i32 > 0) {
                 best = Some(l);
             }
         }
         Ok(best)
+    }
+
+    // Keep header decoding and construction off the file-read stack.
+    #[inline(never)]
+    fn open_header(file: FileName, slot: u8, len: u32, bytes: &[u8; HEADER]) -> Option<Library> {
+        let h = Header::decode(bytes)?;
+        (u64::from(len) == h.file_len()).then(|| Library::from_parts(file, slot, &h))
     }
 
     pub(crate) fn slot(&self) -> u8 {
@@ -621,6 +624,15 @@ impl Library {
         let mut b = [0u8; TRK_ROW];
         self.read(store, Sec::Trk, at(id, TRK_ROW), &mut b)?;
         Ok(self.track_of(id, &b))
+    }
+
+    /// The title, artist, album and genre ([`Self::text`]) of the row `t`
+    /// for the file `of`: `None` when the row is of another file (its folder
+    /// entry was reused since the scan). An untagged file's title is its
+    /// name without the extension, its artist `""`.
+    #[must_use]
+    pub fn names_of(t: &Track, of: &TrackRef) -> Option<[StrRef; 4]> {
+        (t.r == *of).then_some([t.title, t.artist, t.album, t.genre])
     }
 
     fn track_ref(&self, b: &[u8]) -> TrackRef {
@@ -1027,7 +1039,6 @@ const CANDIDATES: usize = 4;
 
 #[derive(Default)]
 struct Found {
-    n: usize,
     c: [Option<Song>; CANDIDATES],
 }
 
@@ -1035,9 +1046,8 @@ impl Found {
     fn add(&mut self, s: Song) {
         if let Some(i) = self.c.iter().position(|c| c.is_some_and(|c| c.loc == s.loc)) {
             self.c[i] = Some(s);
-        } else if self.n < CANDIDATES {
-            self.c[self.n] = Some(s);
-            self.n += 1;
+        } else if let Some(free) = self.c.iter_mut().find(|c| c.is_none()) {
+            *free = Some(s);
         }
     }
 

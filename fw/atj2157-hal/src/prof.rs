@@ -41,12 +41,77 @@ static PC_ON: AtomicBool = AtomicBool::new(false);
 /// The block. Writers: the sampler interrupt while a PC capture runs, the
 /// MemManage handler while the fault log is on, and the start/stop
 /// functions below, which run only while neither writer can (the timer
-/// stopped, the log flag clear).
+/// stopped, the log flag clear); the parcel calls, only while [`SHARE`]
+/// says no capture has it.
 #[inline(always)]
 fn block() -> &'static mut p::Block {
     // SAFETY: `p::BASE` is 2 KiB of plain SRAM3 (02 §1.2, `mem::SRAM3_PROF`),
     // word aligned, used by nothing else; see above for who writes it when.
     unsafe { &mut *(p::BASE as *mut p::Block) }
+}
+
+/// Whose the block is: a capture's, or a parcel's between two tasks.
+///
+/// Why the two never meet. `parcel_put` and `parcel_take` touch the block
+/// only inside a critical section in which [`p::Share`] said it is not a
+/// capture's. A capture's writers are the T2 handler and the MemManage
+/// handler, which critical sections do not mask; they write only while the
+/// timer runs or `FAULTS_ON` is set, and both of these lie between
+/// `claim` (before the first) and `Share::end` (after the last, in `stop`).
+/// `claim` cannot fall into a parcel's critical section, nor a parcel
+/// between `claim` and `end`.
+static SHARE: p::Share = p::Share::new();
+
+/// Leave `bytes` (at most [`p::PARCEL_MAX`]) and the words of `head` in the
+/// block for [`parcel_take`]. False while a capture runs, or if they do
+/// not fit. In a critical section: no other task sees half a parcel.
+pub fn parcel_put(
+    _cs: critical_section::CriticalSection<'_>,
+    head: [u32; p::PARCEL_HEAD],
+    bytes: &[u8],
+) -> bool {
+    if bytes.len() > p::PARCEL_MAX || !SHARE.put() {
+        return false;
+    }
+    let b = block();
+    // No capture's header any more.
+    b[p::W_MAGIC] = 0;
+    b[1..=p::PARCEL_HEAD].copy_from_slice(&head);
+    // SAFETY: the block after the header, `PARCEL_MAX` bytes of plain RAM
+    // (checked above); no writer of a capture runs (`SHARE`), and no other
+    // parcel call (the critical section).
+    unsafe {
+        let at = (p::BASE as *mut u8).add(4 * (1 + p::PARCEL_HEAD));
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len());
+    }
+    true
+}
+
+/// The parcel's words, its bytes copied to `out` (as many as fit); once.
+/// `None`: there is none, or a capture took the block meanwhile.
+pub fn parcel_take(
+    _cs: critical_section::CriticalSection<'_>,
+    out: &mut [u8],
+) -> Option<[u32; p::PARCEL_HEAD]> {
+    if !SHARE.take() {
+        return None;
+    }
+    let b = block();
+    let mut head = [0u32; p::PARCEL_HEAD];
+    head.copy_from_slice(&b[1..=p::PARCEL_HEAD]);
+    let n = out.len().min(p::PARCEL_MAX);
+    // SAFETY: as in `parcel_put`; `out` is not in the block (nobody has a
+    // reference into it).
+    unsafe {
+        let at = (p::BASE as *const u8).add(4 * (1 + p::PARCEL_HEAD));
+        core::ptr::copy_nonoverlapping(at, out.as_mut_ptr(), n);
+    }
+    Some(head)
+}
+
+/// The block for a capture (a parcel in it is lost).
+fn claim() -> bool {
+    critical_section::with(|_| SHARE.begin())
 }
 
 /// Whether the fault log is on (the fault path's one branch).
@@ -97,7 +162,8 @@ unsafe extern "C" fn tick(frame: *const u32) {
     // SAFETY: the hardware-stacked frame of this exception (PC at word 6,
     // xPSR at word 7 in basic and extended frames).
     let (pc, xpsr) = unsafe { (frame.add(6).read_volatile(), frame.add(7).read_volatile()) };
-    p::push(b, &[p::encode_pc(pc, xpsr & 0x1FF != 0)]);
+    // Level 0, like MemManage: the bank is the interrupted code's.
+    p::push(b, &[p::encode_pc(crate::pager::link_addr(pc), xpsr & 0x1FF != 0)]);
     if b[p::W_MODE] & p::FULL != 0 {
         // A burst capture is complete: stop the timer.
         ctl.write(rtc::tctl::ZIPD);
@@ -125,7 +191,7 @@ fn magic_ok() -> bool {
 /// `PERIOD_MIN_US..=PERIOD_MAX_US`); `burst` stops when the ring is full
 /// instead of thinning. False if a capture runs already.
 pub fn pc_start(period_us: u32, burst: bool) -> bool {
-    if busy() {
+    if busy() || !claim() {
         return false;
     }
     timer_off();
@@ -146,7 +212,7 @@ pub fn pc_start(period_us: u32, burst: bool) -> bool {
 /// Start the fault log (`burst` as for [`pc_start`]). False if a capture
 /// runs already.
 pub fn faults_start(burst: bool) -> bool {
-    if busy() {
+    if busy() || !claim() {
         return false;
     }
     p::start(block(), p::KIND_FAULTS, burst, 0, crate::time::now_us_raw());
@@ -162,9 +228,14 @@ pub fn stop() {
     // Nothing writes the block from here on (single core: a compiler fence
     // keeps the stores below after the ones above).
     compiler_fence(Ordering::SeqCst);
-    if magic_ok() {
-        p::stop(block(), crate::time::now_us_raw());
-    }
+    // The header's last word only if the block is still that capture's, in
+    // one critical section with giving it up: a parcel may be in it (a stop
+    // without a capture), or come as soon as it is free.
+    critical_section::with(|_| {
+        if SHARE.end() && magic_ok() {
+            p::stop(block(), crate::time::now_us_raw());
+        }
+    });
 }
 
 /// The header words (for `prof status`); zeros when the block was never
@@ -172,11 +243,14 @@ pub fn stop() {
 #[must_use]
 pub fn header() -> [u32; p::HEADER] {
     let mut h = [0u32; p::HEADER];
-    if magic_ok() {
-        for (i, w) in h.iter_mut().enumerate() {
-            // SAFETY: aligned words of the block.
-            *w = unsafe { core::ptr::read_volatile((p::BASE as usize + 4 * i) as *const u32) };
+    // Not half of it a parcel's.
+    critical_section::with(|_| {
+        if magic_ok() {
+            for (i, w) in h.iter_mut().enumerate() {
+                // SAFETY: aligned words of the block.
+                *w = unsafe { core::ptr::read_volatile((p::BASE as usize + 4 * i) as *const u32) };
+            }
         }
-    }
+    });
     h
 }

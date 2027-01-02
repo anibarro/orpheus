@@ -11,10 +11,10 @@ use orpheus_fs::{CacheSlot, DirEntry, FsKind, MountOptions, OpenMode, Volume};
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_library::card::{CardTags, TagState};
 use orpheus_library::{Builder, LIBRARY_DIR, Library, Progress, Song};
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_rec::name::Stamp;
 use orpheus_tape::deck::{Config, Deck, Told};
-use orpheus_tape::io::{Activity, Card, Catalog, End, READ_BYTES, Stage, Work};
+use orpheus_tape::io::{Activity, Card, Catalog, End, OUT_BYTES, READ_BYTES, Stage, Work};
 use orpheus_tape::live::Live;
 use orpheus_tape::split::Rds;
 
@@ -134,7 +134,7 @@ pub fn record(vol: &mut Vol<'_>, prog: &Prog, cfg: Config, cat: &mut Lib, run: R
     live.borrow_mut().station_info("TEST FM", 10);
     let mut stage = vec![0u8; stage_bytes];
     let mut read = vec![0u8; READ_BYTES];
-    let mut out = vec![0u8; MAX_BLOCK_BYTES];
+    let mut out = vec![0u8; OUT_BYTES];
     let mut notes = Vec::new();
     let mut ev = prog.events.clone();
     ev.sort_by_key(|(f, _)| *f);
@@ -268,7 +268,7 @@ pub fn album_track(vol: &mut Vol<'_>, dir: &str, name: &str, artist: &str, title
     let p = orpheus_rec::Params { rate: 16_000, channels: 2, format: orpheus_rec::Format::Wav, level: 1 };
     let mut enc = Encoder::new(p, vec![0i16; BUF_SAMPLES]);
     let mut audio = Vec::new();
-    let mut blk = vec![0u8; MAX_BLOCK_BYTES];
+    let mut blk = vec![0u8; OUT_BYTES];
     let pcm = vec![1000i16; 16_000 * 2];
     let mut rest = &pcm[..];
     while !rest.is_empty() {

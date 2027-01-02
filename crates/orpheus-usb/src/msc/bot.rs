@@ -72,6 +72,13 @@ pub fn csw(tag: u32, residue: u32, status: u8) -> [u8; 13] {
 /// 512 B per DMA, one wait each, 2.3 MB/s).
 #[allow(async_fn_in_trait)]
 pub trait BulkIn: EndpointIn {
+    /// Stall the endpoint (until the host clears it), if it can.
+    fn stall(&mut self) {}
+    /// Whether it is stalled now.
+    fn stalled(&self) -> bool {
+        false
+    }
+
     async fn send(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
         let mps = usize::from(self.info().max_packet_size).max(1);
         for p in buf.chunks(mps) {
@@ -96,6 +103,13 @@ pub trait BulkIn: EndpointIn {
 /// host ended with a short packet. The default reads packet by packet.
 #[allow(async_fn_in_trait)]
 pub trait BulkOut: EndpointOut {
+    /// Stall the endpoint (until the host clears it), if it can.
+    fn stall(&mut self) {}
+    /// Whether it is stalled now.
+    fn stalled(&self) -> bool {
+        false
+    }
+
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let mps = usize::from(self.info().max_packet_size).max(1);
         let mut got = 0;
@@ -193,12 +207,12 @@ impl<'b, I: BulkIn, O: BulkOut, B: BlockDevice> Bot<'b, I, O, B> {
     /// came is no CBW): the host may still be sending data or waiting for
     /// a CSW. Both endpoints stall, so that it learns of it at once, until
     /// its reset recovery (BOT §5.3.4, §6.6.1): [`Self::recovered`].
-    pub async fn fault(&mut self) {
+    pub fn fault(&mut self) {
         self.ahead = None;
         self.last_end = u64::MAX;
         self.stats.phase_errors += 1;
-        self.ep_in.set_stalled(true).await;
-        self.ep_out.set_stalled(true).await;
+        self.ep_in.stall();
+        self.ep_out.stall();
     }
 
     /// After [`Self::fault`], asked every few ms: whether the next CBW may
@@ -206,14 +220,14 @@ impl<'b, I: BulkIn, O: BulkOut, B: BlockDevice> Bot<'b, I, O, B> {
     /// since the fault. Before it, an endpoint the host merely cleared
     /// stalls again (a host clears the IN endpoint alone to ask for the CSW
     /// once more: without a new stall it would wait for its time-out).
-    pub async fn recovered(&mut self, reset: bool) -> bool {
-        let (i, o) = (self.ep_in.is_stalled(), self.ep_out.is_stalled());
+    pub fn recovered(&mut self, reset: bool) -> bool {
+        let (i, o) = (self.ep_in.stalled(), self.ep_out.stalled());
         if !reset {
             if !i {
-                self.ep_in.set_stalled(true).await;
+                self.ep_in.stall();
             }
             if !o {
-                self.ep_out.set_stalled(true).await;
+                self.ep_out.stall();
             }
             return false;
         }
@@ -734,27 +748,36 @@ mod tests {
     /// An endpoint that can stall, and whose OUT side fails on demand.
     struct SIn(In, bool);
     struct SOut(Out, bool);
-    macro_rules! stalls {
-        ($t:ty) => {
-            impl Endpoint for $t {
-                fn info(&self) -> EndpointInfo {
-                    self.0.info
-                }
-                async fn wait_enabled(&mut self) {}
-                fn is_enabled(&self) -> bool {
-                    true
-                }
-                async fn set_stalled(&mut self, stalled: bool) {
-                    self.1 = stalled;
-                }
-                fn is_stalled(&self) -> bool {
-                    self.1
-                }
-            }
-        };
+    impl Endpoint for SIn {
+        fn info(&self) -> EndpointInfo {
+            self.0.info
+        }
+        async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, stalled: bool) {
+            self.1 = stalled;
+        }
+        fn is_stalled(&self) -> bool {
+            self.1
+        }
     }
-    stalls!(SIn);
-    stalls!(SOut);
+    impl Endpoint for SOut {
+        fn info(&self) -> EndpointInfo {
+            self.0.info
+        }
+        async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, stalled: bool) {
+            self.1 = stalled;
+        }
+        fn is_stalled(&self) -> bool {
+            self.1
+        }
+    }
     impl EndpointIn for SIn {
         async fn write_transfer(&mut self, buf: &[u8], zlp: bool) -> Result<(), EndpointError> {
             self.0.write_transfer(buf, zlp).await
@@ -769,8 +792,20 @@ mod tests {
             }
         }
     }
-    impl BulkIn for SIn {}
-    impl BulkOut for SOut {}
+    macro_rules! stalls {
+        ($t:ident, $e:ty) => {
+            impl $t for $e {
+                fn stall(&mut self) {
+                    self.1 = true;
+                }
+                fn stalled(&self) -> bool {
+                    self.1
+                }
+            }
+        };
+    }
+    stalls!(BulkIn, SIn);
+    stalls!(BulkOut, SOut);
 
     /// 2026-12-31, a player on a Mac: a WRITE whose data transfer failed on
     /// the player got no CSW and no stall. What was left of its data was
@@ -802,19 +837,19 @@ mod tests {
             // command, never silently dropped.
             assert!(bot.serve_one().await.is_err());
             assert!(bot.ep_in.0.sent.is_empty());
-            bot.fault().await;
+            bot.fault();
             assert!(bot.ep_in.1 && bot.ep_out.1);
             // The host clears the IN endpoint alone and asks for the CSW
             // again: a stall again, not a wait.
             bot.ep_in.1 = false;
-            assert!(!bot.recovered(false).await);
+            assert!(!bot.recovered(false));
             assert!(bot.ep_in.1 && bot.ep_out.1);
             // The reset, then both endpoints cleared.
-            assert!(!bot.recovered(true).await);
+            assert!(!bot.recovered(true));
             bot.ep_in.1 = false;
-            assert!(!bot.recovered(true).await);
+            assert!(!bot.recovered(true));
             bot.ep_out.1 = false;
-            assert!(bot.recovered(true).await);
+            assert!(bot.recovered(true));
             bot.serve_one().await.unwrap();
         });
         let sent = &bot.ep_in.0.sent;

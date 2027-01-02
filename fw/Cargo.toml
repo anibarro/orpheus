@@ -6,7 +6,7 @@ members = [
     "payloads/monitor", "payloads/norprog", "payloads/norread", "payloads/norwrite", "payloads/norwrite0", "payloads/ramtest", "payloads/rom", "firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage1", "boot/stage2"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.98"
@@ -71,7 +71,19 @@ opt-level = "s"
 [profile.release.package.orpheus-codec-speex]
 opt-level = "s"
 
+[profile.release.package.orpheus-codec-aac]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-alac]
+opt-level = "s"
+
 [profile.release.package.orpheus-codec-wav]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-wavpack]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-ape]
 opt-level = "s"
 
 [profile.release.package.orpheus-ogg]
@@ -95,6 +107,11 @@ opt-level = "s"
 
 [profile.release.package.orpheus-tts]
 opt-level = "s"
+
+# In a bank with room; at "z" a PNG of 2.3 megapixels took 26 s, 40 % of it
+# in closures called for every sample (profile of 2026-12-30).
+[profile.release.package.orpheus-img]
+opt-level = 2
 
 # "s": per accelerometer sample.
 [profile.release.package.orpheus-steps]

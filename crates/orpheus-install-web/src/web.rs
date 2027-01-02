@@ -383,6 +383,11 @@ impl MockDevice {
     pub fn fail_call(&mut self, n: u32) {
         self.m.fail_call = (n > 0).then_some(self.m.calls + n as usize);
     }
+    /// Something else writes to the chip: the original firmware its log
+    /// from `0x7E0000`, or a program of somebody's.
+    pub fn poke(&mut self, at: u32, data: &[u8]) {
+        self.m.nor.load(at, data);
+    }
     /// Power cycle: stage 2 decides.
     pub fn restart(&mut self) {
         self.m.boot();

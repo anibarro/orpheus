@@ -512,6 +512,34 @@ fn incremental_update_equals_a_fresh_build() {
     only_slot_files(&store);
 }
 
+/// Regression (2026-12-25, PG-4): libraries of firmware without MP4 list
+/// `.m4a` files by their names, and an update keeps the row of a file whose
+/// size and date are the same: switched on, their tags would never have
+/// been read. A library of version 2 must not be taken; the build that
+/// follows reads every file's tags.
+#[test]
+fn regress_mp4_files_would_have_kept_their_rows_without_tags() {
+    let mut r = Rng(77);
+    let mut card = random_card(&mut r, 300);
+    let mut store = MemStore::new();
+    let l = build(&mut store, &mut card, cfg());
+    let rows = dump(&l, &mut store, true);
+    // The file as that firmware left it: its header says 2.
+    let slot = store.files.values_mut().find(|v| v.starts_with(b"YLIB")).unwrap();
+    slot[4..6].copy_from_slice(&2u16.to_le_bytes());
+    let crc = orpheus_index::crc32_update(0, &slot[..508]);
+    slot[508..512].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(Library::open(&mut store).unwrap(), None);
+    let (again, _, st) =
+        build_with(&mut store, &mut card, Config { now: 300_000, ..cfg() }, 12 * 1024, 64, 0, &mut r)
+            .unwrap();
+    assert_eq!(st.reused, 0, "{st:?}");
+    assert!(st.read > 0);
+    assert_eq!(again.tracks(), l.tracks());
+    assert_eq!(dump(&again, &mut store, true), rows);
+    only_slot_files(&store);
+}
+
 fn check_recent_after_update(l: &Library, s: &mut MemStore) {
     let mut prev = u32::MAX;
     let mut ids = Vec::new();
@@ -846,4 +874,43 @@ fn find_song_by_normalised_names_and_the_journal() {
     let l2 = build(&mut s, &mut card, cfg());
     assert_eq!(s.len(journal::FILE).unwrap(), None);
     assert!(find_song(Some(&l2), &mut s, &t.artist, &t.title).unwrap().is_some());
+}
+
+/// Regression: Now Playing on the player showed the file name instead of
+/// "Artist – Title" for tagged files (found 2026-12-24 on a player, its
+/// owner comparing it with the simulator): the firmware found the track in
+/// the library but never read its title. [`Library::names_of`] says where
+/// the names are; an untagged file has its name without the extension and no
+/// artist, and a row whose folder entry now holds another file has none.
+#[test]
+fn regress_now_playing_names_from_the_library() {
+    let mut r = Rng(0x4E_414D);
+    let mut card = random_card(&mut r, 300);
+    let mut s = MemStore::new();
+    let l = build(&mut s, &mut card, cfg());
+    let (mut named, mut untagged) = (0, 0);
+    for t in model(&card, SERIAL, 16) {
+        // As the firmware searches: by the place of the file that opened.
+        let id = l.find(&mut s, t.r.locator()).unwrap().unwrap();
+        let row = l.track(&mut s, id).unwrap();
+        let [title, artist, ..] = Library::names_of(&row, &t.r).unwrap();
+        let (mut a, mut b) = ([0u8; 128], [0u8; 128]);
+        let title = l.text(&mut s, title, &mut a).unwrap();
+        let artist = l.text(&mut s, artist, &mut b).unwrap();
+        assert!(orpheus_library::song::same_name(title, &t.title), "{title:?} {:?}", t.title);
+        assert!(orpheus_library::song::same_name(artist, &t.artist), "{artist:?} {:?}", t.artist);
+        assert_eq!(artist.is_empty(), t.artist.is_empty());
+        if artist.is_empty() {
+            untagged += 1;
+        } else {
+            named += 1;
+        }
+        // Another file in the same place of the folder, another card.
+        for other in
+            [TrackRef { name_hash: t.r.name_hash ^ 1, ..t.r }, TrackRef { serial: t.r.serial ^ 1, ..t.r }]
+        {
+            assert_eq!(Library::names_of(&row, &other), None);
+        }
+    }
+    assert!(named > 100 && untagged > 0, "{named} {untagged}");
 }

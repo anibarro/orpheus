@@ -120,6 +120,22 @@ fn suspend_and_resume_with_other_scratch() {
     }
 }
 
+/// Bug (2026-12-31, found on the host before it was on a player): the merge
+/// gave way to a slow card between its heads' reads, and a suspension threw
+/// the heads away: a build suspended after every step stood still for good.
+/// (The library's sort had the same: `extsort.rs::suspended_while_reading`.)
+#[test]
+fn regress_a_merge_suspended_after_every_step_never_ended() {
+    let mut r = Rng(0x2A5);
+    let entries = random_dir(&mut r, 1000);
+    let spec = ALL_SPECS[0];
+    let mut store = MemStore { tired: true, ..MemStore::new() };
+    let mut src = MockDir::new(entries.clone());
+    // (`build_with` gives up after ten million steps.)
+    let (ix, _) = build_with(&mut store, &mut src, spec, 4096, 64, 1).unwrap();
+    check_listing(&mut store, &ix, &entries, spec);
+}
+
 #[test]
 fn resume_with_too_small_scratch_is_refused() {
     let mut r = Rng(78);
@@ -470,4 +486,74 @@ fn letter_table_answers_like_the_index() {
     let mut t = LetterTable::<128>::EMPTY;
     assert!(!t.load(&ix, &mut store).unwrap());
     assert!(!t.is_loaded());
+}
+
+/// VER-2, 2026-12-26: wrong data read back from the build's own files (a
+/// failing card) with a length larger than any name of the folder: the
+/// merge read 0 bytes again and again and the card task never came back.
+#[test]
+fn regress_a_damaged_merge_file_never_ended() {
+    let mut r = Rng(12);
+    let entries = random_dir(&mut r, 700);
+    let run = |s: &mut MemStore| build_with(s, &mut MockDir::new(entries.clone()), NAME, MIN_SCRATCH, 64, 0);
+    let mut s = MemStore::new();
+    run(&mut s).unwrap();
+    let mut refused = 0;
+    for k in 1..=s.reads {
+        for how in 0..6 {
+            let mut s = MemStore::new();
+            s.garble = Some((k, how));
+            match run(&mut s) {
+                Ok((ix, _)) => assert!(ix.count() == 0 || ix.row(&mut s, ix.count() - 1).unwrap().is_some()),
+                Err(e) => {
+                    assert_eq!(e, Error::Corrupt, "read {k}, {how}");
+                    assert!(Index::open(&mut s, DIR, NAME).unwrap().is_none(), "read {k}, {how}");
+                    refused += 1;
+                }
+            }
+            s.garble = None;
+            let (ix, _) = run(&mut s).unwrap();
+            assert_eq!(ix.count() as usize, oracle(&entries, NAME).len());
+        }
+    }
+    assert!(refused > 50, "{refused}");
+}
+
+/// An index that lost its end after it was opened: every question says so.
+#[test]
+fn questions_to_a_file_cut_short() {
+    let entries = random_dir(&mut Rng(4), 300);
+    let mut s = MemStore::new();
+    let ix = build(&mut s, &mut MockDir::new(entries.clone()), NAME, 4096);
+    let last = ix.row(&mut s, ix.count() - 1).unwrap().unwrap();
+    s.get_mut(ix.file()).unwrap().truncate(600);
+    let mut name = vec![0; orpheus_index::MAX_NAME];
+    let probe = Probe { name: "m", is_dir: false, hidden: false, size: 0, mtime: 0, loc: last.loc };
+    assert_eq!(ix.row(&mut s, 200), Err(Error::Corrupt));
+    assert_eq!(ix.position_of(&mut s, last.loc), Err(Error::Corrupt));
+    assert_eq!(ix.find(&mut s, &mut MockDir::new(entries), &probe, &mut name), Err(Error::Corrupt));
+    assert_eq!(ix.letter(&mut s, 3), Err(Error::Corrupt));
+    assert_eq!(ix.seek_letter(&mut s, 3, true), Err(Error::Corrupt));
+    assert_eq!(ix.seek_letter(&mut s, 3, false), Err(Error::Corrupt));
+    assert_eq!(ix.read_letter_runs(&mut s, 0, &mut [(0, None); 4]), Err(Error::Corrupt));
+    assert_ne!(ix.verify(&mut s, &mut [0; 64]), Ok(true));
+    let mut t = LetterTable::<64>::default();
+    assert_eq!(t.load(&ix, &mut s), Err(Error::Corrupt));
+    assert!(!t.is_loaded());
+}
+
+/// A letter table filled run by run (the library's): only runs in order
+/// inside the listing; anything else empties it.
+#[test]
+fn letter_table_by_runs() {
+    let mut t = LetterTable::<3>::default();
+    assert!(t.begin(10) && t.push(0, None) && t.push(4, Some('A')) && t.push(7, Some('Ž')));
+    assert_eq!((t.letter(0), t.letter(6), t.letter(9)), (None, Some('A'), Some('Ž')));
+    assert!(!t.push(8, Some('Z')) && !t.is_loaded(), "a fourth run in a table of three");
+    for (first, letter) in [(4, Some('B')), (3, Some('B')), (10, Some('B')), (8, Some('𝔅'))] {
+        assert!(t.begin(10) && t.push(0, None) && t.push(4, Some('A')));
+        assert!(!t.push(first, letter) && !t.is_loaded(), "{first} {letter:?}");
+        assert_eq!(t.letter(4), None);
+    }
+    assert!(!t.begin(65_536) && !t.push(0, None));
 }

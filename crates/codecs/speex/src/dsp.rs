@@ -88,9 +88,6 @@ pub fn highpass(y: &mut [f32], filt: usize, mem: &mut [f32; 2]) {
 /// `iir_mem16`: all-pole synthesis filter `1/A(z)`, in place.
 pub fn iir_mem16(y: &mut [f32], den: &[f32], mem: &mut [f32]) {
     let ord = den.len().min(mem.len());
-    if ord == 0 {
-        return;
-    }
     for v in y {
         let yi = *v + mem[0];
         let nyi = -yi;
@@ -335,8 +332,8 @@ pub fn multicomb(
     if corr1 < 0.0 {
         corr1 = 0.0;
     }
-    let pgain1 = if corr0 > iexc0_mag * exc_mag { 1.0 } else { corr0 / exc_mag / iexc0_mag };
-    let pgain2 = if corr1 > iexc1_mag * exc_mag { 1.0 } else { corr1 / exc_mag / iexc1_mag };
+    let pgain1 = (corr0 / exc_mag / iexc0_mag).min(1.0);
+    let pgain2 = (corr1 / exc_mag / iexc1_mag).min(1.0);
     let gg1 = exc_mag / iexc0_mag;
     let gg2 = exc_mag / iexc1_mag;
     let mut g1 = 1.0 - c2 * pgain1 * pgain1;
@@ -452,64 +449,33 @@ pub fn lsp_unquant(kind: LspKind, lsp: &mut [f32], buf: &[u8], bits: &mut Bits) 
     const DIV_256: f32 = 0.003_906_2;
     const DIV_512: f32 = 0.001_953_1;
     const DIV_1024: f32 = 0.000_976_56;
-    let c = |v: i8, k: f32| k * f32::from(v);
-    match kind {
-        LspKind::Nb => {
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.25 * i as f32 + 0.25;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..10 {
-                lsp[i] += c(tables::CDBK_NB[id * 10 + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW2[id * 5 + i], DIV_1024);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH2[id * 5 + i], DIV_1024);
-            }
+    // Six bits choose the vector of `cdbk` that is added to `lsp`.
+    let mut add = |lsp: &mut [f32], cdbk: &[i8], k: f32| {
+        let id = bits.unpack(buf, 6) as usize;
+        let n = lsp.len();
+        for (l, &v) in lsp.iter_mut().zip(&cdbk[id * n..]) {
+            *l += k * f32::from(v);
         }
-        LspKind::Lbr => {
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.25 * i as f32 + 0.25;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..10 {
-                lsp[i] += c(tables::CDBK_NB[id * 10 + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH1[id * 5 + i], DIV_512);
-            }
-        }
-        LspKind::High => {
-            let order = lsp.len();
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.3125 * i as f32 + 0.75;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..order {
-                lsp[i] += c(tables::HIGH_LSP_CDBK[id * order + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..order {
-                lsp[i] += c(tables::HIGH_LSP_CDBK2[id * order + i], DIV_512);
-            }
-        }
+    };
+    let (step, first) = if kind == LspKind::High { (0.3125, 0.75) } else { (0.25, 0.25) };
+    for (i, l) in lsp.iter_mut().enumerate() {
+        *l = step * i as f32 + first;
+    }
+    if kind == LspKind::High {
+        add(lsp, &tables::HIGH_LSP_CDBK, DIV_256);
+        add(lsp, &tables::HIGH_LSP_CDBK2, DIV_512);
+        return;
+    }
+    add(lsp, &tables::CDBK_NB, DIV_256);
+    // Per half: a table, and the finer one that only `Nb` has.
+    let (low, high) = lsp.split_at_mut(5);
+    add(low, &tables::CDBK_NB_LOW1, DIV_512);
+    if kind == LspKind::Nb {
+        add(low, &tables::CDBK_NB_LOW2, DIV_1024);
+    }
+    add(high, &tables::CDBK_NB_HIGH1, DIV_512);
+    if kind == LspKind::Nb {
+        add(high, &tables::CDBK_NB_HIGH2, DIV_1024);
     }
 }
 
@@ -532,6 +498,13 @@ pub fn pitch_unquant_3tap(
     let gi = bits.unpack(pkt, gain_bits) as usize * 4;
     let g = |k: usize| 0.015625 * f32::from(gain_cdbk.get(gi + k).copied().unwrap_or(0)) + 0.5;
     let gain = [g(0), g(1), g(2)];
+    pitch_3tap(buf, exc, exc_out, pitch, gain);
+    (pitch, gain)
+}
+
+/// The adaptive-codebook contribution of a pitch and its three gains (the
+/// second half of `pitch_unquant_3tap`; the encoder builds the same).
+pub fn pitch_3tap(buf: &[f32], exc: usize, exc_out: &mut [f32], pitch: i32, gain: [f32; 3]) {
     let nsf = exc_out.len() as i32;
     exc_out.fill(0.0);
     for i in 0..3 {
@@ -545,7 +518,6 @@ pub fn pitch_unquant_3tap(
             exc_out[j as usize] += gain[2 - i] * buf[at(exc, j - pp - pitch)];
         }
     }
-    (pitch, gain)
 }
 
 /// `forced_pitch_unquant`: a pitch of `start` with gain `coef`, written to
@@ -574,14 +546,18 @@ pub fn split_cb_unquant(exc: &mut [f32], p: &SplitCb, pkt: &[u8], bits: &mut Bit
         signs[i] = p.have_sign && bits.unpack(pkt, 1) != 0;
         ind[i] = bits.unpack(pkt, p.shape_bits) as usize;
     }
+    split_cb_add(exc, p, &ind, &signs);
+}
+
+/// The codebook vectors `ind` with their signs, added to `exc`.
+pub fn split_cb_add(exc: &mut [f32], p: &SplitCb, ind: &[usize; 10], signs: &[bool; 10]) {
+    let n = p.nb_subvect.min(10);
     let sz = p.subvect_size;
-    for i in 0..n {
+    for (i, exc) in exc.chunks_exact_mut(sz).enumerate().take(n) {
         let s = if signs[i] { -1.0f32 } else { 1.0 };
-        for j in 0..sz {
-            let v = f32::from(p.shape_cb.get(ind[i] * sz + j).copied().unwrap_or(0));
-            if let Some(e) = exc.get_mut(sz * i + j) {
-                *e += s * 0.03125 * v;
-            }
+        // (A codebook has as many vectors as `shape_bits` can say.)
+        for (e, &v) in exc.iter_mut().zip(&p.shape_cb[ind[i] * sz..]) {
+            *e += s * 0.03125 * f32::from(v);
         }
     }
 }
@@ -596,6 +572,13 @@ pub fn noise_unquant(exc: &mut [f32], seed: &mut u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_clamps_and_drops_nan() {
+        let mut v = [f32::NAN, -3.0, 0.5, f32::INFINITY, f32::NEG_INFINITY, 2.0];
+        sanitize(&mut v, -1.0, 1.0);
+        assert_eq!(v, [0.0, -1.0, 0.5, 1.0, -1.0, 1.0]);
+    }
 
     #[test]
     fn lsp_to_lpc_flat() {

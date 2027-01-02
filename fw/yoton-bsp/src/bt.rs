@@ -1,6 +1,7 @@
 //! The Bluetooth transmitter module's wiring (01-hardware §5, 06 §4.1,
 //! bluetooth.md §1–2): UART1 on GPIO38/39 (MFP function 10), enable line
-//! GPIO20 (high = on), host-busy line GPIO31 (high = "do not send").
+//! GPIO20 enables the module. This driver holds GPIO31 low. The stock BT8
+//! transmitted Ready and identity replies with GPIO31 driven high in a bench test.
 //!
 //! Pin direction (U-BT-1): the datasheet's pin list gives GPIO38
 //! function 10 = UART1_TX and GPIO39 = UART1_RX (01-hardware §9); the

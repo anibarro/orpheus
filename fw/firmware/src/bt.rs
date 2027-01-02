@@ -20,8 +20,9 @@
 //!   2026-11-24). Nothing else sends 0x24 except the `bt shutdown` test
 //!   command, which runs the same sequence by hand (CLAUDE.md rule 6: no
 //!   other restricted command exists here).
-//! * Headset keys go to the player; a playback start goes to the
-//!   module (command 0x05, sound on); the connected device's name and the last
+//! * Headset keys go to the player; a playback start goes to the module
+//!   (command 0x05, sound on); track metadata uses command 0x31. The
+//!   connected device's name and the last
 //!   device (saved by the UI under [`LAST_KEY`]) go to the UI.
 //! * The Bluetooth app (WP UI-6a) asks through [`request`]: scan, stop,
 //!   connect to an address, cancel, disconnect, forget, the sink's
@@ -51,7 +52,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use orpheus_apps::services::{BT_DEVICES, BtAddr, BtDevice, BtKind, BtList, BtPhase};
 use orpheus_bt::driver::{Driver, Port, SHUTDOWN_WAIT_MS};
 use orpheus_bt::transmitter::Device;
-use orpheus_bt::{Addr, Config, Key, Output, State};
+use orpheus_bt::{Addr, Config, Key, Output, State, TrackInfo};
 use orpheus_ui::event::{BtState, Source};
 use yoton_bsp::bt::{self as hw, Link, Mode};
 
@@ -520,6 +521,31 @@ fn find(d: &Driver, a: Addr) -> Option<&Device> {
     t.paired().iter().chain(t.found()).find(|x| x.addr == a)
 }
 
+/// Read only the published track, away from the audio task and card I/O.
+#[inline(never)]
+fn sync_track(d: &mut Driver, port: &mut HwPort, s: &mut Session, now: u64) -> bool {
+    if !matches!(d.state(), State::Connected | State::Streaming) {
+        return false;
+    }
+    let (source, ready, generation, title, duration_ms, tags) = critical_section::with(|cs| {
+        let p = crate::media::PLAYER.borrow(cs).borrow();
+        (p.source, p.track_ready, p.track_gen, p.title, p.duration_ms, crate::media::track_tags(cs))
+    });
+    let [artist, album, genre] = tags.fields();
+    let track = match source {
+        Source::Playing | Source::Paused if ready => Some((
+            generation,
+            TrackInfo {
+                length_s: (duration_ms / 1000).min(u32::from(u16::MAX)) as u16,
+                fields: [title.as_str(), artist, album, genre],
+            },
+        )),
+        Source::Playing | Source::Paused => return false,
+        Source::Idle | Source::Recording | Source::Radio | Source::Jack => None,
+    };
+    d.request(now, port, &mut |o| s.on_output(o), |t, now, tx| t.sync_track(track, now, tx))
+}
+
 #[embassy_executor::task]
 pub async fn bt() {
     hw::init();
@@ -597,6 +623,9 @@ pub async fn bt() {
             d.request(now_ms(), &mut port, &mut |o| s.on_output(o), |t, now, tx| {
                 t.set_audio_active(playing, now, tx);
             });
+            flush(d, &mut port).await;
+        }
+        if sync_track(d, &mut port, &mut s, now_ms()) {
             flush(d, &mut port).await;
         }
         publish(d, &mut s);
@@ -921,6 +950,7 @@ async fn listen() {
     // ≈ 4 s of 10-ms sampling slices, the executor runs in between.
     for _ in 0..400 {
         l.sample(10_000);
+        // WAITS: rest
         Timer::after_millis(1).await;
     }
     let (falls, lows, n) = (l.falls, l.lows, l.samples);
@@ -940,7 +970,7 @@ async fn listen() {
     });
 }
 
-fn hex(w: &mut Writer<'_>, v: u32, digits: u32) {
+fn hex(w: &mut Writer, v: u32, digits: u32) {
     for i in (0..digits).rev() {
         let d = ((v >> (i * 4)) & 15) as u8;
         w.s(&[if d < 10 { b'0' + d } else { b'A' + d - 10 }]);
@@ -959,7 +989,7 @@ fn state_name(s: State) -> &'static [u8] {
     }
 }
 
-fn device_line(w: &mut Writer<'_>, i: usize, x: &Device) {
+fn device_line(w: &mut Writer, i: usize, x: &Device) {
     w.s(t!(b"\n  ")).u(i as u64).s(t!(b" ")).s(&x.addr.to_text()).s(t!(b" cod="));
     for b in x.cod {
         hex(w, u32::from(b), 2);
@@ -978,7 +1008,7 @@ fn rx_name(rx: Rx) -> &'static [u8] {
     }
 }
 
-fn counter(w: &mut Writer<'_>, label: &[u8], v: u32) {
+fn counter(w: &mut Writer, label: &[u8], v: u32) {
     w.s(label).u(u64::from(v));
 }
 

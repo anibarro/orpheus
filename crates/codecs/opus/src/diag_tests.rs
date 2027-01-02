@@ -12,6 +12,7 @@ fn decode_all(d: &mut OpusDecoder<'_>, src: &mut SliceSource<'_>, max: usize) ->
     for _ in 0..1_000_000 {
         match d.decode(src) {
             Ok(Step::Pcm(PcmBlock::I16(s))) => out.extend_from_slice(s),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(_)) => src.refill(),
             Ok(Step::EndOfStream) => break,
             _ => {}

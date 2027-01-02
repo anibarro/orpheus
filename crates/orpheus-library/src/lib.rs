@@ -77,8 +77,12 @@ mod collate;
 pub mod format;
 mod io;
 pub mod journal;
+pub mod lyrics;
 mod query;
 pub mod song;
+mod wanted;
+
+pub use wanted::Wanted;
 
 pub use build::{Builder, Config, MIN_SCRATCH, Progress, ScanStats, Suspended};
 pub use collate::{sort_name, strip_article};
@@ -190,11 +194,12 @@ impl FileFormat {
     }
 
     /// The tag parser's format, `None` where `orpheus-meta` reads nothing
-    /// useful (Ogg and MP4 carry their tags inside the container): such
-    /// files are listed under their file and folder names without a read.
+    /// useful: such files are listed under their file and folder names
+    /// without a read. (Of an Ogg file it reads the length; its tags are
+    /// inside the container.)
     #[must_use]
     pub fn tag_format(self) -> Option<orpheus_audio::Format> {
-        use orpheus_audio::Format as F;
+        use orpheus_audio::{Format as F, OggCodec};
         Some(match self {
             FileFormat::Mp3 | FileFormat::Mp2 => F::Mpeg,
             FileFormat::Flac => F::Flac,
@@ -202,6 +207,10 @@ impl FileFormat {
             FileFormat::Aiff => F::Aiff,
             FileFormat::Ape => F::Ape,
             FileFormat::WavPack => F::WavPack,
+            FileFormat::Ogg => F::Ogg(OggCodec::Vorbis),
+            FileFormat::Opus => F::Ogg(OggCodec::Opus),
+            FileFormat::Speex => F::Ogg(OggCodec::Speex),
+            FileFormat::Mp4 if orpheus_meta::MP4 => F::Mp4,
             _ => return None,
         })
     }
@@ -224,7 +233,8 @@ impl From<orpheus_apps::services::LibList> for List {
             U::GenreAlbumTracks(i) => List::GenreAlbumTracks(i),
             U::GenreTracks(i) => List::GenreTracks(i),
             U::GenreArtistTracks(i) => List::GenreArtistTracks(i),
-            U::Recent => List::Recent,
+            // Playlists are not the library's (`LibList::in_library`).
+            U::Recent | U::Playlists | U::Playlist(_) => List::Recent,
         }
     }
 }

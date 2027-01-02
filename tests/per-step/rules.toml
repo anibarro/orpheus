@@ -1,0 +1,237 @@
+# The runs of the per-step check (`cargo xtask per-step`, `xtask stack
+# --check`; xtask/src/perstep.rs, 07 §5.6). By hand; the traces it makes of
+# them are in traces.gz.
+
+# Line loads of one step from an empty cache, by the kind's name; the first
+# that matches. Set by the owner's lead, 2026-12-26.
+[[budget]]
+kinds = ["join"]
+loads = 150
+
+# Half a capture ring of a recording: a deadline, unlike the steps.
+[[budget]]
+kinds = ["rec"]
+loads = 12
+
+[[budget]]
+kinds = ["*"]
+loads = 60
+
+# Kinds whose code alone is more than the budget, whatever its places: the
+# most they may load, with what was measured. An entry that is not needed is
+# an error. Splitting these steps is the other way (books' author).
+[[over]]
+kind = "bconv"
+loads = 92
+reason = "2026-12-30: 62 lines touched, 82 loads: an EPUB's step unpacks, reads the text and writes it (110 until the files were made in steps of their own)"
+
+[[over]]
+kind = "bscan"
+loads = 75
+reason = "2026-12-30: 56 lines touched, 65 loads: makes the library's file and reads the first folder"
+
+[[over]]
+kind = "lread"
+loads = 120
+reason = "2026-12-30: 56 lines touched, 100 loads: a list's first step opens it, looks its folder up and reads the first rows, once per opening; the cure would be to split the step"
+
+[[over]]
+kind = "lfolder"
+loads = 100
+reason = "2026-12-30: 51 lines touched, 88 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
+
+# --- the runs: examples that call `orpheus_step_mark` around each step and
+# print `NUMBER KIND`. The first argument is a freshly formatted image, the
+# second `file`: a file, or one `join` generates (alac:, aac:).
+
+[[run]]
+name = "books-search"
+package = "orpheus-books"
+example = "steps"
+args = ["search"]
+feature = "books"
+
+[[run]]
+name = "books-text"
+package = "orpheus-books"
+example = "steps"
+args = ["text"]
+feature = "books"
+
+[[run]]
+name = "books-markdown"
+package = "orpheus-books"
+example = "steps"
+args = ["markdown"]
+feature = "books"
+
+[[run]]
+name = "books-fb2"
+package = "orpheus-books"
+example = "steps"
+args = ["fb2"]
+feature = "books"
+
+[[run]]
+name = "books-epub"
+package = "orpheus-books"
+example = "steps"
+args = ["epub"]
+feature = "books"
+
+# A folder's listing beside music, sorted by its index (`Job::Count` to
+# `Job::Win`); an Up next title and the games' saves are not in it.
+[[run]]
+name = "listing"
+package = "orpheus-index"
+example = "listing"
+
+[[run]]
+name = "lists"
+package = "orpheus-playlist"
+example = "lists"
+feature = "playlists"
+
+[[run]]
+name = "mp3"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "tests/corpus/gapless/mp3_part1.mp3"
+
+[[run]]
+name = "flac"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "tests/corpus/gapless/flac_part1.flac"
+
+[[run]]
+name = "vorbis"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "tests/corpus/gapless/vorbis_part1.ogg"
+
+[[run]]
+name = "wav"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "tests/corpus/gapless/wav_part1.wav"
+
+[[run]]
+name = "opus"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "tests/corpus/opus/celt_fd40_96k.opus"
+
+[[run]]
+name = "aac"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "aac:all_44100_2.aac"
+feature = "aac"
+
+[[run]]
+name = "m4a"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "aac:all_44100_2.m4a"
+feature = "aac"
+
+[[run]]
+name = "alac"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "alac:all16_2_4096.m4a"
+feature = "alac"
+
+[[run]]
+name = "ape"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "crates/codecs/ape/tests/data/normal_44100_2.ape"
+feature = "ape"
+
+[[run]]
+name = "wavpack"
+package = "orpheus-codec-conformance"
+example = "join"
+file = "crates/codecs/wavpack/tests/data/sine_44100_2.wv"
+feature = "wavpack"
+
+[[run]]
+name = "rec-flac"
+package = "orpheus-rec"
+example = "block"
+args = ["flac"]
+
+[[run]]
+name = "rec-adpcm"
+package = "orpheus-rec"
+example = "block"
+args = ["adpcm"]
+
+[[run]]
+name = "rec-wav"
+package = "orpheus-rec"
+example = "block"
+args = ["wav"]
+
+# Clusters found ahead of a recording: no wait in it, a half is due meanwhile.
+[[run]]
+name = "rec-room"
+package = "orpheus-rec"
+example = "room"
+args = []
+
+# --- what the player has instead of the host's parts
+
+[[rename]]
+host = "orpheus_fs::host::FileDisk"
+player = "yoton_bsp::card::Card"
+
+[[rename]]
+host = "orpheus_fs::host::HostError"
+player = "atj2157_hal::sd::Error"
+
+[[stand_in]]
+host = "<yoton_bsp::card::Card as orpheus_fs::block::BlockDevice>::read::{closure#0}"
+player = [
+    "<yoton_bsp::card::Card as orpheus_fs::block::BlockDevice>::read::{closure#0}",
+    "<atj2157_hal::sd::Sd>::read::{closure#0}",
+    "<atj2157_hal::sd::Sd>::data_command::{closure#0}",
+    "<atj2157_hal::sd::Sd>::command::{closure#0}",
+    "<atj2157_hal::sd::Sd>::wait_ts::{closure#0}",
+    "<atj2157_hal::sd::Sd>::check_state",
+    "<atj2157_hal::sd::Sd>::wait_dat0::{closure#0}",
+]
+
+[[stand_in]]
+host = "<yoton_bsp::card::Card as orpheus_fs::block::BlockDevice>::write::{closure#0}"
+player = [
+    "<yoton_bsp::card::Card as orpheus_fs::block::BlockDevice>::write::{closure#0}",
+    "<atj2157_hal::sd::Sd>::write::{closure#0}",
+    "<atj2157_hal::sd::Sd>::wait_ready::{closure#0}",
+    "<atj2157_hal::sd::Sd>::data_command::{closure#0}",
+    "<atj2157_hal::sd::Sd>::command::{closure#0}",
+    "<atj2157_hal::sd::Sd>::wait_ts::{closure#0}",
+    "<atj2157_hal::sd::Sd>::check_state",
+    "<atj2157_hal::sd::Sd>::wait_dat0::{closure#0}",
+    "yoton_bsp::card::pace::{closure#0}",
+]
+
+[[stand_in]]
+host = "<orpheus_audio::source::SliceSource as orpheus_audio::source::ByteSource>::peek"
+player = [
+    "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::peek",
+    "<orpheus_audio::ring::StreamRing as orpheus_audio::source::ByteSource>::peek",
+]
+
+# Inlined on the host.
+[[stand_in]]
+host = "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block"
+player = [
+    "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::encode",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::push",
+    "<orpheus_rec::chain::Chain>::process",
+    "orpheus_rec::meter::amp",
+]

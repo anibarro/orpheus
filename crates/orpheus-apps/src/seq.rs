@@ -2,14 +2,22 @@
 //! SEQ-2; feature `seq`). The model, the file, the step player and the
 //! export are `orpheus-seq`; the screens are `screens::seq`.
 //!
-//! The service holds an [`orpheus_seq::Studio`] (the open project, the
-//! player, the saved projects) the screens read and edit directly; card
-//! work goes through [`SeqService::seq_request`] and is answered by
-//! changing the studio (the list, the open project) and an
-//! `other::SEQ` service event. Rendering is the service's: the firmware's
-//! synth task (SYN-3) or the simulator calls `Studio::render_i16` into
-//! the output while `Sequencer::busy`, whatever the screen shows or
-//! whether it is on.
+//! The service holds an [`orpheus_seq::Studio`] (the open project and the
+//! player) the screens read and edit directly, and the list of the saved
+//! projects; card work goes through [`SeqService::seq_request`] and is
+//! answered by changing them and an `other::SEQ` service event. Rendering
+//! is the service's: the firmware's card task or the simulator calls
+//! `Studio::render_i16` into the output while `Sequencer::busy`, whatever
+//! the screen shows or whether it is on.
+//!
+//! **There is not always a project** (SEQ-FW): on the player it lies in the
+//! memory the decoders use, so it is there from the answer to
+//! [`SeqRequest::New`] or [`SeqRequest::Open`] until [`SeqRequest::Close`],
+//! or until music, a USB cable or a recording needs the memory (it is saved
+//! first). The screens of a project are wrapped in
+//! `screens::seq::WithProject`, which goes back to the list when it is
+//! gone; inside them [`SeqService::seq`] always has one: the service takes
+//! nothing away while the UI handles an event or draws.
 //!
 //! # Settings (05 §7.16 "Settings")
 //!
@@ -21,11 +29,14 @@
 //! "key click off while playing"). MIDI clock out over USB is not here
 //! (with M16's USB MIDI, optional).
 
+pub mod card;
+pub mod desk;
+
 pub use orpheus_seq as core;
-use orpheus_seq::Studio;
 use orpheus_seq::model::{MAX_STEPS, PATTERNS, TEMPO_MAX, TEMPO_MIN, note_label};
 use orpheus_seq::orpheus_synth::kit::FACTORY;
 use orpheus_seq::player::{Options, StepLen};
+use orpheus_seq::{ProjectList, Studio};
 use orpheus_ui::text::StrBuf;
 
 use crate::services::SettingsService;
@@ -35,8 +46,12 @@ use crate::strings::Str;
 /// Card work the screens ask for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SeqRequest {
-    /// Read the project list (`Studio::list`) from `/.orpheus/seq/`.
+    /// Read the project list (`SeqService::seq_list`) from
+    /// `/.orpheus/seq/`.
     List,
+    /// Make room for a new project: an empty one is there when it is done
+    /// (see [`new_project`]). The open one is saved first.
+    New,
     /// Open saved project file `no` (stopping and saving the open one).
     Open(u8),
     /// Save the open project (a new one takes the lowest free number);
@@ -49,6 +64,8 @@ pub enum SeqRequest {
     ExportWav,
     /// Export the song as a Standard MIDI File, `SEQnn.MID`.
     ExportMidi,
+    /// Leaving the app: the project is saved if it changed, and gone.
+    Close,
 }
 
 /// What the last request did (`SeqService::seq_result`).
@@ -63,13 +80,96 @@ pub enum SeqResult {
     Failed,
 }
 
+/// What the player leaves out of a project that is too much to play at its
+/// highest clock (the load governor's order, `orpheus_synth::load`; its
+/// first step, the chorus and the delay, are not in the player's build).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Thinned {
+    /// The reverb.
+    Reverb,
+    /// Some of the notes too.
+    Notes,
+}
+
+/// What is left out since playing began, and whether a screen has said so:
+/// once for each step in a play (`load::Level`).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ThinNews {
+    now: u8,
+    told: u8,
+}
+
+impl ThinNews {
+    pub const NEW: ThinNews = ThinNews { now: 0, told: 0 };
+
+    /// The furthest `load::Level` since playing began (0: nothing is left
+    /// out, or a new play). True: news for the screens.
+    pub fn set(&mut self, level: u8) -> bool {
+        let more = level > self.now;
+        self.now = level;
+        self.told = self.told.min(level);
+        more
+    }
+
+    /// The news, once.
+    pub fn take(&mut self) -> Option<Thinned> {
+        if self.now <= self.told {
+            return None;
+        }
+        self.told = self.now;
+        match self.now {
+            0 | 1 => None,
+            2 => Some(Thinned::Reverb),
+            _ => Some(Thinned::Notes),
+        }
+    }
+}
+
 /// The Sequencer's service (part of `Services` with the feature).
 pub trait SeqService {
-    fn seq(&self) -> &Studio;
-    fn seq_mut(&mut self) -> &mut Studio;
+    /// The open project and its player, if there is one.
+    fn studio(&self) -> Option<&Studio>;
+    fn studio_mut(&mut self) -> Option<&mut Studio>;
+    /// The saved projects.
+    fn seq_list(&self) -> &ProjectList;
     fn seq_request(&mut self, r: SeqRequest);
     /// The outcome of the last request.
     fn seq_result(&self) -> SeqResult;
+    /// How far an export is, per cent, while one runs. Play and every edit
+    /// end it (the song would not be the one it began with).
+    fn seq_progress(&self) -> Option<u8> {
+        None
+    }
+    /// The player began to leave something out: said once ([`ThinNews`]).
+    fn seq_thinned(&mut self) -> Option<Thinned> {
+        None
+    }
+    /// The open project, for the screens that are only there with one
+    /// (`screens::seq::WithProject`).
+    fn seq(&self) -> &Studio {
+        match self.studio() {
+            Some(s) => s,
+            None => no_project(),
+        }
+    }
+    fn seq_mut(&mut self) -> &mut Studio {
+        match self.studio_mut() {
+            Some(s) => s,
+            None => no_project(),
+        }
+    }
+}
+
+/// A project's screen ran without one: a bug in the wrapper.
+#[cold]
+#[inline(never)]
+fn no_project() -> ! {
+    panic!("sequencer: no project")
+}
+
+/// The open project plays.
+pub fn playing<S: SeqService + ?Sized>(s: &S) -> bool {
+    s.studio().is_some_and(|st| st.seq.playing())
 }
 
 /// The settings' ids. Stored as one word ([`id::WORD`]); each reads and
@@ -196,7 +296,7 @@ pub fn new_project<S: SettingsService + SeqService + ?Sized>(s: &mut S, name: &s
 /// Whether a key press may click now: not while the Sequencer plays,
 /// unless "Key click while playing" is on.
 pub fn key_click_allowed<S: SettingsService + SeqService + ?Sized>(s: &S) -> bool {
-    !s.seq().seq.playing() || s.setting(id::CLICK_PLAYING) != 0
+    !playing(s) || s.setting(id::CLICK_PLAYING) != 0
 }
 
 /// `tempo` (1/100 BPM) as "98" or "93.5" (one decimal when not whole).

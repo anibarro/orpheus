@@ -7,10 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Developer images: the tapes go to `/.orpheus/test/radio`.
+test-folder = []
+
 [dependencies]
+embassy-futures = "0.1"
 orpheus-apps = { path = "../orpheus-apps" }
 orpheus-fs = { path = "../orpheus-fs" }
-orpheus-library = { path = "../orpheus-library" }
+orpheus-library = { path = "../orpheus-library", default-features = false }
 orpheus-player = { path = "../orpheus-player" }
 orpheus-rec = { path = "../orpheus-rec" }
 
@@ -20,7 +25,8 @@ orpheus-audio = { path = "../orpheus-audio" }
 orpheus-codec-flac = { path = "../codecs/flac" }
 orpheus-codec-wav = { path = "../codecs/wav" }
 orpheus-index = { path = "../orpheus-index" }
-orpheus-meta = { path = "../orpheus-meta" }
+orpheus-power = { path = "../orpheus-power" }
+orpheus-meta = { path = "../orpheus-meta", default-features = false }
 
 [lints]
 workspace = true

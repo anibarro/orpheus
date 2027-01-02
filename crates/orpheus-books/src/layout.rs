@@ -13,7 +13,9 @@
 //! drawing of one page from its mark find the same lines (the stable
 //! index), and any offset that starts a line can be shown as a page top.
 
-use crate::norm::{BOLD, ITALIC, Item, Kind, item_at};
+use core::cell::Cell;
+
+use crate::norm::{BOLD, ITALIC, Item, Kind, item_here};
 
 /// The bytes one page spans at most: a page ends early rather than grow
 /// past it, so the reader's text window (2 KiB) always holds a page and
@@ -28,6 +30,77 @@ pub trait Metrics {
     /// The advance of `c` in pixels drawn with `style` ([`BOLD`],
     /// [`ITALIC`]; see [`draw_style`]).
     fn advance(&self, c: char, style: u8) -> u16;
+}
+
+/// Entries of a [`Widths`] memo.
+pub const MEMO: usize = 256;
+
+/// Remembers the advances a layout has asked for: [`Widths`] over it.
+/// Valid for one [`Params::font`].
+#[derive(Clone, Debug)]
+pub struct Memo([u32; MEMO]);
+
+impl Memo {
+    pub const EMPTY: Memo = Memo([0; MEMO]);
+}
+
+/// Metrics that ask the fonts once per character and style, and count how
+/// often they had to.
+///
+/// The fonts' code is paged and far from the line breaker's: in an image
+/// where two of its functions shared a line of the code cache, every
+/// character loaded both again, 1,000 loads and 215 ms for one 512-byte
+/// step of the layout, heard while music played (BOOK-GAP, 2026-12-26).
+pub struct Widths<'a> {
+    m: &'a dyn Metrics,
+    /// `advance << 24 | VALID | style << 21 | character`; 0: empty.
+    memo: &'a [Cell<u32>],
+    /// Characters asked of the fonts.
+    asked: Cell<u16>,
+}
+
+const VALID: u32 = 1 << 23;
+
+impl<'a> Widths<'a> {
+    pub fn new(m: &'a dyn Metrics, memo: &'a mut Memo) -> Widths<'a> {
+        Widths { m, memo: Cell::from_mut(&mut memo.0[..]).as_slice_of_cells(), asked: Cell::new(0) }
+    }
+
+    /// How many characters were asked of the fonts.
+    #[must_use]
+    pub fn asked(&self) -> u16 {
+        self.asked.get()
+    }
+
+    #[inline(never)]
+    fn ask(&self, c: char, style: u8, key: u32) -> u16 {
+        self.asked.set(self.asked.get().saturating_add(1));
+        let a = self.m.advance(c, style);
+        if style < 4
+            && a < 256
+            && let Some(e) = self.memo.get(slot(c, style))
+        {
+            e.set(u32::from(a) << 24 | key);
+        }
+        a
+    }
+}
+
+#[inline(always)]
+fn slot(c: char, style: u8) -> usize {
+    (c as usize).wrapping_add(usize::from(style) * 101) % MEMO
+}
+
+impl Metrics for Widths<'_> {
+    // Inlined with the breaker's loop: see [`Liner::run`].
+    #[inline(always)]
+    fn advance(&self, c: char, style: u8) -> u16 {
+        let key = VALID | u32::from(style) << 21 | c as u32;
+        match self.memo.get(slot(c, style)).map(Cell::get) {
+            Some(e) if e & 0x00FF_FFFF == key => (e >> 24) as u16,
+            _ => self.ask(c, style, key),
+        }
+    }
 }
 
 /// The style a paragraph's text is drawn with: headings and subtitles
@@ -196,6 +269,7 @@ pub fn breaks_around(c: char) -> bool {
 
 /// Characters that never begin a line (closing punctuation; kinsoku).
 #[must_use]
+#[inline(always)]
 pub fn no_line_start(c: char) -> bool {
     matches!(
         c,
@@ -283,6 +357,7 @@ impl Liner {
         self.pos
     }
 
+    #[inline(never)]
     fn emit(&mut self, end: u32, last: bool, width: u16, out: &mut impl FnMut(&Line) -> bool) {
         // Refused once: no more lines (one item can end two: a paragraph's
         // last line and a break).
@@ -317,7 +392,15 @@ impl Liner {
         self.after_space = false;
     }
 
-    fn item(&mut self, it: Item, o: u32, len: u32, m: &dyn Metrics, out: &mut impl FnMut(&Line) -> bool) {
+    #[inline(always)]
+    fn item<M: Metrics + ?Sized>(
+        &mut self,
+        it: Item,
+        o: u32,
+        len: u32,
+        m: &M,
+        out: &mut impl FnMut(&Line) -> bool,
+    ) {
         match it {
             Item::Para(k) => {
                 if self.n > 0 {
@@ -340,7 +423,15 @@ impl Liner {
         }
     }
 
-    fn char(&mut self, c: char, o: u32, len: u32, m: &dyn Metrics, out: &mut impl FnMut(&Line) -> bool) {
+    #[inline(always)]
+    fn char<M: Metrics + ?Sized>(
+        &mut self,
+        c: char,
+        o: u32,
+        len: u32,
+        m: &M,
+        out: &mut impl FnMut(&Line) -> bool,
+    ) {
         let st = draw_style(self.kind, self.style);
         if c == ' ' {
             if self.n == 0 {
@@ -437,40 +528,73 @@ impl Liner {
     /// Lay out `bytes`, which start at [`Liner::pos`]. `out` gets every
     /// finished line; returning `false` stops (the rest is not taken).
     /// Returns the bytes taken.
-    pub fn feed(&mut self, bytes: &[u8], m: &dyn Metrics, out: &mut impl FnMut(&Line) -> bool) -> usize {
+    pub fn feed<M: Metrics + ?Sized>(
+        &mut self,
+        bytes: &[u8],
+        m: &M,
+        out: &mut impl FnMut(&Line) -> bool,
+    ) -> usize {
+        self.run(bytes, false, m, out)
+    }
+
+    /// The end of the stream: the last line.
+    pub fn finish<M: Metrics + ?Sized>(&mut self, m: &M, out: &mut impl FnMut(&Line) -> bool) {
+        self.run(&[], true, m, out);
+    }
+
+    /// [`Liner::feed`] and, with `end`, [`Liner::finish`].
+    ///
+    /// One function with everything a character needs inlined, on purpose:
+    /// on the player this is paged code in a direct-mapped cache of 1 KiB
+    /// lines, and two functions called for every character may share a line
+    /// in one image and not in the next. One function of a few KiB cannot
+    /// displace itself. What it still calls comes once a line, once a page,
+    /// or once for a character not met before ([`Widths`]).
+    #[inline(never)]
+    fn run<M: Metrics + ?Sized>(
+        &mut self,
+        bytes: &[u8],
+        end: bool,
+        m: &M,
+        out: &mut impl FnMut(&Line) -> bool,
+    ) -> usize {
         let mut i = 0usize;
-        // Bytes held from the last piece (a character cut at its end):
-        // taken item by item, with bytes of this piece added as needed.
-        while self.pend_n > 0 && !self.stop {
+        while !self.stop {
+            // Bytes held from the last piece (a character cut at its end)
+            // are taken item by item, with bytes of this piece added as
+            // needed.
             let k = usize::from(self.pend_n);
             let held = self.pend;
-            match item_at(&held[..k], 0) {
+            let (from, at) = if k > 0 { (held.get(..k).unwrap_or(&[]), 0) } else { (bytes, i) };
+            let found = item_here(from, at);
+            let start = self.pos;
+            let (it, len) = match found {
                 Some((it, n)) => {
-                    // `n` may be less than held (an invalid sequence reads
-                    // byte by byte): the rest stays held.
-                    let start = self.pos;
                     self.pos += n as u32;
-                    self.pend.copy_within(n..k, 0);
-                    self.pend_n -= n as u8;
-                    self.item(it, start, n as u32, m, out);
+                    if k > 0 {
+                        // `n` may be less than held (an invalid sequence
+                        // reads byte by byte): the rest stays held.
+                        self.pend.copy_within(n..k, 0);
+                        self.pend_n -= n as u8;
+                    } else {
+                        i += n;
+                    }
+                    (it, n as u32)
                 }
-                None => {
+                None if end && k > 0 => {
+                    // The stream ends inside a character.
+                    self.pos += k as u32;
+                    self.pend_n = 0;
+                    (Item::Char('\u{FFFD}'), 1)
+                }
+                None if k > 0 => {
                     let Some(&b) = bytes.get(i) else { return i };
                     if let Some(slot) = self.pend.get_mut(k) {
                         *slot = b;
                         self.pend_n += 1;
                         i += 1;
                     }
-                }
-            }
-        }
-        while !self.stop {
-            match item_at(bytes, i) {
-                Some((it, n)) => {
-                    let o = self.pos;
-                    i += n;
-                    self.pos += n as u32;
-                    self.item(it, o, n as u32, m, out);
+                    continue;
                 }
                 None => {
                     let rest = bytes.get(i..).unwrap_or(&[]);
@@ -481,25 +605,15 @@ impl Liner {
                     }
                     break;
                 }
-            }
+            };
+            self.item(it, start, len, m, out);
         }
-        i
-    }
-
-    /// The end of the stream: the last line.
-    pub fn finish(&mut self, m: &dyn Metrics, out: &mut impl FnMut(&Line) -> bool) {
-        if self.pend_n > 0 {
-            let start = self.pos;
-            self.pos += u32::from(self.pend_n);
-            self.pend_n = 0;
-            self.char('\u{FFFD}', start, 1, m, out);
-        }
-        if self.n > 0 && !self.stop {
-            let end = self.pos;
+        if end && self.n > 0 && !self.stop {
             let w = self.natural();
-            self.emit(end, true, w, out);
+            self.emit(self.pos, true, w, out);
             self.n = 0;
         }
+        i
     }
 
     /// Lines have been refused (`out` returned `false`).
@@ -564,22 +678,20 @@ impl Paginator {
 
     /// Lay out the next `bytes`; `page` gets the mark of each page after
     /// the first. Takes all of `bytes`.
-    pub fn feed(&mut self, bytes: &[u8], m: &dyn Metrics, page: &mut impl FnMut(Mark)) {
-        let pager = &mut self.pager;
-        let pages = &mut self.pages;
-        self.liner.feed(bytes, m, &mut |l: &Line| {
-            if let (_, Some(mk)) = pager.place(l) {
-                *pages += 1;
-                page(mk);
-            }
-            true
-        });
+    pub fn feed<M: Metrics + ?Sized>(&mut self, bytes: &[u8], m: &M, page: &mut dyn FnMut(Mark)) {
+        self.run(bytes, false, m, page);
     }
 
-    pub fn finish(&mut self, m: &dyn Metrics, page: &mut impl FnMut(Mark)) {
+    /// The end of the stream.
+    pub fn finish<M: Metrics + ?Sized>(&mut self, m: &M, page: &mut dyn FnMut(Mark)) {
+        self.run(&[], true, m, page);
+    }
+
+    // (One closure for both: one copy of the breaker's loop.)
+    fn run<M: Metrics + ?Sized>(&mut self, bytes: &[u8], end: bool, m: &M, page: &mut dyn FnMut(Mark)) {
         let pager = &mut self.pager;
         let pages = &mut self.pages;
-        self.liner.finish(m, &mut |l: &Line| {
+        self.liner.run(bytes, end, m, &mut |l: &Line| {
             if let (_, Some(mk)) = pager.place(l) {
                 *pages += 1;
                 page(mk);
@@ -709,7 +821,7 @@ pub fn page(
 pub(crate) mod tests {
     extern crate std;
     use super::*;
-    use crate::norm::{Emit, Writer};
+    use crate::norm::{Emit, Writer, item_at};
     use std::string::String;
     use std::vec::Vec;
 
@@ -1073,6 +1185,70 @@ pub(crate) mod tests {
         // A mark before the window: short, nothing shown.
         let before = page(&b[100..], 100, false, Mark::START, Skip::None, P, &Mono, &mut |_, _| {});
         assert!(before.short && before.lines == 0);
+    }
+
+    /// A word longer than the line behind a shorter one: the short one's
+    /// line ends at the space, the long one is cut where the line is full
+    /// (also when it is full just as the word moves down); nothing is lost.
+    #[test]
+    fn long_words() {
+        let long = "x".repeat(70);
+        for before in 1..30 {
+            let text = std::format!("{} {long} end\n\n", "a".repeat(before));
+            let b = stream(&text);
+            for width in [18u16, 20, 40, 60, 66] {
+                let p = Params { width, ..P };
+                let (mut l, mut lines) = (Liner::new(p, Mark::START), Vec::new());
+                let mut keep = |line: &Line| {
+                    assert!(line.width <= p.avail(line.mark.kind, line.mark.first), "{before}, {width}");
+                    lines.push((line.mark.offset as usize, line.end as usize));
+                    true
+                };
+                l.feed(&b, &Mono, &mut keep);
+                l.finish(&Mono, &mut keep);
+                let got: Vec<u8> = lines.iter().flat_map(|&(a, e)| b[a..e].to_vec()).collect();
+                let want: Vec<u8> = b.iter().copied().filter(|c| *c != b' ').collect();
+                assert_eq!(got.iter().copied().filter(|c| *c != b' ').collect::<Vec<_>>(), want);
+            }
+        }
+    }
+
+    /// One line up at the end of a book whose last page is not full.
+    #[test]
+    fn line_up_at_the_end() {
+        let b = stream("One.\n\nTwo.\n\nThree.\n\n");
+        let mut marks = Vec::new();
+        page(&b, 0, true, Mark::START, Skip::None, P, &Mono, &mut |l, _| marks.push(l.mark));
+        assert_eq!(marks.len(), 3);
+        for (before, from) in [(marks[1].offset, 0), (marks[2].offset, 1), (b.len() as u32, 2), (u32::MAX, 2)]
+        {
+            let mut seen = Vec::new();
+            let i =
+                page(&b, 0, true, Mark::START, Skip::Before(before), P, &Mono, &mut |l, _| seen.push(l.mark));
+            assert_eq!(seen, marks[from..], "before {before}");
+            assert_eq!((usize::from(i.skip), i.next, i.short), (from, None, false));
+        }
+    }
+
+    /// The stream ends inside a character (a cut cache file): a box for it.
+    #[test]
+    fn a_character_cut_off() {
+        let mut b = stream("abc\n\n");
+        b.extend_from_slice(&[0xD0]);
+        for piece in [1, 2, 64] {
+            let (mut l, mut end) = (Liner::new(P, Mark::START), 0);
+            for c in b.chunks(piece) {
+                let mut at = 0;
+                while at < c.len() {
+                    at += l.feed(&c[at..], &Mono, &mut |_| true);
+                }
+            }
+            l.finish(&Mono, &mut |line| {
+                end = line.end;
+                true
+            });
+            assert_eq!(end as usize, b.len(), "in pieces of {piece}");
+        }
     }
 
     #[test]

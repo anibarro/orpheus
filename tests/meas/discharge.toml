@@ -1,0 +1,15 @@
+# One load from full to the firmware's own switch-off (D-13): a day, the
+# player lies untouched. Nothing recorded. The player is off afterwards;
+# plugging USB in starts it.
+title = "Discharge, music with the screen off"
+capture = false
+discharge = true
+floor_mv = 0
+delay_s = 30
+max_minutes = 5760
+
+[[step]]
+name = "music"
+play = "/Music/"
+minutes = 5760
+volume = 12

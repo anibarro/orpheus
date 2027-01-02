@@ -14,8 +14,8 @@ use orpheus_apps::services::{
 use orpheus_apps::services::{AuthEntry, AuthOutcome, AuthRequest, AuthService, Code, VaultState};
 use orpheus_apps::services::{
     Bookmark, BrowseFilter, BrowseService, DirId, Entry, FileOp, FileRef, Levels, LibList, LibListing,
-    LibNow, LibRow, LibraryService, LibraryState, Listing, LyricLine, PicReq, PicState, PictureService,
-    PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
+    LibNow, LibRow, LibraryService, LibraryState, Listing, PicReq, PicState, PictureService, PlayerCmd,
+    PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
 };
 use orpheus_apps::services::{BootSlot, UpdateFile, UpdateInfo, UpdateRequest, UpdateService};
 use orpheus_apps::services::{BtDevice, BtList, BtPhase, BtRequest, StepsInfo, StepsService, ToolsService};
@@ -40,10 +40,13 @@ use crate::books::SimBooks;
 use crate::bt::FakeBt;
 use crate::drive::SimDrive;
 use crate::games::SimGames;
+use crate::jack::SimJack;
 use crate::media::Media;
 use crate::radio::SimRadio;
 use crate::recorder::SimRecorder;
+use crate::remote::SimRemote;
 use crate::seq::SimSeq;
+use crate::soundcard::SimSoundCard;
 use crate::steps::FakeSteps;
 use crate::tape::SimTape;
 use crate::{Host, packs};
@@ -76,6 +79,9 @@ pub struct HostServices {
     /// The recorder (UI-5b): the firmware's session over a fake ADC,
     /// writing to the simulated card.
     pub rec: SimRecorder,
+    /// A recording asked for while the tape finishes: it starts after it
+    /// (the firmware's request queue).
+    rec_waits: bool,
     /// The radio's tape (UI-5e).
     pub tape: SimTape,
     pub langs: Vec<Lang>,
@@ -101,8 +107,12 @@ pub struct HostServices {
     /// The fake accelerometer and the step history (`set:walk=on`,
     /// `set:steps=N`, `set:week=…`, `set:sensor=off`).
     pub steps: FakeSteps,
+    /// Diagnostics › Sound: the sides that sound, until when.
+    tone: (u8, u64),
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
+    /// What sounds for the alert, and how loud.
+    pub alert: tools::Sound,
     /// `set:alarmwake=1`: alarms can wake the player from off (PWR-3c).
     pub alarm_wake: bool,
     /// `set:clockvalid=0`: the RTC lost its time (U-RTC).
@@ -128,20 +138,41 @@ pub struct HostServices {
     pub games_on_home: bool,
     /// The Books app (M15, BOOK-1): the model and its card work.
     pub books: SimBooks,
+    /// Read aloud (BOOK-3).
+    pub reading: orpheus_apps::read_aloud::Reading,
+    /// When read aloud looked last (ms), and whether it was held silent;
+    /// it is to look again (as the firmware's UI loop runs: when woken by
+    /// the voice or the card, on a key, each second).
+    read_seen: (u64, bool),
+    read_due: bool,
     /// Books on Home (the cell before Settings): on, as on the player since
     /// BOOK-1/2 (2026-11-27, firmware feature `books` on by default);
     /// `set:books=off` takes it off.
     pub books_on_home: bool,
     /// The Sequencer (M17, SEQ-1): the studio, the synth, its files.
     pub seq: SimSeq,
+    /// The USB sound card and the fake computer using it (M16, UAC-4).
+    pub sound_card: SimSoundCard,
+    pub remote: SimRemote,
     /// The Sequencer on Home: off (not on the player yet); `set:seq=on`.
     pub seq_on_home: bool,
+    /// The Jack tools (M18): the engine, the open profile, the presets.
+    pub jack: SimJack,
+    /// Jack tools on Home: off (not in the player's firmware);
+    /// `set:jack=on`.
+    pub jack_on_home: bool,
+    /// The IR remote (M18, JACK-2): its state, files and a fake receiver.
+    pub ir: crate::ir::SimIr,
     /// Key clicks the sound output got (Settings › Sound › Key click, 05
     /// §3; the firmware mixes each into its output).
     pub clicks: u32,
     /// Of those, the hold confirmations (Key click = Presses and holds,
     /// A11Y-2).
     pub hold_clicks: u32,
+    /// The games' sounds (GAME-SND).
+    pub game_sound: crate::game_sound::SimGameSound,
+    /// The screen reader (or a book read aloud) speaks.
+    speaking: bool,
     /// The screen timers held as under the firmware's test look (the
     /// simulator stands in for the player there: goldens, `xtask dev
     /// suite`, the fuzzers): `Some` (the default), armed by a session's
@@ -152,6 +183,8 @@ pub struct HostServices {
     drift: services::ClockDrift,
     /// The RDS clock time the clock was last set from (Set from RDS).
     rds_set: Option<u64>,
+    /// What apps keep over a restart.
+    pub kept: orpheus_apps::kept::Kept,
     /// Music while speaking › Paused (TTS-3): the player paused while the
     /// screen reader speaks, as the firmware's UI task does.
     pub speech_pause: services::SpeechPause,
@@ -177,6 +210,12 @@ impl Default for HostServices {
 }
 
 impl HostServices {
+    /// The sides Diagnostics › Sound sounds on now (0 = silent).
+    #[must_use]
+    pub fn test_tone_now(&self) -> u8 {
+        if self.now_ms < self.tone.1 { self.tone.0 } else { 0 }
+    }
+
     /// The services over another card (the browser build's).
     #[must_use]
     pub fn with_media(media: Media) -> Self {
@@ -195,10 +234,12 @@ impl HostServices {
             radio: SimRadio::default(),
             radio_on: false,
             rec: SimRecorder::default(),
+            rec_waits: false,
             tape: SimTape::default(),
             langs: vec![Lang::ENGLISH, packs::russian(), packs::japanese()],
             lang: Lang::ENGLISH,
-            dual_boot: true,
+            // The player's: the full layout has no original firmware to start.
+            dual_boot: false,
             boot_slot: None,
             locked: false,
             lock_request: false,
@@ -212,7 +253,9 @@ impl HostServices {
             drain: DrainLog::default(),
             drain_files: 0,
             steps: FakeSteps::default(),
+            tone: (0, 0),
             tools: Tools::default(),
+            alert: tools::Sound::None,
             alarm_wake: false,
             clock_valid: true,
             clock_run: false,
@@ -225,14 +268,25 @@ impl HostServices {
             games: SimGames::default(),
             games_on_home: true,
             books: SimBooks::default(),
+            reading: orpheus_apps::read_aloud::Reading::new(),
+            read_seen: (0, false),
+            read_due: false,
             books_on_home: true,
             seq: SimSeq::default(),
+            sound_card: SimSoundCard::default(),
+            remote: SimRemote::default(),
             seq_on_home: false,
+            jack: SimJack::default(),
+            jack_on_home: false,
+            ir: crate::ir::SimIr::default(),
             clicks: 0,
             hold_clicks: 0,
+            game_sound: crate::game_sound::SimGameSound::default(),
+            speaking: false,
             timer_hold: Some(services::TimerHold::default()),
             drift: services::ClockDrift::new(),
             rds_set: None,
+            kept: orpheus_apps::kept::Kept::new(),
             speech_pause: services::SpeechPause::new(),
             speech_pauses: 0,
         }
@@ -259,6 +313,28 @@ impl orpheus_apps::games::GamesService for HostServices {
     fn display_on(&self) -> bool {
         self.games.display_on
     }
+
+    /// Not where a key click would not sound either, nor under speech.
+    fn game_effects(&mut self, bits: u32, volume: u8) {
+        let free = services::key_click(1, &self.recorder())
+            && !self.radio_on
+            && !self.jack.on()
+            && !self.sound_card.is_on()
+            && !self.speaking;
+        self.game_sound.ask(self.now_ms, bits, volume, free);
+    }
+
+    fn game_lowers_music(&mut self, ms: u16) {
+        self.game_sound.lower(self.now_ms, ms);
+    }
+}
+
+impl HostServices {
+    /// A game keeps the music lowered now (GAME-SND).
+    #[must_use]
+    pub fn music_lowered(&self) -> bool {
+        self.game_sound.lowered(self.now_ms)
+    }
 }
 
 impl orpheus_apps::books::BooksService for HostServices {
@@ -270,37 +346,349 @@ impl orpheus_apps::books::BooksService for HostServices {
         let r = self.books.test_scope(r);
         self.books.shelf.request(r);
     }
+
+    fn reading(&self) -> &orpheus_books::aloud::Aloud {
+        &self.reading.aloud
+    }
+
+    fn read_aloud(&mut self, c: orpheus_apps::read_aloud::Cmd) {
+        self.reading.ask(c);
+        self.read_due = true;
+    }
+}
+
+impl orpheus_apps::soundcard::SoundCardService for HostServices {
+    fn sound_card(&self) -> orpheus_apps::soundcard::Info {
+        self.sound_card.info(self.usb == UsbState::Host)
+    }
+
+    fn sound_card_request(&mut self, r: orpheus_apps::soundcard::Request) {
+        use orpheus_apps::soundcard::{Request, Source as Input, options};
+        let o = options(self);
+        if r == Request::Start {
+            self.remote_taken();
+            // The output is the computer's, and the microphone may be:
+            // whatever has them ends (06 §2.7).
+            self.media.command(PlayerCmd::Stop, 0);
+            self.seq.give_way(&mut self.media);
+            self.seq_event();
+            self.jack.interrupt();
+            self.jack_events();
+            if self.rec.phase.is_recording() {
+                self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+                self.rec_events();
+            }
+            if self.tape.phase.is_on() {
+                self.tape.stop();
+            }
+        }
+        if (r == Request::Start || r == Request::Apply && self.sound_card.is_on())
+            && o.source != Input::Radio
+            && self.radio.info().phase.is_on()
+        {
+            // The radio goes on when it is what the computer records.
+            self.radio.request(RadioRequest::Stop);
+            self.radio_events();
+        }
+        self.sound_card.request(r, o);
+    }
+}
+
+impl HostServices {
+    /// Something started on the player wants the output or the microphone:
+    /// the sound card ends for it, the computer sees it unplugged.
+    fn sound_card_end(&mut self) {
+        if self.sound_card.is_on() {
+            self.sound_card.request(orpheus_apps::soundcard::Request::Stop, self.sound_card.options);
+            self.select_usb(UsbMode::ChargeOnly);
+        }
+    }
+}
+
+impl orpheus_apps::remote::RemoteService for HostServices {
+    fn remote(&self) -> &orpheus_apps::remote::Remote {
+        &self.remote.state
+    }
+
+    fn remote_mut(&mut self) -> &mut orpheus_apps::remote::Remote {
+        &mut self.remote.state
+    }
+
+    fn remote_link(&self) -> orpheus_apps::remote::Link {
+        self.remote.link()
+    }
+
+    fn remote_request(&mut self, r: orpheus_apps::remote::Request) -> bool {
+        if r == orpheus_apps::remote::Request::Connect {
+            if self.card == CardState::UsbOwned {
+                // The computer would lose a drive it uses.
+                return false;
+            }
+            self.sound_card_end();
+        }
+        self.remote.request(r)
+    }
+}
+
+impl HostServices {
+    /// Something else has the cable now (06 §2.3): the remote's keys are
+    /// released, then it is gone.
+    fn remote_taken(&mut self) {
+        if self.remote.taken() {
+            self.remote_event();
+        }
+    }
+
+    fn remote_event(&mut self) {
+        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::REMOTE, value: 0 }));
+    }
+
+    /// The computer's keyboard layout (Settings › USB).
+    #[must_use]
+    pub fn kbd_layout(&self) -> orpheus_hid::Layout {
+        orpheus_hid::Layout::from_index(u8::try_from(self.settings.get(id::KBD_LAYOUT)).unwrap_or(0))
+    }
+}
+
+impl orpheus_apps::ir::IrService for HostServices {
+    fn ir(&self) -> Option<&orpheus_apps::ir::IrState> {
+        self.ir.get()
+    }
+
+    fn ir_mut(&mut self) -> Option<&mut orpheus_apps::ir::IrState> {
+        self.ir.get_mut()
+    }
+
+    fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
+        use orpheus_apps::jack::{JackRequest, JackService};
+        if !self.jack.keep {
+            self.jack_request(JackRequest::Keep);
+        }
+        self.ir.request(r);
+    }
+
+    fn ir_lease(&self) -> orpheus_apps::ir::Lease {
+        self.ir.lease()
+    }
+
+    fn ir_send(&mut self, held: bool) -> bool {
+        use orpheus_apps::jack::JackService;
+        let code = self.ir.get().filter(|_| self.jack.keep).map(|st| *st.deck.code());
+        code.is_some_and(|c| self.jack_code(&c, held))
+    }
+
+    fn ir_end(&mut self) {
+        self.ir.end();
+    }
 }
 
 impl orpheus_apps::seq::SeqService for HostServices {
-    fn seq(&self) -> &orpheus_seq::Studio {
-        &self.seq.studio
+    fn studio(&self) -> Option<&orpheus_seq::Studio> {
+        self.seq.here.then_some(&*self.seq.studio)
     }
 
-    fn seq_mut(&mut self) -> &mut orpheus_seq::Studio {
-        &mut self.seq.studio
+    fn studio_mut(&mut self) -> Option<&mut orpheus_seq::Studio> {
+        self.seq.here.then_some(&mut *self.seq.studio)
+    }
+
+    fn seq_list(&self) -> &orpheus_seq::ProjectList {
+        &self.seq.desk.list
     }
 
     fn seq_request(&mut self, r: orpheus_apps::seq::SeqRequest) {
-        use orpheus_apps::seq::{SeqRequest, SeqResult};
-        self.seq.result = match r {
-            SeqRequest::List => {
-                self.seq.list(&mut self.media);
-                SeqResult::Done
-            }
-            SeqRequest::Open(no) => self.seq.open(&mut self.media, no),
-            SeqRequest::Save => self.seq.save(&mut self.media),
-            SeqRequest::Delete(no) => self.seq.delete(&mut self.media, no),
-            SeqRequest::ExportWav | SeqRequest::ExportMidi => {
-                let step_len = orpheus_apps::seq::options(self).step_len;
-                self.seq.export(&mut self.media, r == SeqRequest::ExportWav, step_len)
-            }
-        };
-        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::SEQ, value: 0 }));
+        use orpheus_apps::seq::SeqRequest;
+        if matches!(r, SeqRequest::New | SeqRequest::Open(_)) {
+            self.seq_begin();
+        }
+        let step_len = orpheus_apps::seq::options(self).step_len;
+        if self.seq.request(&mut self.media, r, step_len) {
+            self.seq_event();
+        }
     }
 
     fn seq_result(&self) -> orpheus_apps::seq::SeqResult {
-        self.seq.result
+        self.seq.result()
+    }
+
+    fn seq_progress(&self) -> Option<u8> {
+        self.seq.progress()
+    }
+
+    fn seq_thinned(&mut self) -> Option<orpheus_apps::seq::Thinned> {
+        self.seq.thin.take()
+    }
+}
+
+impl HostServices {
+    fn seq_event(&mut self) {
+        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::SEQ, value: 0 }));
+    }
+
+    /// Room for a project (05 §7.16 "On the player"): what has the output
+    /// or the player's decoder memory ends, the music with its place kept.
+    fn seq_begin(&mut self) {
+        self.jack.interrupt();
+        self.jack_events();
+        self.sound_card_end();
+        if matches!(self.media.state().source, Source::Playing | Source::Paused) {
+            self.media.command(PlayerCmd::Stop, 0);
+        }
+        if self.radio.info().phase.is_on() {
+            self.radio.request(RadioRequest::Stop);
+            self.radio_events();
+        }
+        if self.rec.phase.is_recording() {
+            self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+        }
+    }
+
+    /// `ms` pass for the Sequencer: something else that needs the memory
+    /// takes it, the radio only the output; late answers.
+    fn seq_advance(&mut self, ms: u64) {
+        if self.seq.here {
+            let wanted = self.media.state().source == Source::Playing
+                || self.rec.phase.is_recording()
+                || self.tape.phase.is_on()
+                || self.sound_card.is_on()
+                || self.jack.on()
+                || self.card == CardState::UsbOwned;
+            if wanted {
+                self.seq.give_way(&mut self.media);
+                self.seq_event();
+            } else if self.radio.info().phase.is_on() && self.seq.studio.seq.playing() {
+                self.seq.studio.seq.stop();
+            }
+        }
+        if self.seq.late(&mut self.media, ms) {
+            self.seq_event();
+        }
+        self.seq.advance(ms);
+    }
+}
+
+impl orpheus_apps::jack::JackService for HostServices {
+    fn jack(&self) -> orpheus_apps::jack::JackState {
+        self.jack.state()
+    }
+
+    fn jack_profile(&self, f: &mut dyn FnMut(&orpheus_jack::profile::Profile)) {
+        if self.jack.opened == orpheus_apps::jack::Opened::Yes {
+            f(&self.jack.engine.rig.profile);
+        }
+    }
+
+    fn jack_preset(&self, i: usize) -> Option<orpheus_jack::generator::Config> {
+        self.jack.preset(i)
+    }
+
+    fn jack_saved(&self) -> Option<bool> {
+        Some(self.jack.saved)
+    }
+
+    fn jack_request(&mut self, r: orpheus_apps::jack::JackRequest) {
+        use orpheus_apps::jack::JackRequest as R;
+        let limits = orpheus_apps::jack::limits(self);
+        match r {
+            R::Generate(c) => {
+                if c.check(&limits).is_ok() {
+                    self.jack_begin();
+                    self.jack.generate(&c, limits);
+                }
+            }
+            R::Stop => self.jack.stop(),
+            R::Open(file) => {
+                self.jack_begin();
+                let path = self.media.file_path(file);
+                self.jack.open(&mut self.media, path.as_deref(), limits);
+            }
+            // The parser checked every signal of the profile.
+            R::Press(i) => {
+                let _ = self.jack.engine.rig.press(usize::from(i));
+            }
+            R::Set(i, v) => {
+                let _ = self.jack.engine.rig.set(usize::from(i), v);
+            }
+            R::AllOff => self.jack.engine.all_off(),
+            R::Keep => {
+                self.jack_begin();
+                self.jack.keep(limits);
+            }
+            R::Close => self.jack.close(),
+            R::SavePreset(i, c) => self.jack.save(&mut self.media, usize::from(i), c),
+        }
+        self.jack_events();
+    }
+
+    fn jack_code(
+        &mut self,
+        code: &orpheus_jack::keyed::Code<{ orpheus_apps::jack::CODE_SEGMENTS }>,
+        held: bool,
+    ) -> bool {
+        let limits = orpheus_apps::jack::limits(self);
+        self.jack_begin();
+        self.jack.keep(limits);
+        self.jack.engine.key(code, held);
+        self.jack_events();
+        true
+    }
+
+    fn jack_release(&mut self) {
+        self.jack.engine.release_key();
+    }
+
+    fn jack_dir(&mut self) -> Option<DirId> {
+        SimJack::dir(&mut self.media)
+    }
+}
+
+impl HostServices {
+    /// The output is the jack's: the music pauses, the radio and a
+    /// recording stop, Bluetooth audio is off.
+    fn jack_begin(&mut self) {
+        if self.jack.on() {
+            return;
+        }
+        self.sound_card_end();
+        if self.media.state().source == Source::Playing {
+            PlayerService::command(self, PlayerCmd::PlayPause);
+        }
+        if self.radio.info().phase.is_on() {
+            self.radio.request(RadioRequest::Stop);
+            self.radio_events();
+        }
+        if self.rec.phase.is_recording() {
+            self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+        }
+        if self.jack.bt_audio.is_none() {
+            self.jack.bt_audio = Some(core::mem::replace(&mut self.bt.audio, false));
+        }
+    }
+
+    /// After anything that may have changed the engine: Bluetooth audio
+    /// back when the mode is over, an event for the screens.
+    fn jack_events(&mut self) {
+        if !self.jack.on()
+            && let Some(a) = self.jack.bt_audio.take()
+        {
+            self.bt.audio = a;
+        }
+        if self.jack.changed() {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::JACK, value: 0 }));
+        }
+    }
+
+    /// What ends the mode from outside: music, the radio, a recording, the
+    /// card lent to a computer (and an alert, a computer connected and the
+    /// power going off where they happen).
+    fn jack_watch(&mut self) {
+        let busy = self.media.state().source == Source::Playing
+            || self.radio.info().phase.is_on()
+            || self.rec.phase.is_recording()
+            || self.card == CardState::UsbOwned;
+        if busy && self.jack.on() {
+            self.jack.interrupt();
+        }
+        self.jack_events();
     }
 }
 
@@ -340,6 +728,7 @@ impl SettingsService for HostServices {
 
     fn factory_reset(&mut self) {
         self.settings.reset();
+        self.kept.reset();
         self.lang = Lang::ENGLISH;
         self.log.push(Logged::FactoryReset);
     }
@@ -357,6 +746,16 @@ impl PowerService for HostServices {
     fn power(&mut self, req: PowerRequest) {
         if req == PowerRequest::LockKeys {
             self.lock_request = true;
+        }
+        if matches!(
+            req,
+            PowerRequest::PowerOff
+                | PowerRequest::Restart
+                | PowerRequest::StartOriginal
+                | PowerRequest::Recovery
+        ) {
+            self.jack.interrupt();
+            self.remote_taken();
         }
         self.log.push(Logged::Power(req));
     }
@@ -383,12 +782,23 @@ impl PowerService for HostServices {
     }
 }
 
+impl services::KeptService for HostServices {
+    fn kept(&self) -> &orpheus_apps::kept::Kept {
+        &self.kept
+    }
+
+    fn kept_mut(&mut self) -> &mut orpheus_apps::kept::Kept {
+        &mut self.kept
+    }
+}
+
 impl ClockService for HostServices {
     fn now(&self) -> DateTime {
         self.clock
     }
 
     fn set_now(&mut self, t: DateTime) {
+        self.kept.clock_set(orpheus_apps::tools::seconds(&self.clock), orpheus_apps::tools::seconds(&t));
         self.clock = t;
         self.log.push(Logged::SetTime(t));
     }
@@ -421,6 +831,8 @@ impl StorageService for HostServices {
                 }
                 None => o.ok = false,
             },
+            // The firmware measures its card; here the card's word is known.
+            StorageRequest::Speed => (o.dirs, o.files) = (12_340, 20_560),
             StorageRequest::Format => {
                 o.ok = self.media.format_card();
                 self.card = if o.ok { CardState::Ready } else { CardState::Unreadable };
@@ -446,6 +858,15 @@ impl StorageService for HostServices {
 
 impl PlaybackService for HostServices {
     fn playing(&self) -> Option<Playing<'_>> {
+        // The jack gives a signal (or may: a profile is open).
+        if self.jack.on() {
+            return Some(Playing {
+                source: Source::Jack,
+                title: self.lang.get(orpheus_apps::strings::Str::AppJackTools),
+                artist: "",
+                progress: 0,
+            });
+        }
         // The radio's tape: the red dot and the station (● FM).
         if self.tape.phase.is_on() {
             return Some(Playing {
@@ -481,8 +902,20 @@ impl PlaybackService for HostServices {
     }
 
     fn volume_step(&mut self, delta: i8) -> (u8, u8) {
+        if self.sound_card.is_on() {
+            // The volume keys are the computer's output's (06 §2.7).
+            return self.sound_card.volume_step(delta);
+        }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
-        let v = i16::from(self.volume) + i16::from(delta);
+        // On from an alarm's volume, as the firmware.
+        let heard = match std::mem::replace(&mut self.alert, tools::Sound::None) {
+            tools::Sound::Play(l) if self.tools.leave() => l,
+            was => {
+                self.alert = was;
+                self.volume
+            }
+        };
+        let v = i16::from(heard) + i16::from(delta);
         self.volume = u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0);
         self.radio.volume(self.volume);
         (self.volume, max)
@@ -495,6 +928,7 @@ impl UsbService for HostServices {
     }
 
     fn select_usb(&mut self, mode: UsbMode) {
+        self.remote_taken();
         self.log.push(Logged::Usb(mode));
     }
 }
@@ -514,8 +948,13 @@ impl UsbDriveService for HostServices {
 
     fn drive_start(&mut self, req: DriveRequest, name: &str) {
         let test = self.drive_test_mode();
+        if self.media.file_path(req.file).is_none() {
+            // (One of the last images, before any folder was listed.)
+            self.media.learn(orpheus_usb::msc::image::USER_DIR);
+        }
         self.drive.start(req, name, test, &mut self.media);
         if self.drive.info.phase.is_active() {
+            self.remote_taken();
             self.media.command(PlayerCmd::Stop, 0);
             self.card = CardState::UsbOwned;
         }
@@ -555,11 +994,18 @@ impl RadioService for HostServices {
     fn radio_request(&mut self, r: RadioRequest) {
         // Starting the radio stops the music (05 §7.3).
         let starts = matches!(r, RadioRequest::Start | RadioRequest::Tune(_));
+        if starts || matches!(r, RadioRequest::Step { .. } | RadioRequest::Seek { .. }) {
+            self.tools.leave();
+        }
         if starts && self.media.state().source == Source::Playing {
             PlayerService::command(self, PlayerCmd::Stop);
         }
         if starts {
             self.playing = None;
+            // Unless the radio is what the computer records.
+            if self.sound_card.options.source != orpheus_apps::soundcard::Source::Radio {
+                self.sound_card_end();
+            }
         }
         // The radio starts where it was last (Settings, 10 kHz units).
         let r = if r == RadioRequest::Start {
@@ -592,6 +1038,7 @@ impl RadioService for HostServices {
                 if info.phase != services::RadioPhase::Playing {
                     return;
                 }
+                self.sound_card_end();
                 let when = self.clock_valid.then_some(orpheus_rec::name::Stamp {
                     year: self.clock.year,
                     month: self.clock.month,
@@ -615,6 +1062,7 @@ impl RadioService for HostServices {
                 self.tape.start(cfg, &mut self.media, when, info.khz, &ps);
             }
             services::TapeRequest::Stop => self.tape.stop(),
+            services::TapeRequest::GiveUp => self.tape.give_up(),
             services::TapeRequest::Pause(on) => self.tape.pause(on),
         }
         self.tape_events();
@@ -654,7 +1102,9 @@ impl RecorderService for HostServices {
         match r {
             RecRequest::Arm => self.rec.arm(s, &mut self.media),
             RecRequest::Disarm => self.rec.disarm(),
+            RecRequest::Start if self.tape.phase.is_on() => self.rec_waits = true,
             RecRequest::Start => {
+                self.sound_card_end();
                 // No playback while recording (05 §7.5).
                 if self.media.state().source == Source::Playing {
                     PlayerService::command(self, PlayerCmd::Stop);
@@ -792,6 +1242,7 @@ impl SystemService for HostServices {
             App::Games => self.games_on_home,
             App::Books => self.books_on_home,
             App::Sequencer => self.seq_on_home,
+            App::JackTools => self.jack_on_home,
             _ => true,
         }
     }
@@ -801,7 +1252,7 @@ impl SystemService for HostServices {
     }
 
     fn usb_audio_built(&self) -> bool {
-        false
+        self.sound_card.built
     }
 
     fn keys_locked(&self) -> bool {
@@ -810,6 +1261,19 @@ impl SystemService for HostServices {
 
     fn boot_slot(&self) -> Option<BootSlot> {
         self.boot_slot
+    }
+
+    /// As the ladders read with nothing pressed.
+    fn key_ladders(&self) -> [u16; 2] {
+        [1023, 1023]
+    }
+
+    fn motion(&self) -> Option<[i16; 3]> {
+        self.steps.sensor.then_some([-210, 96, 1002])
+    }
+
+    fn test_tone(&mut self, sides: u8) {
+        self.tone = (sides, self.now_ms + services::TONE_MS);
     }
 
     /// Fixed values but the time running (the simulator has no pager,
@@ -845,6 +1309,10 @@ impl System for HostServices {
     }
 
     fn mini_player(&self) -> Option<MiniPlayer<'_>> {
+        // Kept for the IR remote, whose screens say what goes out.
+        if self.jack.keep {
+            return None;
+        }
         services::mini_player(self)
     }
 
@@ -857,6 +1325,8 @@ impl System for HostServices {
         // says so).
         if services::key_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && orpheus_apps::seq::key_click_allowed(self)
+            && !self.jack.on()
+            && !self.sound_card.is_on()
         {
             self.clicks += 1;
         }
@@ -865,6 +1335,8 @@ impl System for HostServices {
     fn key_hold_click(&mut self) {
         if services::hold_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && orpheus_apps::seq::key_click_allowed(self)
+            && !self.jack.on()
+            && !self.sound_card.is_on()
         {
             self.clicks += 1;
             self.hold_clicks += 1;
@@ -880,11 +1352,23 @@ impl System for HostServices {
     }
 
     fn transport(&mut self, k: orpheus_ui::Key, p: orpheus_ui::event::KeyPhase) {
-        services::locked_transport(self, k, p);
+        if !orpheus_apps::soundcard::locked_key(self, k, p)
+            && !orpheus_apps::read_aloud::locked_key(self, k, p)
+        {
+            services::locked_transport(self, k, p);
+        }
     }
 
     fn saver_clock(&self) -> Option<(u8, u8)> {
         services::saver_clock(self)
+    }
+
+    fn key_rules(&mut self, screen_on: bool, locked: bool) -> orpheus_ui::input::KeyRules {
+        orpheus_apps::remote::key_rules(self, screen_on, locked)
+    }
+
+    fn mic_wanted(&self) -> bool {
+        self.sound_card.mic_wanted(self.usb == UsbState::Host)
     }
 }
 
@@ -970,6 +1454,15 @@ impl Host for HostServices {
                     ServiceEvent::CardInserted
                 }));
             }
+            k if k.starts_with("uac") => match self.sound_card.set(k, v) {
+                Some(r) => r?,
+                None => bail!("unknown key {k}"),
+            },
+            "remotepc" => {
+                if !self.remote.set(v) {
+                    bail!("remotepc: asleep, awake");
+                }
+            }
             "usb" => {
                 self.usb = match v {
                     "off" => UsbState::Detached,
@@ -977,6 +1470,10 @@ impl Host for HostServices {
                     "host" => UsbState::Host,
                     _ => bail!("usb: off, charger, host"),
                 };
+                // The computer's ground meets whatever is at the jack.
+                if self.usb == UsbState::Host {
+                    self.jack.interrupt();
+                }
                 evs.push(Event::Service(ServiceEvent::Usb { host: self.usb == UsbState::Host }));
             }
             "bt" => {
@@ -1066,6 +1563,20 @@ impl Host for HostServices {
             // Settings › Storage › Check card (VER-13): a file whose chain
             // is broken (`/Damaged.bin`, its first cluster's link freed).
             "cardbad" => self.media.damage_a_file(),
+            // Pictures come after the frame, as on the player (AU-14b), and
+            // the next n of them end in the middle.
+            // Another card: photographs (`crate::photo_card`).
+            #[cfg(not(target_arch = "wasm32"))]
+            "photocard" => {
+                self.media = Media::with_card(crate::photo_card::image()).expect("the card mounts");
+            }
+            // The wallpaper's file, made of a picture of the card, as Set as
+            // wallpaper leaves it (the setting stays as it is).
+            "wallpaper" => self.media.store_wallpaper(v)?,
+            "picio" => self.media.picio = v == "on",
+            // The folder screens of a firmware without `photos`.
+            "photosbuilt" => self.media.photos_built = v != "0",
+            "picdrop" => self.media.picdrop = v.parse()?,
             // Firmware update (UPD-1): which files the card holds.
             "upd" => {
                 self.update.mode = match v {
@@ -1139,6 +1650,25 @@ impl Host for HostServices {
                 });
                 evs.push(Event::Service(ServiceEvent::Other { kind: services::other::LIBRARY, value: 0 }));
             }
+            // A file the player had to skip.
+            "skipped" => {
+                let value = match v {
+                    "ape-level" => services::player_event::APE_LEVEL,
+                    "rate" => services::player_event::RATE,
+                    "missing" => services::player_event::MISSING,
+                    _ => anyhow::bail!("skipped: ape-level, rate, missing"),
+                };
+                evs.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYER, value }));
+            }
+            // The player cannot decode the track faster than this (percent).
+            "speedcap" => {
+                let cap: u8 = v.parse()?;
+                anyhow::ensure!((100..=200).contains(&cap), "speedcap: 100 to 200");
+                self.media.speed_cap = cap;
+                let value = services::player_event::SPEED + u32::from(cap - 100);
+                evs.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYER, value }));
+            }
+            "playlists" => self.media.add_playlist_demo(),
             "queue" => {
                 // Start an album: takk, kino, yoasobi, podcast; midi writes
                 // the MIDI demo songs to /Music/MIDI first (MIDI-1).
@@ -1147,6 +1677,7 @@ impl Host for HostServices {
                     "yoasobi" => "/Music/YOASOBI/THE BOOK",
                     "podcast" => "/Music/Podcasts",
                     "midi" => self.media.add_midi_demo(),
+                    "lyrics" => self.media.add_lyrics_demo(),
                     _ => "/Music/Sigur Rós/Takk…",
                 };
                 self.media.learn(path);
@@ -1188,6 +1719,7 @@ impl Host for HostServices {
             "dual" => self.dual_boot = on,
             "vault" => self.auth.set_vault(v)?,
             "otpfile" => self.auth.set_file(v),
+            "otpentry" => self.auth.entry_on = v == "on",
             "provision" => self.auth.set_provision(),
             "wrongpin" => self.auth.wrong_pins(v.parse()?),
             "volume" => self.volume = v.parse()?,
@@ -1212,6 +1744,31 @@ impl Host for HostServices {
                 self.set_setting(id::HOME_HIDDEN, if on { hidden & !bit } else { hidden | bit });
                 self.events.push(Event::Service(ServiceEvent::SettingChanged(id::HOME_HIDDEN.0)));
             }
+            "jack" => {
+                self.jack_on_home = on;
+                let hidden = self.settings.get(id::HOME_HIDDEN);
+                let bit = 1 << (App::JackTools as u8);
+                self.set_setting(id::HOME_HIDDEN, if on { hidden & !bit } else { hidden | bit });
+                self.events.push(Event::Service(ServiceEvent::SettingChanged(id::HOME_HIDDEN.0)));
+            }
+            "profiles" => {
+                if !SimJack::demo(&mut self.media) {
+                    bail!("profiles: could not write");
+                }
+            }
+            "profile" => {
+                if !SimJack::test_profile(&mut self.media, v) {
+                    bail!("profile: could not write");
+                }
+            }
+            "jackcapture" => self.jack.capture = on.then(Vec::new),
+            "jackfail" => self.jack.fail = on,
+            "irdemo" => {
+                if !crate::ir::SimIr::add_demo(&mut self.media) {
+                    bail!("irdemo: the card cannot be written");
+                }
+            }
+            "irclear" => self.ir.clear(),
             "seqdemo" => {
                 if self.seq.add_demo(&mut self.media).is_none() {
                     bail!("seqdemo: the card is full of projects");
@@ -1225,6 +1782,15 @@ impl Host for HostServices {
             "seqcapture" => self.seq.capture = on.then(Vec::new),
             "seqfail" => self.seq.fail = on,
             "seqdry" => self.seq.dry = on,
+            // Requests take their time, as on the player.
+            "seqlate" => self.seq.late = on,
+            // What the player's load governor left out (`load::Level`; the
+            // simulator leaves nothing out).
+            "seqthin" => {
+                if self.seq.thin.set(v.parse()?) {
+                    self.seq_event();
+                }
+            }
             // Fill the current pattern's lock store (steps 40–63 of the
             // kick, past a 16-step pattern): the next lock is refused.
             "seqlocksfull" => {
@@ -1317,7 +1883,16 @@ impl Host for HostServices {
             "BookBookmarks" => screens::BOOK_MARKS,
             "BookGoTo" => screens::BOOK_GOTO,
             "Sequencer" => screens::SEQ,
+            "SoundCard" => screens::SOUND_CARD,
+            "Remote" => screens::REMOTE,
+            "Present" => screens::REMOTE_PRESENT,
+            "RemoteKeys" => screens::REMOTE_KEYS,
+            "RemoteKey" => screens::REMOTE_KEY,
             "SeqGrid" => screens::SEQ_GRID,
+            "JackTools" => screens::JACK,
+            "Generator" => screens::JACK_GEN,
+            "JackPresets" => screens::JACK_PRESETS,
+            "JackSettings" => screens::JACK_PAGE,
             "SeqTransport" => screens::SEQ_TRANSPORT,
             "SeqStep" => screens::SEQ_STEP,
             "SeqTrack" => screens::SEQ_TRACK,
@@ -1364,6 +1939,7 @@ impl Host for HostServices {
         // Books: card work in steps, as the firmware's card task would.
         let face = orpheus_apps::books::Face::of(self);
         if self.books.pump(&mut self.media, &face) {
+            self.read_due = true;
             self.events.push(Event::Service(ServiceEvent::Other {
                 kind: orpheus_apps::services::other::BOOKS,
                 value: 0,
@@ -1386,11 +1962,21 @@ impl Host for HostServices {
         self.auth.typed()
     }
 
+    fn pressed(&mut self) -> Vec<&'static str> {
+        let layout = self.kbd_layout();
+        self.remote.news(layout)
+    }
+
+    fn mic_shown(&mut self, shown: bool) {
+        self.sound_card.mic_shown = shown;
+    }
+
     fn timeouts(&self) -> orpheus_ui::input::Timeouts {
-        match self.timer_hold {
+        let t = match self.timer_hold {
             Some(h) => h.timeouts(self),
             None => services::screen_timeouts(self),
-        }
+        };
+        orpheus_apps::remote::timeouts(self, t)
     }
 
     fn rotated(&self) -> Option<bool> {
@@ -1414,21 +2000,94 @@ impl Host for HostServices {
         self.media.state().source == Source::Playing
     }
 
+    fn computer_plays(&self) -> bool {
+        self.sound_card.info(self.usb == UsbState::Host).play.is_some()
+    }
+
     fn speech_step(&mut self, speaking: bool, now_ms: u64) {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);
-        if let Some(cmd) = self.speech_pause.step(c.on && c.music == 1, speaking, src, now_ms) {
+        let on = c.on || self.reading.aloud.is_on();
+        self.speaking = on && speaking;
+        if let Some(cmd) = self.speech_pause.step(on && c.music == 1, on && speaking, src, now_ms) {
             self.speech_pauses += 1;
             self.command(cmd);
         }
     }
 
+    fn read_aloud(&mut self, v: &mut crate::speech::SimSpeech, home: bool, key: bool, now_ms: u64) -> bool {
+        use orpheus_apps::read_aloud::{Around, voice_config};
+        self.read_due |= v.take_poke();
+        if !self.reading.awake() {
+            return false;
+        }
+        if self.reading.starts() && self.radio.info().phase.is_on() {
+            // As music does: the radio stops for it.
+            self.radio.request(RadioRequest::Stop);
+        }
+        if self.reading.starts() && self.jack.on() {
+            // The Jack tools too: they have the output for themselves.
+            self.jack.interrupt();
+            self.jack_events();
+        }
+        if self.reading.starts() {
+            self.sound_card_end();
+        }
+        let hold = self.tools.ringing().is_some()
+            || self.recorder().phase != services::RecPhase::Off
+            || self.radio.info().phase.is_on()
+            || self.jack.on()
+            || self.sound_card.is_on()
+            || (key && services::reader_config(self).on);
+        let due = core::mem::take(&mut self.read_due) | key | home;
+        if !due && self.read_seen.1 == hold && now_ms - self.read_seen.0 < 1000 {
+            return false;
+        }
+        self.read_seen = (now_ms, hold);
+        v.configure_read(&voice_config(self));
+        let around = Around {
+            sleep: self.settings.get(id::SLEEP_TIMER),
+            hold,
+            left: home,
+            now_ms: u32::try_from(now_ms & 0xFFFF_FFFF).unwrap_or(0),
+        };
+        let face = orpheus_apps::books::Face::of(self);
+        let out = self.reading.step(&mut self.books.shelf.shelf, v, &face, &around);
+        if let Some(value) = out.event {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::ALOUD, value }));
+        }
+        if out.slept {
+            self.set_setting(id::SLEEP_TIMER, 0);
+            if self.media.state().source == Source::Playing {
+                self.command(PlayerCmd::PlayPause);
+            }
+        }
+        true
+    }
+
     fn backlight(&self, lit: bool, now_ms: u64) -> Option<u8> {
-        services::backlight(self, lit, self.tools.ringing().is_some(), now_ms)
-            .map(orpheus_power::backlight::Duty::get)
+        let flash =
+            self.tools.ringing().is_some() || orpheus_apps::remote::flash(self, orpheus_ui::Instant(now_ms));
+        services::backlight(self, lit, flash, now_ms).map(orpheus_power::backlight::Duty::get)
+    }
+
+    fn after_draw(&mut self, fb: &mut [u16], overlay: bool) -> bool {
+        let Some(st) = self.media.after_draw(fb, overlay) else { return false };
+        self.picture.set(st);
+        self.events.push(Event::Data(orpheus_ui::event::DataReady {
+            tag: services::data::PICTURE,
+            first: 0,
+            count: 0,
+        }));
+        true
+    }
+
+    fn unhold(&mut self, overlay: bool) -> bool {
+        self.media.unhold(overlay)
     }
 
     fn advance(&mut self, ms: u64) {
+        self.game_sound.advance(self.now_ms, ms);
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         self.media.advance(ms, repeat);
@@ -1451,13 +2110,40 @@ impl Host for HostServices {
         let lib = self.media.library_now();
         self.tape.advance(ms, &mut self.media, &mut self.radio, lib);
         self.tape_events();
+        if self.rec_waits && !self.tape.phase.is_on() {
+            self.rec_waits = false;
+            self.rec_request(RecRequest::Start);
+        }
         self.rec.advance(ms, &mut self.media);
         self.rec_events();
         self.drive.advance(ms, &mut self.media);
         self.drive_events();
         // The Sequencer plays on whatever the screen shows (or whether it
         // is on): the firmware's synth task.
-        self.seq.advance(ms);
+        self.seq_advance(ms);
+        if self.media.state().source == Source::Playing || orpheus_apps::seq::playing(self) {
+            self.sound_card_end();
+        }
+        self.jack.load(&mut self.media);
+        // The IR remote's deck gives its codes to the millisecond.
+        let step = if self.ir.lease() == orpheus_apps::ir::Lease::No { ms.max(1) } else { 1 };
+        let mut left = ms;
+        while left > 0 {
+            left = left.saturating_sub(step);
+            self.jack_watch();
+            let mut new = self.ir.serve(&mut self.media, &mut self.jack);
+            let now = self.ir.now();
+            new |= orpheus_apps::ir::pump(self, now);
+            if new {
+                self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+            }
+            self.jack.advance(step);
+            self.ir.hear(step, &mut self.jack);
+        }
+        self.jack_events();
+        if self.remote.advance(ms, self.usb == UsbState::Host) {
+            self.remote_event();
+        }
         self.update.advance(ms);
         self.now_ms += ms;
         if self.clock_run {
@@ -1472,9 +2158,12 @@ impl Host for HostServices {
         if let Some(e) = tools::poll_service(self, self.now_ms) {
             if e == services::tools_event::ALERT {
                 self.wake = true;
+                // The alarm has the output.
+                self.jack.interrupt();
             }
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
         }
+        self.alert = tools::ring(self, self.now_ms, self.volume);
     }
 }
 
@@ -1497,13 +2186,15 @@ impl AuthService for HostServices {
     fn auth_request(&mut self, r: AuthRequest) {
         let t = self.unix_time();
         let cfg = orpheus_hid::TypistConfig {
-            layout: orpheus_hid::Layout::from_index(
-                u8::try_from(self.settings.get(id::KBD_LAYOUT)).unwrap_or(0),
-            ),
+            layout: self.kbd_layout(),
             keypad_digits: self.settings.get(id::KEYPAD_DIGITS) != 0,
             ..orpheus_hid::TypistConfig::default()
         };
         let enter = self.settings.get(id::ENTER_AFTER_CODE) != 0;
+        if matches!(r, AuthRequest::Type(_)) && self.usb == UsbState::Host {
+            // The typist's keyboard is another device to the computer.
+            self.remote_taken();
+        }
         self.auth.request(r, t, self.usb, cfg, enter);
     }
     fn auth_outcome(&self) -> AuthOutcome {
@@ -1511,6 +2202,25 @@ impl AuthService for HostServices {
     }
     fn provision_pending(&self) -> Option<AuthEntry> {
         self.auth.provision_pending()
+    }
+    fn auth_typing(&self) -> bool {
+        self.auth.entry_on
+    }
+    fn auth_kind(&self) -> orpheus_apps::services::SecretKind {
+        self.auth.core.kind()
+    }
+    fn auth_can_switch(&self) -> bool {
+        self.auth.core.can_switch()
+    }
+    fn draft(&self) -> &orpheus_apps::services::AuthDraft {
+        &self.auth.draft
+    }
+    fn draft_mut(&mut self) -> &mut orpheus_apps::services::AuthDraft {
+        &mut self.auth.draft
+    }
+    fn draft_code(&mut self) -> Option<Code> {
+        let t = self.unix_time();
+        self.auth.draft.code(t)
     }
 }
 
@@ -1541,8 +2251,32 @@ impl BrowseService for HostServices {
     }
     fn file_op(&mut self, op: FileOp) -> bool {
         match op {
-            FileOp::Delete(f) => self.media.delete(f),
+            FileOp::Delete(f) => {
+                // As the firmware: the track that plays gives way first.
+                if self.track().is_some_and(|t| t.file == f) {
+                    PlayerService::command(self, PlayerCmd::Next);
+                }
+                self.media.delete(f)
+            }
         }
+    }
+    fn refresh(&mut self) {
+        self.media.relist();
+    }
+}
+
+impl orpheus_apps::names::NameService for HostServices {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        self.media.name_begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        &self.media.naming
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        Some(&mut self.media.naming)
+    }
+    fn name_go(&mut self) -> bool {
+        self.media.name_go()
     }
 }
 
@@ -1575,11 +2309,28 @@ impl PlayerService for HostServices {
         self.media.queue_entry(i)
     }
     fn want_queue(&mut self, _first: u32, _count: u32) {}
-    fn lyrics_count(&self) -> u32 {
-        self.media.lyrics_count()
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        self.media.queue_file(i)
     }
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>> {
-        self.media.lyric(i)
+    fn want_queue_file(&mut self, i: u32) {
+        self.media.want_queue_file(i);
+        self.events.push(Event::Data(orpheus_ui::event::DataReady {
+            tag: orpheus_apps::services::data::QUEUE,
+            first: 0,
+            count: 0,
+        }));
+    }
+    fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
+        self.media.lyrics()
+    }
+    fn want_lyrics(&mut self) {
+        if self.media.want_lyrics() {
+            self.events.push(Event::Data(orpheus_ui::event::DataReady {
+                tag: orpheus_apps::services::data::LYRICS,
+                first: 0,
+                count: 0,
+            }));
+        }
     }
     fn levels(&self) -> Levels {
         self.media.levels()
@@ -1597,6 +2348,9 @@ impl PlayerService for HostServices {
         self.media.library
     }
     fn command(&mut self, c: PlayerCmd) {
+        if tools::starts_other(&c) {
+            self.tools.leave();
+        }
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         // As the firmware (`Fw::command`): a queue made from a folder or
@@ -1647,6 +2401,9 @@ impl PictureService for HostServices {
         self.picture.set(st);
         st
     }
+    fn photos_built(&self) -> bool {
+        self.media.photos_built
+    }
     fn picture_state(&self) -> PicState {
         self.picture.get()
     }
@@ -1665,6 +2422,9 @@ impl HostServices {
         let on = |id| self.settings.get(id) != 0;
         let (gapless, auto, fade) = (on(id::GAPLESS), on(id::AUTO_BOOKMARK), on(id::FADE_ON_PAUSE));
         self.media.set_options(gapless, auto, fade);
+        let speed = usize::try_from(self.settings.get(id::SPEED)).ok();
+        let speed = speed.and_then(|i| orpheus_apps::settings::SPEEDS.get(i).copied());
+        self.media.set_speed(speed.unwrap_or(100));
     }
 
     /// The fake module's events as service events (and the status bar's

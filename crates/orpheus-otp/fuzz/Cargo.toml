@@ -14,7 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-orpheus-otp = { path = ".." }
+orpheus-otp = { path = "..", features = ["otp-entry"] }
 embassy-futures = "0.1"
 
 # Its own workspace: not part of the host workspace (nightly only).
@@ -31,6 +31,13 @@ bench = false
 [[bin]]
 name = "otp_vault"
 path = "fuzz_targets/otp_vault.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "otp_journal"
+path = "fuzz_targets/otp_journal.rs"
 test = false
 doc = false
 bench = false

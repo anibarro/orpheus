@@ -19,15 +19,16 @@
 use core::borrow::{Borrow, BorrowMut};
 use core::cell::{Ref, RefCell, RefMut};
 
-use orpheus_fs::{BlockDevice, DirEntry, File, Locator, OpenMode, Volume};
+use orpheus_fs::{BlockDevice, DirEntry, File, Locator, OpenMode, Removal, Volume};
 use orpheus_library::journal;
 use orpheus_library::{Song, flags};
-use orpheus_rec::encoder::{Encoder, MAX_HEADER};
+use orpheus_rec::encoder::{Encoder, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::{Format, flac};
 
 use crate::deck::{CHANNELS, Config, Deck, Note, Plan, Save};
+use crate::gate::{Doing, Gate};
 use crate::live::{Live, RingView};
-use crate::name::{self, FileName, Path, RADIO_DIR, RING_DIR, RING_PATH};
+use crate::name::{self, FileName, Path, RADIO_DIR, RING_DIR, RING_PATH, SPARE_DIR};
 use crate::split::{Kind, Piece};
 use crate::tags::{self, Tags};
 
@@ -74,13 +75,35 @@ pub type FsResult<T, D> = orpheus_fs::Result<T, <D as BlockDevice>::Error>;
 pub const LOW_SPACE: u64 = (1 << 20) + (64 << 10);
 /// Frames read from the ring per extraction step (8 KiB of PCM).
 pub const READ_FRAMES: usize = 2048;
+/// The output buffer [`Card::step`] needs: a block of the encoder behind less
+/// than a sector that waits for its rest. Between the steps of a song those
+/// bytes are the song's: nothing else may use the buffer.
+pub const OUT_BYTES: usize = MAX_BLOCK_BYTES + SECTOR;
+const SECTOR: usize = 512;
+/// Clusters for the ring file are found so many bytes at a time, ahead of its
+/// writes. A growing file changes the same sector of the FAT with every
+/// cluster; found ahead, each of those sectors is written once, one between
+/// two chunks of the ring, and not eight in a row when the cache is full (3 s
+/// on an old card).
+const ROOM: u64 = 2 << 20;
+/// The same for a song.
+const SONG_ROOM: u64 = 512 << 10;
+
+/// What is found of it in one go: it waits for nothing, and the capture has a
+/// half due every 35 ms ([`orpheus_rec::reserve::PIECE`]).
+fn piece<D: BlockDevice>(vol: &Volume<'_, D>) -> u64 {
+    u64::from(vol.cluster_size()) * u64::from(orpheus_rec::reserve::PIECE)
+}
 /// The read buffer [`Card::step`] needs.
 pub const READ_BYTES: usize = READ_FRAMES * 2 * CHANNELS as usize;
 /// Fades at a cut without a gap.
 pub const FADE_MS: u64 = 1000;
 /// The write prefix while a song is written (`orpheus-fs` refuses
 /// anything outside it), and the volume's usual one.
+#[cfg(not(feature = "test-folder"))]
 pub const SONG_PREFIX: &str = "/Recordings";
+#[cfg(feature = "test-folder")]
+pub const SONG_PREFIX: &str = "/.orpheus";
 pub const HOME_PREFIX: &str = "/.orpheus";
 
 /// The stage's bytes (the caller's RAM; on the device a slice of the card
@@ -150,7 +173,19 @@ pub enum Activity {
     Finished(End),
 }
 
-/// A piece on its way to a file.
+/// The next song on its way to a file.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)]
+enum Next {
+    None,
+    /// Looked up, waiting for its file ([`Card::open_step`]): the piece, the
+    /// library's answer, whether there is a library.
+    Found(Piece, Option<Song>, bool),
+    /// Decided on, its folder known: its file is begun next
+    /// ([`Card::begin_step`]).
+    Opening(Opening),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Opening {
     piece: Piece,
@@ -176,8 +211,18 @@ pub enum Work {
     Ring,
     /// A step of the song being extracted.
     Extract,
-    /// The song extracted: its end (tags, header, journal, playlist).
+    /// The song extracted: its last block, tags and header.
     Finish,
+    /// The song's file in place of the incomplete copy.
+    Rename,
+    /// Its row in the library's journal.
+    Enter,
+    /// Its line in the tape's playlist.
+    List,
+    /// Clusters for the ring file ahead of its writes.
+    Room,
+    /// One sector of the file system written back.
+    Back,
     /// The song given up (lost, card full, card error): its file removed.
     Abort,
     /// The next finished piece: the deck's rules and the library.
@@ -190,15 +235,6 @@ pub enum Work {
     Idle,
     /// The tape is over.
     Finished(End),
-}
-
-/// A song saved (for `tape status`, the simulator's log and tests).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Saved {
-    pub path: Path,
-    pub bytes: u64,
-    pub frames: u64,
-    pub replaced: bool,
 }
 
 async fn make_dirs<D: BlockDevice>(vol: &mut Volume<'_, D>, dir: &str) {
@@ -247,6 +283,9 @@ async fn ring_read<D: BlockDevice>(
 enum JobNext {
     Extract,
     Finish,
+    Rename,
+    Enter,
+    List,
     /// Given up; the deck has already been told (`unsave`).
     Abort,
 }
@@ -276,7 +315,13 @@ struct Extract<B> {
     next: u64,
     header_len: u64,
     bytes: u64,
+    /// Bytes at the start of the output buffer that are not written yet.
+    fill: usize,
+    /// Bytes of the file that have clusters.
+    room: u64,
     fade: u64,
+    /// Given up: how far its file is removed.
+    gone: Removal,
 }
 
 impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
@@ -291,6 +336,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         target: Option<Path>,
         album: &FileName,
         buf: B,
+        out: &mut [u8],
         scratch: &mut [u8],
     ) -> Result<(), B> {
         let path = match target {
@@ -305,30 +351,18 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         make_dirs(vol, dir).await;
         let opened = vol.open(path.as_str(), OpenMode::Truncate).await;
         vol.set_write_prefix(Some(HOME_PREFIX));
-        let Ok(mut file) = opened else { return Err(buf) };
+        let Ok(file) = opened else { return Err(buf) };
         let enc = Encoder::new(cfg.params(), buf);
         let mut h = [0u8; MAX_HEADER];
         let n = enc.header(&mut h, 0);
-        let mut header_len = n as u64;
         if cfg.format == Format::Flac {
             // STREAMINFO is not the last block: the comments follow.
             if let Some(b) = h.get_mut(4) {
                 *b &= 0x7F;
             }
         }
-        let mut ok = vol.write(&mut file, &h[..n]).await.is_ok();
-        if cfg.format == Format::Flac {
-            let t = song_tags(piece, save, album, cfg);
-            let k = tags::vorbis_block(&t.tags(), scratch);
-            ok &= vol.write(&mut file, &scratch[..k]).await.is_ok();
-            header_len += k as u64;
-        }
-        if !ok {
-            let _ = vol.close(file).await;
-            let _ = remove(vol, path.as_str()).await;
-            return Err(enc.into_buf());
-        }
-        *slot = Some(Extract {
+        // In its place at once: this future holds no second copy.
+        let x = slot.insert(Extract {
             enc,
             file,
             path,
@@ -337,47 +371,118 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
             save: *save,
             album: *album,
             next: piece.start,
-            header_len,
+            header_len: n as u64,
             bytes: 0,
+            fill: 0,
+            room: 0,
             fade: cfg.frames(FADE_MS),
+            gone: Removal::START,
         });
+        let mut ok = x.put(vol, out, &h[..n]).await;
+        if cfg.format == Format::Flac {
+            let k = tags::vorbis_block(&song_tags(piece, save, album, cfg).tags(), scratch);
+            ok &= x.put(vol, out, &scratch[..k]).await;
+            x.header_len += k as u64;
+        }
+        if !ok {
+            let _ = remove(vol, path.as_str()).await;
+            if let Some(x) = slot.take() {
+                return Err(x.into_buf());
+            }
+        }
         Ok(())
     }
 
-    async fn write_out<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, out: &mut [u8]) -> bool {
-        let k = self.enc.encode(out);
-        if k == 0 {
+    /// The whole sectors that wait, to the card. A song is written in whole
+    /// sectors from the file's first byte on: a write that ends inside a
+    /// sector leaves it to the file system's cache, which writes it alone
+    /// (0.2 s on an old card; there were one or two for each block).
+    async fn put_sectors<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, out: &mut [u8]) -> bool {
+        let n = self.fill / SECTOR * SECTOR;
+        if n == 0 {
             return true;
         }
+        // Clusters ahead, as the ring's: else each write that comes to the
+        // end of a cluster is cut in two there.
+        if self.file.position() + n as u64 > self.room {
+            let to = self.room + SONG_ROOM;
+            while self.room < to {
+                self.room = (self.room + piece(vol)).min(to);
+                if vol.reserve(&mut self.file, self.room).await.is_err() {
+                    self.room = to;
+                }
+                // (It waited for nothing: the capture's turn.)
+                embassy_futures::yield_now().await;
+            }
+        }
+        let ok = vol.write(&mut self.file, &out[..n]).await.is_ok();
+        out.copy_within(n..self.fill, 0);
+        self.fill -= n;
+        ok
+    }
+
+    /// `bytes` behind what waits.
+    async fn put<D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<'_, D>,
+        out: &mut [u8],
+        mut bytes: &[u8],
+    ) -> bool {
+        while !bytes.is_empty() {
+            if self.fill == out.len() && !self.put_sectors(vol, out).await {
+                return false;
+            }
+            let k = bytes.len().min(out.len() - self.fill);
+            out[self.fill..self.fill + k].copy_from_slice(&bytes[..k]);
+            self.fill += k;
+            bytes = &bytes[k..];
+        }
+        true
+    }
+
+    async fn write_out<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, out: &mut [u8]) -> bool {
+        if out.len() - self.fill < MAX_BLOCK_BYTES && !self.put_sectors(vol, out).await {
+            return false;
+        }
+        let k = self.enc.encode(&mut out[self.fill..]);
+        self.fill += k;
         self.bytes += k as u64;
-        vol.write(&mut self.file, &out[..k]).await.is_ok()
+        true
     }
 
     async fn step<D: BlockDevice>(
         &mut self,
         vol: &mut Volume<'_, D>,
         ring: &mut File,
-        view: &RingView,
+        live: &RefCell<impl BorrowMut<Live>>,
         read: &mut [u8],
         out: &mut [u8],
     ) -> Step {
+        let view = lr(live).view();
         let p = &self.piece;
         if self.next >= p.end {
             return Step::Ready;
         }
-        let n = (p.end - self.next).min((read.len() / 4) as u64);
+        // Whole sectors of the ring from the second read on: parts of one go
+        // through the file system's cache and push its dirty sectors out.
+        let off = view.offset(self.next) % SECTOR as u64 / 4;
+        let n = (p.end - self.next).min((read.len() / SECTOR * SECTOR / 4) as u64 - off);
         if self.next < view.oldest() {
             return Step::Lost;
         }
-        if self.next + n > view.on_card {
+        // Frames that are on the card: all, or, when the tape stopped while the
+        // card stood still, all but the last ones (a hole).
+        let have = view.on_card.saturating_sub(self.next).min(n);
+        if have < n && !view.last {
             // Not on the card yet (the stage is behind): later.
             return Step::More;
         }
         let bytes = &mut read[..(n * 4) as usize];
-        if !ring_read(vol, ring, view, self.next, bytes).await {
+        bytes[(have * 4) as usize..].fill(0);
+        if have > 0 && !ring_read(vol, ring, &view, self.next, &mut bytes[..(have * 4) as usize]).await {
             return Step::Failed(Fail::RingRead);
         }
-        if let Some((a, b)) = view.hole_in(self.next, self.next + n) {
+        for (a, b) in lr(live).holes_in(self.next, self.next + n) {
             bytes[(a * 4) as usize..(b * 4) as usize].fill(0);
         }
         // Samples with the fades, into the encoder.
@@ -413,8 +518,9 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         Step::More
     }
 
-    /// The last block, the tags, the header; closed and in place. In place
-    /// (`&mut self`; [`Extract::into_buf`] after): a future taking the
+    /// The last block, the tags, the header, and the file's entry: all but
+    /// the last block stays in the file system's cache ([`Work::Back`]). In
+    /// place (`&mut self`; [`Extract::into_buf`] after): a future taking the
     /// extraction by value holds a second copy of it (1.3 KB) — UI-5e's
     /// first run on the player had a 10.5 KB step future.
     async fn finish<D: BlockDevice>(
@@ -423,58 +529,55 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         cfg: &Config,
         out: &mut [u8],
         scratch: &mut [u8],
-    ) -> Option<(Saved, Locator)> {
+    ) -> bool {
         let mut ok = self.write_out(vol, out).await;
         let mut h = [0u8; MAX_HEADER];
-        if cfg.format == Format::Flac {
+        let n = if cfg.format == Format::Flac {
             let n = self.enc.header(&mut h, 0);
             if let Some(b) = h.get_mut(4) {
                 *b &= 0x7F;
             }
-            self.file.set_position(0);
-            ok &= vol.write(&mut self.file, &h[..n.min(flac::HEADER_LEN)]).await.is_ok();
+            n.min(flac::HEADER_LEN)
         } else {
             // The tags (0.7 KB) only while the trailer is built, not
             // across the writes.
             let k = tags::wav_trailer(&song_tags(&self.piece, &self.save, &self.album, cfg).tags(), scratch);
-            self.file.set_position(self.header_len + self.bytes);
-            ok &= vol.write(&mut self.file, &scratch[..k]).await.is_ok();
-            let n = self.enc.header(&mut h, k as u32);
-            self.file.set_position(0);
-            ok &= vol.write(&mut self.file, &h[..n]).await.is_ok();
-        }
+            ok &= self.put(vol, out, &scratch[..k]).await;
+            self.enc.header(&mut h, k as u32)
+        };
+        ok &= self.put_sectors(vol, out).await;
+        ok &= vol.write(&mut self.file, &out[..self.fill]).await.is_ok();
+        self.file.set_position(0);
+        ok &= vol.write(&mut self.file, &h[..n]).await.is_ok();
         let size = self.file.size();
-        // `close` is `flush_file` and the handle's drop.
-        ok &= vol.flush_file(&mut self.file).await.is_ok();
-        let frames = self.enc.frames();
-        if !ok {
-            let _ = remove(vol, self.path.as_str()).await;
-            return None;
-        }
-        let mut path = self.path;
-        if let Some(target) = self.target {
-            vol.set_write_prefix(Some(SONG_PREFIX));
-            let _ = vol.remove(target.as_str()).await;
-            let r = vol.rename(path.as_str(), target.as_str()).await;
-            vol.set_write_prefix(Some(HOME_PREFIX));
-            if r.is_err() {
-                return None;
-            }
-            path = target;
-        }
-        let _ = vol.flush().await;
-        let mut e = DirEntry::new();
-        if vol.stat(path.as_str(), &mut e).await.is_err() {
-            return None;
-        }
-        Some((Saved { path, bytes: size, frames, replaced: self.target.is_some() }, e.locator()))
+        ok &= vol.set_len(&mut self.file, size).await.is_ok();
+        ok &= vol.write_entry(&mut self.file).await.is_ok();
+        ok
+    }
+
+    /// In place of the incomplete copy: a power cut leaves one of them.
+    async fn rename<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) -> bool {
+        let Some(target) = self.target else { return true };
+        vol.set_write_prefix(Some(SONG_PREFIX));
+        let r = vol.rename(self.path.as_str(), target.as_str()).await;
+        vol.set_write_prefix(Some(HOME_PREFIX));
+        self.path = target;
+        r.is_ok()
     }
 
     /// Given up: the file closed and removed (in place, as
-    /// [`Extract::finish`]).
-    async fn abort<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
-        let _ = vol.flush_file(&mut self.file).await;
-        let _ = remove(vol, self.path.as_str()).await;
+    /// [`Extract::finish`]), a step at a time; `true` when it is gone. A
+    /// song can be 15 minutes long: 170 MB as WAV.
+    async fn abort<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) -> bool {
+        if self.gone == Removal::START {
+            let size = self.file.size();
+            let _ = vol.set_len(&mut self.file, size).await;
+            let _ = vol.write_entry(&mut self.file).await;
+        }
+        vol.set_write_prefix(Some(SONG_PREFIX));
+        let r = vol.remove_step(&mut self.gone, self.path.as_str()).await;
+        vol.set_write_prefix(Some(HOME_PREFIX));
+        !matches!(r, Ok(false))
     }
 
     fn into_buf(self) -> B {
@@ -604,9 +707,6 @@ pub struct Card<B> {
     job: Option<Extract<B>>,
     /// What [`Card::job`]'s next step is.
     job_next: JobNext,
-    /// The song just finished, between its file's end and its journal row
-    /// and playlist line ([`Card::finish_step`]).
-    done_save: Option<(Save, Piece, FileName)>,
     /// Why the tape ended with [`End::CardError`].
     pub fail: Option<Fail>,
     spare: Option<B>,
@@ -618,14 +718,21 @@ pub struct Card<B> {
     /// The side of the last playlist line.
     side: Option<u8>,
     end: Option<End>,
-    /// The last song saved.
-    pub last: Option<Saved>,
-    /// A piece looked up and waiting for its file ([`Card::open_step`]):
-    /// the piece, the library's answer, whether there is a library.
-    pending: Option<(Piece, Option<Song>, bool)>,
-    /// A piece decided on, its folder known: its file is begun next
-    /// ([`Card::begin_step`]).
-    opening: Option<Opening>,
+    /// The song after the one being extracted.
+    next: Next,
+    /// When songs may be worked on while the radio goes on.
+    pub gate: Gate,
+    /// Sectors may wait in the file system's cache.
+    back: bool,
+    /// They belong to the ring: they do not wait for the gate.
+    tidy: bool,
+    /// Bytes of the ring file that have clusters, and that it can grow to.
+    room: u64,
+    /// Where the finding that has begun ends.
+    room_to: u64,
+    ring_max: u64,
+    /// The folder [`SPARE_DIR`] was used.
+    spare_used: bool,
     /// Bytes written to songs.
     pub song_bytes: u64,
 }
@@ -657,13 +764,14 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         enc_buf: B,
     ) -> Result<u64, (End, B)> {
         make_dirs(vol, RING_DIR).await;
-        // The tapes' folder now, before the capture: a new folder takes
-        // over a second on the player's card (its cluster zeroed one
-        // sector per write), a hole in the radio once the tape runs.
+        // The tapes' folder now, before the capture, and one that becomes this
+        // tape's: a new folder takes over a second on the player's card (its
+        // cluster zeroed one sector per write), a hole in the radio once the
+        // tape runs.
         vol.set_write_prefix(Some(SONG_PREFIX));
-        make_dirs(vol, RADIO_DIR).await;
+        make_dirs(vol, SPARE_DIR).await;
         vol.set_write_prefix(Some(HOME_PREFIX));
-        let Ok(ring) = vol.open(RING_PATH, OpenMode::Create).await else {
+        let Ok(mut ring) = vol.open(RING_PATH, OpenMode::Create).await else {
             return Err((End::CardError, enc_buf));
         };
         let free = vol.free_bytes().await.unwrap_or(0);
@@ -677,23 +785,32 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             let _ = vol.close(ring).await;
             return Err((End::CardFull, enc_buf));
         }
+        // The volume's "in use" mark and all that waits in the file system's
+        // cache: on the card before the capture starts.
+        let room = have.max((2 * ROOM).min(frames * fb));
+        let _ = vol.reserve(&mut ring, room).await;
+        while vol.write_back_one().await.unwrap_or(false) {}
         *slot = Some(Card {
             deck,
             ring,
             ring_len: have,
             job: None,
             job_next: JobNext::Extract,
-            done_save: None,
             fail: None,
             spare: Some(enc_buf),
             free,
             dir: None,
             side: None,
             end: None,
-            last: None,
             song_bytes: 0,
-            pending: None,
-            opening: None,
+            next: Next::None,
+            gate: Gate::default(),
+            back: false,
+            tidy: false,
+            room,
+            room_to: room,
+            ring_max: frames * fb,
+            spare_used: false,
         });
         Ok(frames)
     }
@@ -718,42 +835,74 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         self.free < LOW_SPACE
     }
 
-    /// What to do next (no card access).
-    pub fn work<L: BorrowMut<Live>>(&self, live: &RefCell<L>) -> Work {
+    /// What to do next (no card access). Called between any two steps: it
+    /// measures them ([`Gate`]).
+    pub fn work<L: BorrowMut<Live>>(&mut self, live: &RefCell<L>) -> Work {
         let l = lr(live);
+        let open = self.gate.look(l.captured(), l.bridged(), l.cfg.rate) || l.stopping() || l.paused();
+        if l.given_up() && self.end.is_none() {
+            // (A piece that comes now is not looked at: `look_step`.)
+            self.end = Some(End::Stopped);
+            self.next = Next::None;
+            if self.job_next == JobNext::Extract {
+                self.give_up();
+            }
+        }
+        let w = self.pick(&l, open);
+        self.gate.begin(match w {
+            Work::Ring | Work::Room => Doing::Ring,
+            Work::Idle | Work::Finished(_) => Doing::Nothing,
+            _ => Doing::Song,
+        });
+        w
+    }
+
+    /// `open`: songs may be written now. Looking is reading, and always may.
+    fn pick(&self, l: &Live, open: bool) -> Work {
         if l.write_due() {
             return Work::Ring;
         }
+        // (All of it before its table goes to the card.)
+        if self.room < self.room_to && !l.stopping() {
+            return Work::Room;
+        }
+        if self.back && (open || self.tidy) {
+            return Work::Back;
+        }
+        if self.room < self.ring_max && self.ring_len + ROOM > self.room && !l.stopping() {
+            return Work::Room;
+        }
+        // The next piece looked at while a song is extracted or waits (talk
+        // is dropped at once, a song waits): an extraction slower than the
+        // radio otherwise lets short talk pieces push the next songs out of
+        // the splitter's queue (UI-5e on the player, 2026-11-28: 2 songs
+        // saved of 5).
+        if matches!(self.next, Next::None) && l.piece_ready() {
+            return Work::Look;
+        }
         if self.job.is_some() {
-            // The next piece looked at meanwhile (talk is dropped at once,
-            // a song waits as `pending`): an extraction slower than the
-            // radio otherwise lets short talk pieces push the next songs
-            // out of the splitter's queue (UI-5e on the player, 2026-11-28:
-            // 2 songs saved of 5).
-            if self.pending.is_none() && self.opening.is_none() && l.piece_ready() {
-                return Work::Look;
-            }
             return match self.job_next {
+                _ if !open => Work::Idle,
                 JobNext::Extract => Work::Extract,
                 JobNext::Finish => Work::Finish,
+                JobNext::Rename => Work::Rename,
+                JobNext::Enter => Work::Enter,
+                JobNext::List => Work::List,
                 JobNext::Abort => Work::Abort,
             };
         }
-        if self.opening.is_some() {
-            return Work::Begin;
-        }
-        if self.pending.is_some() {
-            return Work::Open;
-        }
-        if l.piece_ready() {
-            return Work::Look;
-        }
-        if l.stopping() && l.drained() {
-            return Work::Finished(self.end.unwrap_or(if self.deck.full {
-                End::TapeFull
-            } else {
-                End::Stopped
-            }));
+        match &self.next {
+            Next::Opening(_) if open => return Work::Begin,
+            // (One that is lost by now goes without a write.)
+            Next::Found(p, ..) if open || p.start < l.view().oldest() => return Work::Open,
+            Next::None if l.stopping() && l.drained() => {
+                return Work::Finished(self.end.unwrap_or(if self.deck.full {
+                    End::TapeFull
+                } else {
+                    End::Stopped
+                }));
+            }
+            _ => {}
         }
         Work::Idle
     }
@@ -781,6 +930,26 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 own!(self.finish_step(vol, out, read));
                 Activity::Song
             }
+            Work::Rename => {
+                own!(self.rename_step(vol));
+                Activity::Song
+            }
+            Work::Enter => {
+                own!(self.enter_step(vol));
+                Activity::Song
+            }
+            Work::List => {
+                own!(self.list_step(vol));
+                Activity::Song
+            }
+            Work::Room => {
+                own!(self.room_step(vol));
+                Activity::Ring
+            }
+            Work::Back => {
+                own!(self.back_step(vol));
+                Activity::Song
+            }
             Work::Abort => {
                 own!(self.abort_step(vol));
                 Activity::Song
@@ -794,7 +963,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 Activity::Song
             }
             Work::Begin => {
-                own!(self.begin_step(vol, read));
+                own!(self.begin_step(vol, out, read));
                 Activity::Song
             }
             Work::Idle => Activity::Idle,
@@ -869,11 +1038,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         read: &mut [u8],
         out: &mut [u8],
     ) {
-        let view = lr(live).view();
         // In place: a copy of the extraction in this future would be 1.3 KB.
         let Some(job) = self.job.as_mut() else { return };
         let before = job.bytes;
-        let st = own!(job.step(vol, &mut self.ring, &view, read, out));
+        let st = own!(job.step(vol, &mut self.ring, live, read, out));
         let added = job.bytes - before;
         let save = job.save;
         self.spend(added);
@@ -887,8 +1055,9 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             Step::Ready => self.job_next = JobNext::Finish,
             Step::Lost => {
                 self.deck.unsave(&save);
-                self.deck.counts.lost += 1;
-                self.deck.tell(Note::Lost, save.artist.as_str(), save.title.as_str());
+                if let Some(job) = self.job.as_ref() {
+                    self.deck.lost(&job.piece);
+                }
                 self.job_next = JobNext::Abort;
             }
             Step::Failed(why) => {
@@ -904,8 +1073,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         }
     }
 
-    /// The song extracted: its end (tags, header), then the journal and
-    /// the playlist.
+    /// The song extracted: its last block, tags, header and entry.
     pub async fn finish_step<D: BlockDevice>(
         &mut self,
         vol: &mut Volume<'_, D>,
@@ -914,33 +1082,95 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     ) {
         let cfg = self.deck.cfg;
         let Some(job) = self.job.as_mut() else { return };
-        let done = own!(job.finish(vol, &cfg, out, scratch));
-        self.release();
-        let Some((saved, loc)) = done else {
-            if let Some(s) = self.done_save.take() {
-                self.deck.unsave(&s.0);
-            }
-            return;
-        };
-        own!(self.saved(vol, saved, loc));
+        self.back = true;
+        if own!(job.finish(vol, &cfg, out, scratch)) {
+            self.job_next = if job.target.is_some() { JobNext::Rename } else { JobNext::Enter };
+        } else {
+            self.give_up();
+        }
     }
 
-    /// The song given up: its file closed and removed.
-    pub async fn abort_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
-        if let Some(job) = self.job.as_mut() {
-            own!(job.abort(vol));
+    /// The song's file in place of the incomplete copy.
+    pub async fn rename_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        let Some(job) = self.job.as_mut() else { return };
+        self.back = true;
+        if own!(job.rename(vol)) {
+            self.job_next = JobNext::Enter;
+        } else {
+            self.deck.unsave(&job.save);
+            self.release();
         }
+    }
+
+    /// The song is in its file: the library's journal learns it.
+    pub async fn enter_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        let mut b = [0u8; journal::MAX_ROW * 2];
+        let Some(job) = self.job.as_ref() else { return };
+        let Some(loc) = own!(locator(vol, job.path.as_str())) else {
+            self.deck.unsave(&job.save);
+            self.release();
+            return;
+        };
+        let rows = self.rows(loc, &mut b);
+        self.back = true;
+        own!(append(vol, journal::PATH, &b[..rows]));
+        self.job_next = JobNext::List;
+    }
+
+    /// The song's line in the tape's playlist (none for one that replaced
+    /// another in its place); the song is done.
+    pub async fn list_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        let mut t = crate::text::Text::<384>::new();
+        let path = self.playlist(&mut t);
         self.release();
-        self.done_save = None;
+        if let Some(path) = path {
+            self.back = true;
+            vol.set_write_prefix(Some(SONG_PREFIX));
+            own!(append(vol, path.as_str(), t.as_str().as_bytes()));
+            vol.set_write_prefix(Some(HOME_PREFIX));
+        }
+    }
+
+    /// Clusters for the next [`ROOM`] of the ring file, a [`piece`] at a time.
+    pub async fn room_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        if self.room >= self.room_to {
+            self.room_to = (self.room + ROOM).min(self.ring_max);
+        }
+        self.room = (self.room + piece(vol)).min(self.room_to);
+        // (Full: the ring's own write says so.)
+        if vol.reserve(&mut self.ring, self.room).await.is_err() {
+            self.room = self.room_to;
+        }
+        if self.room == self.room_to {
+            (self.back, self.tidy) = (true, true);
+        }
+    }
+
+    /// One sector of the file system's cache written back. (A flush would
+    /// also take the volume's "in use" mark off for the ring's next write to
+    /// set again: two more single sectors, `orpheus_rec::keep`.)
+    pub async fn back_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        self.back = vol.write_back_one().await.unwrap_or(false);
+        self.tidy &= self.back;
+    }
+
+    /// The song given up: its file closed and removed, in several calls
+    /// ([`Card::work`] says [`Work::Abort`] until it is gone).
+    pub async fn abort_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        if let Some(job) = self.job.as_mut()
+            && !own!(job.abort(vol))
+        {
+            return;
+        }
+        self.back = true;
+        self.release();
     }
 
     /// The extraction's buffer back to the spare; the next song starts
-    /// with [`JobNext::Extract`]. The song's names for
-    /// [`Card::finish_step`] are kept in [`Card::done_save`].
+    /// with [`JobNext::Extract`].
     #[inline(never)]
     fn release(&mut self) {
         if let Some(j) = self.job.take() {
-            self.done_save = Some((j.save, j.piece, j.album));
             self.spare = Some(j.into_buf());
         }
         self.job_next = JobNext::Extract;
@@ -972,7 +1202,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 f
             }
         };
-        self.pending = Some((p, found, cat.has_library()));
+        self.next = Next::Found(p, found, cat.has_library());
     }
 
     /// The piece looked up: the deck's decision, then its file begun (in
@@ -982,7 +1212,13 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         vol: &mut Volume<'_, D>,
         live: &RefCell<L>,
     ) {
-        let Some((p, found, library)) = self.pending.take() else { return };
+        let Next::Found(p, found, library) = core::mem::replace(&mut self.next, Next::None) else { return };
+        if p.start < lr(live).view().oldest() {
+            // The ring went over it while it waited.
+            self.deck.lost(&p);
+            return;
+        }
+        self.back = true;
         let Ok(mut save) = self.deck.decide(&p, found, library) else {
             if self.deck.full {
                 lv(live).stop();
@@ -1016,17 +1252,23 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             self.deck.unsave(&save);
             return;
         };
-        self.opening = Some(Opening { piece: p, save, dir, target });
+        self.next = Next::Opening(Opening { piece: p, save, dir, target });
     }
 
     /// Begin the file of the piece decided on (its header and, for FLAC,
     /// its comments).
-    pub async fn begin_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, scratch: &mut [u8]) {
-        let Some(o) = self.opening.as_ref() else { return };
+    pub async fn begin_step<D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<'_, D>,
+        out: &mut [u8],
+        scratch: &mut [u8],
+    ) {
+        let Next::Opening(o) = &self.next else { return };
         let Some(buf) = self.spare.take() else {
-            self.opening = None;
+            self.next = Next::None;
             return;
         };
+        self.back = true;
         let cfg = self.deck.cfg;
         let album = FileName::of(o.dir.as_str().rsplit('/').next().unwrap_or(""));
         let r = Extract::begin(
@@ -1039,6 +1281,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             o.target,
             &album,
             buf,
+            out,
             scratch,
         )
         .await;
@@ -1047,7 +1290,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             let save = o.save;
             self.deck.unsave(&save);
         }
-        self.opening = None;
+        self.next = Next::None;
     }
 
     /// 1 MiB left: the tape stops; a song being extracted is given up
@@ -1091,7 +1334,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 continue;
             }
             vol.set_write_prefix(Some(SONG_PREFIX));
-            make_dirs(vol, d.as_str()).await;
+            self.spare_used = vol.rename(SPARE_DIR, d.as_str()).await.is_ok();
+            if !self.spare_used {
+                make_dirs(vol, d.as_str()).await;
+            }
             vol.set_write_prefix(Some(HOME_PREFIX));
             if vol.exists(d.as_str()).await.unwrap_or(false) {
                 self.deck.folder = Some(f);
@@ -1103,35 +1349,12 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         None
     }
 
-    /// A song is in its file: the library's journal and the tape's
-    /// playlist learn it (the rows and the line built first, so only the
-    /// two buffers live across the writes).
-    async fn saved<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, saved: Saved, loc: Locator) {
-        let mut b = [0u8; journal::MAX_ROW * 2];
-        let mut t = crate::text::Text::<384>::new();
-        let Some((rows, playlist)) = self.record(saved, loc, &mut b, &mut t) else { return };
-        own!(append(vol, journal::PATH, &b[..rows]));
-        if let Some(path) = playlist {
-            vol.set_write_prefix(Some(SONG_PREFIX));
-            own!(append(vol, path.as_str(), t.as_str().as_bytes()));
-            vol.set_write_prefix(Some(HOME_PREFIX));
-        }
-    }
-
-    /// [`Card::saved`]'s rows of the journal (this song is on the card now,
-    /// and the replaced copy is not) and line of the playlist (its path:
-    /// `None` for a song replaced in place); the deck told.
+    /// The journal's rows for the song of [`Card::enter_step`]: it is on the
+    /// card now, and the copy it replaced is not; the deck told.
     #[inline(never)]
-    fn record(
-        &mut self,
-        saved: Saved,
-        loc: Locator,
-        b: &mut [u8; journal::MAX_ROW * 2],
-        t: &mut crate::text::Text<384>,
-    ) -> Option<(usize, Option<Path>)> {
-        let (save, piece, album) = self.done_save.take()?;
-        let cfg = self.deck.cfg;
-        let fname = saved.path.as_str().rsplit('/').next().unwrap_or("");
+    fn rows(&mut self, loc: Locator, b: &mut [u8; journal::MAX_ROW * 2]) -> usize {
+        let Some(job) = self.job.as_ref() else { return 0 };
+        let (save, cfg) = (&job.save, &self.deck.cfg);
         let mut rows = 0;
         if let Some(r) = save.replace {
             rows += journal::Row::remove(r.loc, r.name_hash).encode(b);
@@ -1139,33 +1362,28 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         let row = journal::Row {
             flags: if save.partial { flags::PARTIAL } else { 0 },
             track: save.no,
-            duration_ms: cfg.ms(saved.frames) as u32,
+            duration_ms: cfg.ms(job.enc.frames()) as u32,
             ..journal::Row::add(
                 loc,
-                orpheus_player::name_hash(fname),
+                orpheus_player::name_hash(file_name(&job.path)),
                 save.artist.as_str(),
                 save.title.as_str(),
-                album.as_str(),
+                job.album.as_str(),
             )
         };
         rows += row.encode(&mut b[rows..]);
-        let playlist = if saved.replaced { None } else { self.playlist(&save, &saved, fname, t) };
-        if piece.kind == Kind::Song {
+        if job.piece.kind == Kind::Song {
             self.deck.tell(Note::Saved, save.artist.as_str(), save.title.as_str());
         }
-        self.last = Some(saved);
-        Some((rows, playlist))
+        rows
     }
 
     /// One more line of the tape's `Tape.m3u8` (the songs in order, the
     /// sides as comments) into `t`; the playlist's path.
-    fn playlist(
-        &mut self,
-        save: &Save,
-        saved: &Saved,
-        fname: &str,
-        t: &mut crate::text::Text<384>,
-    ) -> Option<Path> {
+    #[inline(never)]
+    fn playlist(&mut self, t: &mut crate::text::Text<384>) -> Option<Path> {
+        let job = self.job.as_ref().filter(|j| j.target.is_none())?;
+        let save = &job.save;
         let dir = self.dir?;
         let path = join(dir.as_str(), name::PLAYLIST);
         if self.side.is_none() {
@@ -1181,7 +1399,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         }
         self.side = Some(save.side);
         t.push("#EXTINF:");
-        t.push_num((self.deck.cfg.ms(saved.frames) / 1000) as u32, 1);
+        t.push_num((self.deck.cfg.ms(job.enc.frames()) / 1000) as u32, 1);
         t.push(",");
         if !save.artist.is_empty() {
             t.push(save.artist.as_str());
@@ -1189,21 +1407,38 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         }
         t.push(save.title.as_str());
         t.push("\n");
-        t.push(fname);
+        t.push(file_name(&job.path));
         t.push("\n");
         Some(path)
+    }
+
+    /// Before [`Card::shut`]: a song still being extracted is given up.
+    /// `true`: call [`Card::abort_step`], rest, and ask again (else `shut`
+    /// does it all in one go).
+    pub fn leaves_song(&mut self) -> bool {
+        if self.job.is_some() {
+            self.give_up();
+        }
+        self.job.is_some()
     }
 
     /// [`Card::close`] in place (the firmware keeps the card side in its
     /// arena): the ring closed, a song still being extracted given up.
     pub async fn shut<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) -> Option<End> {
-        if self.job.is_some() {
-            self.give_up();
+        while self.leaves_song() {
             own!(self.abort_step(vol));
         }
         // `close` is `flush_file` and the handle's drop: the handle stays
         // in the card side, unused.
+        let _ = vol.set_len(&mut self.ring, self.ring_len).await;
         let _ = vol.flush_file(&mut self.ring).await;
+        if self.spare_used {
+            // For the next tape: it can start at once.
+            vol.set_write_prefix(Some(SONG_PREFIX));
+            make_dirs(vol, SPARE_DIR).await;
+            vol.set_write_prefix(Some(HOME_PREFIX));
+            let _ = vol.flush().await;
+        }
         self.end
     }
 
@@ -1223,15 +1458,25 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     }
 }
 
-/// Append bytes to a file (made if missing).
+fn file_name(p: &Path) -> &str {
+    p.as_str().rsplit('/').next().unwrap_or("")
+}
+
+async fn locator<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str) -> Option<Locator> {
+    let mut e = DirEntry::new();
+    vol.stat(path, &mut e).await.ok()?;
+    Some(e.locator())
+}
+
+/// Append bytes to a file (made if missing); its last sector and its entry
+/// stay in the file system's cache.
 async fn append<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, bytes: &[u8]) {
     if let Some(dir) = path.rsplit_once('/').map(|(d, _)| d) {
         make_dirs(vol, dir).await;
     }
-    if let Ok(mut f) = vol.open(path, OpenMode::Create).await {
-        f.set_position(f.size());
+    if let Ok(mut f) = vol.open_append(path).await {
         let _ = vol.write(&mut f, bytes).await;
-        let _ = vol.close(f).await;
+        let _ = vol.write_entry(&mut f).await;
     }
 }
 

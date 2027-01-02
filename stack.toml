@@ -38,6 +38,7 @@ guard_bytes = 256
 # "run" is everything after. Contexts without a phase exist in both.
 [[context]]
 name = "init"
+banks = true
 priority = 4
 phase = "init"
 entry = "main"
@@ -45,11 +46,12 @@ stop = ["*MainExecutor>::run*"]
 
 [[context]]
 name = "thread"
+banks = true
 priority = 4
 phase = "run"
 entry = "*MainExecutor>::run*"
-# `main` never returns from `run`: its frame stays below.
-under = ["main"]
+# `main` and `start` never return from `run`: their frames stay below.
+under = ["main", "firmware::start"]
 indirect = [
     # The main executor's loop (`atj2157_hal::executor::main_loop`, out of
     # `MainExecutor::run` since SYN-3): the raw executor's poll (inlined)
@@ -71,7 +73,8 @@ indirect = [
     ] },
 ]
 
-# Level 3 (Normal): USB.
+# Level 3 (Normal): USB. (With the sound card's handler bound the same
+# interrupt is at level 1, `usb::iso::LEVEL`: counted there.)
 [[context]]
 name = "irq-normal"
 phase = "run"
@@ -79,11 +82,53 @@ priority = 3
 entry = "atj2157_hal::rt::irq_dispatch"
 indirect = [
     { callers = ["atj2157_hal::rt::irq_dispatch"], targets = ["atj2157_hal::usb::on_irq"] },
+    { callers = ["atj2157_hal::usb::on_irq"], targets = ["?firmware::uac::on_packet"] },
 ]
 
 # Level 2: the RT executor (software-pended line 9) and its tasks.
 [[context]]
 name = "rt"
+# The card task's jobs (Books, pictures, updates, storage care) are in
+# banks: a poll runs to its end above thread mode, so its returns through
+# the gates put the interrupted thread's bank back (02 §3.7). What makes and
+# moves samples may not reach one.
+banks = true
+bank_free = [
+    "*firmware::audio::Apart<firmware::audio::play_block::*>*::poll",
+    "?*firmware::audio::Apart<firmware::audio::tempo::block::*>*::poll", # feature `speed`
+    "* as orpheus_audio::decoder::Decoder>::decode",
+    "*orpheus_synth::engine::Engine>::render_i16",
+    "*orpheus_tts::speak::Speaker>::pump",
+    "?firmware::rec::record::*", # without `voice-rec`
+    "?*firmware::rec::voice::*", # with it
+    "firmware::tape::capture_half",
+    "?*firmware::photos::wallpaper_job::*>*::poll", # Home: no change of bank
+    "?firmware::jack::mode::*",
+    "?*firmware::audio::Apart<firmware::audio::seq::player::*>*::poll",
+    "?*orpheus_seq::player::Sequencer>::render_i16",
+    "?*orpheus_jack::Engine>::*",
+    # The USB sound card's packets, and the loop that keeps its ring: not
+    # its screen's functions, the developer channel's replies or the device's
+    # set-up, which no sound waits for.
+    "?firmware::uac::on_packet",
+    "?*firmware::audio::Apart<firmware::uac::converters::*>*::poll",
+]
+# The card's jobs between the blocks. `chores` runs what `audio::chore_due`
+# lets run: a job that fits the PCM ring's headroom, or a starved one with a
+# short budget. `Server::serve` is also called by `head` for a card
+# hand-over, which ends the file. The walk stops at these two, so what they
+# reach is NOT checked against the deadline here.
+bank_jobs = [
+    "*firmware::audio::Apart<firmware::audio::chores::*>*::poll",
+    "<firmware::media::Server>::serve::*",
+    # The end of either: the finished future is let go. Its drop code names
+    # that of every wait in it, the books' steps in their bank among them
+    # (since their `save_step`, 2026-12-30), but returns at once for a
+    # future that ran to its end, and both are awaited to theirs. Only a
+    # player task stopped half way would run the rest: no sound is due then.
+    "core::ptr::drop_glue::<<firmware::media::Server>::serve::*",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::chores::*",
+]
 phase = "run"
 priority = 2
 entry = "atj2157_hal::rt::irq_dispatch"
@@ -107,8 +152,12 @@ indirect = [
         "atj2157_hal::time::on_t0",
         "atj2157_hal::time::on_t1",
         "firmware::audio::on_dac_dma",
+        "?firmware::rec::monitor::on_dac",
         "atj2157_hal::dma::on_ring_irq",
         "<atj2157_hal::dma::HANDLERS::{closure#*}*",
+        # The sound card's packets (feature `usb-audio`), from
+        # `iso::service`; see level 3.
+        "?firmware::uac::on_packet",
     ] },
 ]
 
@@ -166,6 +215,8 @@ callers = [
     "*TaskStorage<firmware::__power_task::*>::poll",
     "firmware::usbdev::next_mode::{closure#0}",
     "firmware::usbdev::request_recovery",
+    # The turn for the others before each request (UPD-TURN).
+    "<atj2157_hal::usb::Bus as embassy_usb_driver::Bus>::poll::{closure#0}",
     # PERF-SD round 2: the bulk upload's pump (its `Signal` wait), and the
     # developer channel's `fput N` (the test command, inlined into the
     # control handler, signals the pump).
@@ -180,6 +231,10 @@ callers = [
     # frame; the waker calls of the futures inlined into them).
     "<firmware::audio::Apart<*",
     "firmware::audio::play_file::{closure#0}",
+    # (REST-1: out of line under its `Apart`; and the idle work's rest,
+    # which a request ends: `ready_to_receive` of three channels.)
+    "firmware::audio::idle::{closure#0}",
+    "firmware::audio::rest_or_work::{closure#0}",
     # The chore check peeks at the request channel (`try_peek` wakes a
     # waiting sender when the channel is full).
     "firmware::audio::chore_due",
@@ -191,13 +246,67 @@ callers = [
     # PG-3 (opt-level "z"): signals no longer inlined into their callers —
     # the card reader's yield and the developer channel's test commands.
     "firmware::usbdev::msc_yield::{closure#0}",
+    # The turn for the others in each round of the interface (BOOKLOOP).
+    "<orpheus_power::pace::Others as core::future::future::Future>::poll",
     "<firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command",
     # UI-5e: the radio tape's futures, each polled in a frame of its own
     # from the arena (`tape::poll_at`), with their signals, select and
     # timer inlined.
     "firmware::tape::poll_at::<*",
+    # The capture's turn after a piece of room on the card.
+    "<orpheus_tape::io::Extract<*>>::put_sectors::<*",
 ]
 targets = ["embassy_executor::raw::waker::*"]
+
+# The same in the recorder's writer (without `voice-rec`).
+[[indirect]]
+callers = ["firmware::rec::record::{closure#0}"]
+optional = true
+targets = ["embassy_executor::raw::waker::*"]
+
+# The Sequencer's two halves wake each other (feature `seq`).
+[[indirect]]
+callers = ["<firmware::audio::seq::Client>::pump", "firmware::audio::seq::answer"]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
+
+# `rec status`'s options: the writer's `s`, its address kept in a register.
+[[indirect]]
+callers = ["firmware::rec::opts_text"]
+targets = ["<firmware::audio::Writer>::s"]
+
+# The Jack tools (JACK-0; the firmware's feature `jack`, off): `OPS` drained
+# at a stop (`try_receive` wakes a waiting sender) ...
+[[indirect]]
+callers = ["firmware::jack::stop_with"]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
+
+# ... and the screens' callbacks with the open profile (`jack_profile`'s
+# `dyn FnMut`), and with its rows (`with_rows`).
+[[indirect]]
+callers = ["<firmware::services::Fw as orpheus_apps::jack::JackService>::jack_profile"]
+targets = ["<orpheus_apps::screens::jack::PeripheralScreen>::*"]
+optional = true
+
+[[indirect]]
+callers = ["<orpheus_apps::screens::jack::PeripheralScreen>::with_rows::*"]
+targets = [
+    "<orpheus_apps::screens::jack::PeripheralScreen as orpheus_ui::nav::Screen<*",
+    "<<orpheus_apps::screens::jack::PeripheralScreen as orpheus_ui::nav::Screen<*",
+]
+optional = true
+
+# The sound card (feature `usb-audio`, off in the shipping image): its
+# signals to the card task and the key sender, and the class's futures.
+[[indirect]]
+callers = [
+    "firmware::uac::request",
+    "firmware::uac::test_command",
+    "<firmware::frame::Own<firmware::usbdev::run_uac::*",
+]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
 
 # `dyn ByteSource` / `dyn SeekSource` (orpheus-audio): the codecs' and the
 # tag reader's input. Implementations: the audio ring, the stream ring and
@@ -206,6 +315,11 @@ targets = ["embassy_executor::raw::waker::*"]
 [[indirect]]
 callers = [
     "orpheus_codecs::inspect",
+    # The file read ahead (`Ahead::window`: probe and an MP4's boxes).
+    "firmware::audio::inspect_head",
+    "<orpheus_mp4::head::Head>::*",
+    # The front of its tables, read ahead or by the decoder.
+    "<orpheus_mp4::track::Track>::*",
     "orpheus_audio::probe::probe",
     "orpheus_codec_*",
     "<orpheus_codec_*",
@@ -244,6 +358,17 @@ callers = [
     "<orpheus_index::extsort::ExtSort>::sort_collected::*",
 ]
 targets = ["orpheus_library::build::pre::*", "orpheus_library::build::str_cmp"]
+
+# Playlists (firmware feature `playlists`: `optional`): the functions in
+# `orpheus_playlist::desk::Config`.
+[[indirect]]
+optional = true
+callers = ["<orpheus_playlist::desk::*", "firmware::playlists::step_now"]
+targets = [
+    "firmware::playlists::left",
+    "orpheus_apps::browse::is_audio_name",
+    "orpheus_apps::browse::natural_cmp",
+]
 
 # Books (firmware feature `books`, off in the shipping image: `optional`):
 # the converter's and the EPUB job's `dyn Sink` (the output buffer, the

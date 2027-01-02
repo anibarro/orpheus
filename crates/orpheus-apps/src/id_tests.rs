@@ -48,21 +48,49 @@ fn assert_unique(what: &str, items: &[(String, u32)], at_least: usize) {
     }
 }
 
+/// The feature the constant `name` of `src` exists with (the `#[cfg]` on
+/// the line before it).
+fn feature_of<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    let head = std::format!("pub const {name}:");
+    let mut before = "";
+    for line in src.lines().map(str::trim) {
+        if line.starts_with(&head) {
+            return before.strip_prefix("#[cfg(feature = \"")?.strip_suffix("\")]");
+        }
+        before = line;
+    }
+    None
+}
+
+/// Is `feature` on in this build? (`cfg!` takes no variable.)
+fn is_on(feature: &str) -> bool {
+    match feature {
+        "photos" => cfg!(feature = "photos"),
+        "screen-reader" => cfg!(feature = "screen-reader"),
+        "voice-rec" => cfg!(feature = "voice-rec"),
+        f => panic!("settings::id has a constant of the feature {f}: add it here"),
+    }
+}
+
 /// Regression: two service event kinds had the same number after a merge
 /// (2026-11-24, found while merging USB-6: AUTH and RECORDER), so one app's
 /// events went to the other's screen; the M7 merge had the same with screen
 /// ids and with the radio frequency setting (0x0D20, the step goal). Every
 /// `other::` kind, `data::` tag, screen id and named setting id is unique,
-/// and every named setting id has a definition.
+/// whatever the features, and every named setting id this build has has a
+/// definition (an id with a `#[cfg]` is not there without its feature).
 #[test]
 fn regress_service_kinds_screen_ids_setting_ids_unique() {
     let services = include_str!("services.rs");
     assert_unique("other::", &consts(services, "pub mod other {", "u16"), 8);
     assert_unique("data::", &consts(services, "pub mod data {", "u16"), 6);
     assert_unique("screen ids", &consts(include_str!("screens/mod.rs"), "", "ScreenId"), 40);
-    let ids = consts(include_str!("settings.rs"), "pub mod id {", "SettingId");
+    let settings = include_str!("settings.rs");
+    let ids = consts(settings, "pub mod id {", "SettingId");
     assert_unique("settings::id", &ids, 40);
-    for (name, v) in &ids {
+    assert_eq!(feature_of(settings, "READER"), Some("screen-reader"));
+    assert_eq!(feature_of(settings, "EQUALISER"), None);
+    for (name, v) in ids.iter().filter(|(n, _)| feature_of(settings, n).is_none_or(is_on)) {
         let id = crate::settings::SettingId(u16::try_from(*v).unwrap());
         assert!(crate::settings::def(id).is_some(), "settings::id::{name} ({v:#06x}) has no definition");
     }

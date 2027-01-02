@@ -9,6 +9,8 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod late;
+
 pub mod cmd {
     pub const GO_IDLE: u8 = 0;
     pub const ALL_SEND_CID: u8 = 2;
@@ -54,6 +56,55 @@ pub const SWITCH_HIGH_SPEED: u32 = 0x80FF_FFF1;
 #[must_use]
 pub fn switched_high_speed(status: &[u8; 64]) -> bool {
     status[16] & 0x0F == 1 && (status[0] != 0 || status[1] != 0)
+}
+
+/// How long a data command may take, in ms, before the driver gives it up.
+/// Giving up is expensive: the DMA is aborted and the host controller stays
+/// stuck until it is reset, so every later command fails too.
+///
+/// A write gets longer than a read. The SD specification allows a card
+/// 250 ms (SDSC, SDHC) or 500 ms (SDXC) of busy time, but real cards take
+/// more now and then: an old 1.9 GB card held the line for 1.14–1.15 s
+/// inside one 64-block write (6 ms otherwise), twice at the same place, on
+/// the player on 2026-12-25. While the driver spins (`spinning`: the USB
+/// card reader, synchronous sessions) thread mode stands still, and the
+/// firmware's watchdog resets a main executor that hangs for ≈ 3 s: 2 s.
+#[must_use]
+pub const fn data_limit_ms(write: bool, spinning: bool) -> u32 {
+    match (write, spinning) {
+        (false, _) => 1_000,
+        (true, true) => 2_000,
+        (true, false) => 4_000,
+    }
+}
+
+/// One owner at a time for something there is one of (the card's bounce
+/// block): [`Self::take`] gives it to the first who asks, and dropping the
+/// [`Held`] gives it back.
+#[derive(Debug, Default)]
+pub struct Claim(core::sync::atomic::AtomicBool);
+
+/// The claim, held; given back when this is dropped.
+#[derive(Debug)]
+pub struct Held(&'static Claim);
+
+impl Claim {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// `None`: somebody holds it.
+    pub fn take(&'static self) -> Option<Held> {
+        use core::sync::atomic::Ordering::{AcqRel, Acquire};
+        self.0.compare_exchange(false, true, AcqRel, Acquire).ok().map(|_| Held(self))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.0.store(false, core::sync::atomic::Ordering::Release);
+    }
 }
 
 /// The SD host's delay chains at 48 MHz high speed (`SD_CTL` bits 23:16:
@@ -337,6 +388,38 @@ mod tests {
         for d in [HS_DELAYS - 0x10, HS_DELAYS + 0x10, HS_DELAYS - 1, HS_DELAYS + 1] {
             assert!(hs_delays_good(d), "{d:#x}");
         }
+    }
+
+    /// Regression: Settings › Storage › Format card failed on the player
+    /// (2026-12-25, an old 1.9 GB card): "Format failed" after 3 s, and the
+    /// card unreadable after it. The card was busy for 1.15 s inside one
+    /// write; the driver gave up at 1.0 s and left the controller stuck.
+    #[test]
+    fn regress_write_given_up_while_the_card_was_still_busy() {
+        const SEEN_MS: u32 = 1_150;
+        for spinning in [false, true] {
+            assert!(data_limit_ms(true, spinning) >= SEEN_MS + SEEN_MS / 2, "spinning {spinning}");
+        }
+        // A spinning wait holds thread mode: well under the watchdog's 3 s.
+        assert!(data_limit_ms(true, true) <= 2_000 && data_limit_ms(false, true) <= 2_000);
+    }
+
+    /// Regression (2026-12-25, on the player): Format card on an unreadable
+    /// card failed at once. The card's one bounce block was taken for good by
+    /// the first `Card`, which the failed mount had dropped, so the card
+    /// could not be opened again for the format.
+    #[test]
+    fn regress_card_opened_once_only() {
+        static BLOCK: Claim = Claim::new();
+        let first = BLOCK.take().expect("free");
+        assert!(BLOCK.take().is_none(), "one card at a time");
+        drop(first); // the mount failed
+        let again = BLOCK.take().expect("free again");
+        // It moves with the card and stays held.
+        let moved = Some(again);
+        assert!(BLOCK.take().is_none());
+        drop(moved);
+        assert!(BLOCK.take().is_some());
     }
 
     #[test]

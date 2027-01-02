@@ -54,7 +54,8 @@ SRAM0 224 KiB  0x100000 ┌─────────────────�
                         ├──────────────────────────────┤
                         │ caches                       │     8 KiB  FS sector cache, dir window, glyph cache
                         ├──────────────────────────────┤
-                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3)
+                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3;
+                        │                              │            as built 80 KiB, in .bss)
                         ├──────────────────────────────┤
                         │ stack (MSP), guard below     │    12 KiB  one stack for thread mode, both
                         │                              │            executors and all interrupts
@@ -113,17 +114,145 @@ Notes:
 * **PCM ring in SRAM3.** The general DMA reaches SRAM3 through `0x18000000`
   (used for SD and NOR transfers by the Rockbox port). Confirm with the DAC
   channel in bring-up (01, U-DMA-1); if it fails the ring moves into the mode
-  pool.
+  pool. While the Recorder or the tape runs it is the ADC's capture ring
+  (REC-FIX, 2026-12-26).
 * **USB buffers** must be in SRAM0 until U-USB-6 shows the USB DMA can reach
   other blocks.
 
 ### 1.3 The mode pool
 
-The largest RAM consumers never run at the same time, so one 104 KiB region is
-handed out by a small **lease allocator** (`orpheus-audio::pool`): a lease is a
-`&'static mut [u8]` slice with an owner tag; the pool has a fixed partition
-table per mode, and a mode switch waits until every lease of the old mode has
-been returned.
+**As built (RAM-1, 2026-12-25).** The pool is one 80 KiB region of SRAM0,
+`fw/firmware/src/pool.rs`: the stream ring's 16 KiB followed by the decoder
+arena's 64 KiB. The arena's last `library::STATE` bytes (1,120) hold the
+music library's build state and are never handed out; the rest
+(`pool::BYTES`, 80,800) is. There are two ways to it and no third: the
+static is private to that file, and every way in is a value the type system
+moves or borrows.
+
+| Who | How it holds the memory | Uses today |
+|---|---|---|
+| Code the **card task** runs | an ordinary `&mut` borrow of the ring and the arena, for as long as the call or its future lives | every decoder, the MIDI synth (ring and arena as one, `pool::join`), pictures and thumbnails, the library and listing builds, the recorder, the tape (its futures too) |
+| **Another task** | a `pool::Lease`: the card task gives its slices away (`pool::lend`), the other task gets them (`pool::borrow`), dropping the lease gives them back (`pool::reclaim` waits for it) | the USB card reader and USB Drive: transfer halves 64 KiB, extent table 8 KiB, and their own futures (`pool::placed`); the USB sound card: the first 22 KiB (§3.8), while the card task keeps the other 58,272 B for requests, jobs and Books |
+
+What cannot happen, by construction:
+
+* Two users in the card task: both would need the one `&mut`.
+* The card task using the pool while it is lent: `lend` moved its only
+  reference away; the ring and the arena are rebuilt from what `reclaim`
+  returns.
+* A borrower meant for something else getting it: an offer names its
+  borrower (`orpheus_audio::pool::Use`).
+* A mode switch halfway: the states (`orpheus_audio::pool::Loan`: at home,
+  offered, out, back) are a host-tested machine; its tests walk every
+  sequence of eight calls and count the memory: never lost, never doubled.
+  An offer nobody took is taken back at once; a borrower whose future is
+  dropped gives back in `Lease::drop`.
+
+What the types do not see is a **DMA**: hardware writes on after a borrow has
+ended. So a DMA into the pool must be owned by a guard that aborts it when it
+is dropped, or be waited for before the borrow ends. The HAL's bulk endpoints
+have such guards (`EndpointOut::read_exact` got its own with RAM-1); the
+developer channel's bulk upload, which writes into the arena on behalf of the
+card task, passes `orpheus_proto::devchan::upload::Gate`.
+
+#### Claiming memory
+
+For a new feature, in this order:
+
+1. **It makes the sound, or runs only while nothing sounds** (a codec, a
+   synthesiser, a sequencer, a signal generator, an IR carrier): it runs in
+   the card task and takes `&mut` ring and arena. No static. It states its
+   need at open and refuses if the slice is shorter. A codec states only
+   its own need (`Plan::arena`): 62,368 bytes at most, which is the arena
+   less the 2 KiB kept free beside every decoder (`pool::SPARE`).
+   The Sequencer (`audio::seq`, feature `seq`) takes all of it, with the
+   fewest bytes to spare: `size_of::<Shared>()` is asserted against
+   `pool::BYTES`, so what makes `pool::KEPT` larger may stop its build. The UI
+   edits what lies there, under the flag of `audio::seq::release`.
+2. **It runs in the card task beside a decoder** (a time stretch, a
+   playlist job): it asks for bytes the open file's decoder does not need.
+   `orpheus_audio::pool::beside_decoder(arena, need)` splits the arena when
+   a file opens and is the only way to that memory; it returns the decoder's
+   part and a `Beside`. The feature calls `Beside::claim(n)` in `play_file`,
+   before `Beside::spare` ends the claims, and gets `n` bytes, aligned to 8,
+   for as long as the file plays, or `None`. **It must work without them**,
+   or say that it is not available with this file: how much there is depends
+   on the file, and no claim makes a file unplayable.
+
+   Claims are cut off one after the other, so two features never get the
+   same bytes; the one that asks second is refused if there is not enough
+   for both. The order of the calls in `play_file` is therefore the
+   priority. What there is to claim is 62,368 bytes less the decoder's need
+   (and up to 7 for alignment):
+
+   | Stream | Need | To claim |
+   |---|---|---|
+   | Opus stereo | 60,032 | 2,336 |
+   | Vorbis, the largest of 264 made with libvorbis (8-192 kHz, mono and stereo, every quality) | 55,169 | 7,199 |
+   | FLAC stereo, blocks of 4,608 | 38,413 | 23,955 |
+   | FLAC stereo, blocks of 7,602 (the longest that plays) | 62,365 | 3 |
+
+   `Beside::claim`'s address depends on the decoder's need. What must
+   outlive the file (the time stretch's state, over a gapless join) takes
+   the arena's last bytes with `Beside::claim_end`: the same place for every
+   file. The next file finds it there if its own claim reaches as far.
+
+   So 4 KiB is there for every Vorbis file libvorbis makes and for ordinary
+   FLAC, and **not** for Opus stereo.
+
+   The last 2 KiB (`pool::SPARE`) cannot be claimed. They are the `Spare`:
+   the DSP's pieces and the chores take turns in it within one pass of the
+   playback loop, and nothing in it lasts. The largest need that plays is
+   what it was before the DSP's pieces moved there
+   (`crates/codecs/conformance/tests/arena_limit.rs` plays FLAC and Vorbis
+   at the limit while every spare byte is overwritten).
+3. **It runs in another task and nothing sounds meanwhile** (a USB
+   personality): add a variant to `Use` with its need in `Use::bytes` (the
+   build fails if it does not fit), and a request that makes the card task's
+   idle loop return `Idle::Release` with `lend` set to it. In the task:
+   `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
+   lease.parts()`, and the mode's future in `room` with `pool::placed`, so
+   that it does not enlarge the task's storage for good. The
+   future may have 7,064 bytes at most, 4,744 with the feature `playlists`,
+   whose state is in the arena's kept end (`pool::FUTURE_MAX`: the pool less
+   the largest `Use` and 8 bytes of alignment); a larger one fails
+   `cargo build` and `xtask build` with an assertion that names the
+   constant (`orpheus_audio::pool::assert_fits`; `cargo check` and clippy
+   do not notice). The lease ends
+   before the card goes back.
+   If the card stays mounted, only part of the pool is lent, as for the
+   **USB sound card** (`Idle::SoundCard`, `audio::sound_card`): join, split,
+   `lend` the first part, serve requests with the rest until the other task
+   is done, `reclaim`, join again. Work in hand is finished then, never
+   dropped. A DMA of the borrower must have stopped before the lease drops.
+4. **Only one screen needs it, whatever sounds**: a static, counted.
+   A second lease ("one foreground app") was looked at in RAM-1 and not
+   built; see below.
+
+Futures: a task's storage is the largest set of locals alive across an
+`.await` on its deepest path, for good. A `DirEntry` is 888 bytes: one per
+path, passed down as `&mut`, and out of scope before the next file is opened.
+A block passed by value through channels costs its size at every stop (the
+card's 512-byte bounce block did, five times).
+
+**Looked at and not built (RAM-1).** An *app slot* shared by foreground apps:
+the Books desk (7,696 B) and shelf (5,484 B) are free while no book is open,
+and the text viewer (1,556 B) and the games (1,736 B) could lie in them.
+Reading aloud goes on in the background and reads its text through both, so
+they would be busy exactly while another app wants the slot. *One listing
+window* instead of two (`media::BROWSE` and the UI's copy, 3,616 B each): the
+card task fills its own over several chores while the screen shows the old
+one; with one, rows would blank while a folder is re-sorted during playback.
+*A decoder arena 960 B shorter* (Opus's transition and redundant frames are
+never both needed and could share a buffer): Opus fits, but a Vorbis or FLAC
+file that needs between 59,048 and 60,008 bytes would no longer play.
+
+**Text windows** travel from the card task to the UI through the profiler's
+block in SRAM3 (`orpheus_proto::prof::Share`): a capture always gets the
+block, and then a parcel not yet taken is lost and the viewer asks again.
+
+**The plan** was a lease allocator over 104 KiB with a partition table per
+mode:
 
 | Mode | Partition of the 104 KiB |
 |---|---|
@@ -183,11 +312,56 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
              resident image: crt0 → SRAM2/3 on → clocks → pager → Embassy → tasks
 ```
 
-* **Stage 1 stays as installed.** Its contract (load 1 KiB from `0x7DF400`,
-  magic `"YST2"`, entry at offset `0x11`) is all Orpheus needs, so sector 0 is
-  not rewritten during development. A Rust rewrite of stage 1 (for a tree with
-  no C at all) is the last, optional step of the release milestone because it
-  is the only work that needs a sector-0 write.
+* **Stage 1** is `fw/boot/stage1` (WEB-3 / T-6): 512 bytes of assembly that
+  load 1 KiB from `0x7DF400`, check the magic `"YST2"` and the sum (header
+  word 1; zero means a stage 2 without one) and enter it at offset `0x11`. It
+  sets SPI0 up itself. The reference player started with the companion
+  repository's `ym03boot1`, the same contract without the sum; the owner
+  decided the exchange on 2026-12-30 (D-15; steps and results:
+  `docs/status-inbox/BOOT-1.md`).
+* **A boot code that hangs** (BOOT-1). The ROM starts stage 1 with the
+  watchdog armed (11.2 s), so a hang ends in a reset and, by itself, in the
+  same hang again. Stage 1 therefore writes path 8 into the upper half of the
+  boot-info word (`0x137FFC`), which every stage 2 overwrites when it has
+  decided, and a magic word at `0x137CFC`. If it finds both at its start, the
+  start before it hung: it enters USB recovery (path 9). After power-off the
+  RAM is random and the magic word is not there. Emulated with a hang at each
+  instruction of both stages. Not covered: the 22 instructions before the
+  mark (no peripheral but the ROM's own RAM), the ROM itself, and a watchdog
+  that does not run after power-on. A reset within the first second or so of
+  a start also leads to recovery, once.
+* **Stage 2 is replaced with its magic last** (`flows::write_stage2`): the
+  companion's stage 1 checks nothing else and would start a half.
+* **The two stage 1s compared** (REL-1, 2026-12-30; `cargo xtask boot-emu
+  --compare FILE`, simulated: no clocks, no timing). C is the companion
+  repository's `ym03boot1`, which has started the reference player from
+  power-off since November; Rust is `fw/boot/stage1`. Its version before the
+  mark (BOOT-1) started once from the NOR, after a watchdog restart; the
+  present bytes started the reference player from the NOR on 2026-12-31: 10
+  restarts of each kind (normal, watchdog, recovery), and 2 starts from
+  power-off (Power key; cable). A hang made on purpose ended in recovery after
+  12.0 s. Recommendation: Rust, for every player.
+
+  | Point | C | Rust |
+  |---|---|---|
+  | SPI0 before the read | as the ROM left it | set up from scratch with the ROM's clock word (`0x101`), pins and mode |
+  | Descrambler left on, or the first transfer after a reset lost | recovery | starts |
+  | SPI0 not running | a full wait for each of 1,024 bytes: about 205 million polls, one watchdog feed; then recovery | at most 4.8 million polls, a feed for each of three tries; then recovery |
+  | Stage 2 missing or without its magic | recovery | recovery |
+  | Stage 2 damaged behind its magic | **starts it**: a crash or a hang, and the key for recovery is in stage 2 | recovery (sum) |
+  | Tries | 1 | 3 |
+  | A hang in stage 1, or in stage 2 before it decides | a reset every 11 s, for ever: the case must be opened | USB recovery at the second start |
+  | Into recovery | the ROM's three calls | the same, after clearing the interrupt controller and the vector table |
+  | Runs at | where the ROM loaded it | a copy at `0x102000` |
+
+  After power-off RAM, registers and the flash chip's state differ from a
+  watchdog restart. In the emulator 40 starts with random RAM, core and
+  peripheral registers end the same way (`cold_start`), and a wrong SPI0
+  state costs a start, not the way to recovery. What only a player can show
+  is whether the real blocks answer the first access after power-on; the
+  ROM uses the same ones just before, and the HAL makes the same SPI0 set-up
+  at each start of Orpheus. Recommendation: Rust, published only
+  after it has started a player from power-off.
 * **Stage 2 is rewritten in Rust** (`boot/stage2`, `#![no_std]`, `#![no_main]`,
   `opt-level = "z"`, no panics, no formatting, global-asm entry). It must fit
   1 KiB including the trampoline that survives being overwritten by the image
@@ -199,9 +373,10 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   must lie outside the persistent area `0x137C00–0x137FFF` (the C stub puts
   its stack at `0x137F00`, which would destroy the result block and fault
   record that the test harness reads after a reboot).
-* The **ROM recovery mode is always reachable**: by mailbox, by key, after
-  three failed starts, and by the ROM itself when the boot record is invalid.
-  That is what makes aggressive development safe.
+* The **ROM recovery mode** is reachable by mailbox, by key (both stage 2's
+  work), after three failed starts, and by the ROM itself when the boot
+  record is invalid. That is what makes aggressive development safe. The
+  exception: a valid boot record that hangs, or that starts a damaged stage 2.
 
 ### 2.3 Firmware slot format (`"YFW1"`)
 
@@ -211,10 +386,12 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
            resident: offset, length, load address (0x100000), entry, sum32
            pages:    offset, code page count, rodata page count, crc32
            resources: directory offset/length (fonts, icons, language packs, external references)
+           banks:    +0x54 first code page and pages of the bank window, +0x58 pages of
+                     each of up to 15 banks; 0 without banks (PG-4, §3.7)
            verified: 0xFFFFFFFF until the firmware has checked the page CRC once, then programmed to 0
            header crc32
 +0x1000  resident image (flat binary)
-+…       page store: code pages, then rodata pages, 8 KiB each, sector aligned
++…       page store: code pages, rodata pages, then the banks' pages, 8 KiB each, sector aligned
 +…       resources
 ```
 
@@ -253,6 +430,7 @@ scrambled resource; the NOR driver reads it with the hardware descrambler on.
 | `0x200000–0x3FFFFF` | slot B (2 MiB; the updater writes the inactive slot) |
 | `0x400000–0x63FFFF` | resources: font pack generated from an open font (GNU Unifont, same 33-byte record format), language packs, wallpapers |
 | `0x640000–0x7CFFFF` | reserved |
+| `0x7D9000–0x7D9FFF` | the vault's journal (OTP-2b, 06 §5.2; only over a blank sector or its own, by its magic or the vault's mark) |
 | `0x7D0000–0x7DEFFF` | settings, vault, step history |
 | `0x7DF000–0x7DFFFF` | stage 2 |
 | `0x7E0000–0x7FFFFF` | spare |
@@ -310,8 +488,14 @@ refuses updates from the player (one slot; use `xtask dev stage`).
   instant stage 2 finds the old image intact and first, or the new one
   complete and verified first. `install::tests` cuts the power before
   every erase and program (torn operations, three patterns each) for A→B,
-  B→A and from the dual slot, checks that stage 2 then starts the old or
-  the new image byte for byte, and that a second attempt completes.
+  B→A, from the dual slot and from a superseded A that runs as the
+  fallback, checks that stage 2 then starts the old or the new image byte
+  for byte, and that a second attempt completes; and lets every single
+  read, erase and program fail or get lost. In the fallback case the
+  update erases the only valid header (B's, the crashing image) first:
+  until it is done no slot is valid, and stage 2 starts the superseded A
+  (VER-2; a stage 2 from before 2026-12-26 goes to USB recovery there, and
+  only `xtask dev install-stage2` replaces it).
 * **Guards**: every write is checked against the target
   (`slots::Target::allows`: inside the inactive slot, or exactly the
   running slot's magic word), then by the HAL's full-layout guard (never
@@ -352,12 +536,14 @@ and a real update in `orpheus_update::install::tests` through
   for `SLOTS[i]`) marks slots that failed three starts in a row. A word
   without the tag (cold boot) is "nothing tried"; the old stage 2's word
   is the same with `tripped = 0`.
-* **Candidates in order**: the valid `"YFW1"` slots A, B, dual; once a
-  slot has tripped, also the *superseded* slots (magic word 0, left by an
-  update; same version, bounds and resident-sum checks) in the same
-  order. Tripped slots are skipped. After an update A → B the old image
-  is superseded, not valid, so this second pass is what brings it back
-  when B keeps crashing.
+* **Candidates in order**: the valid `"YFW1"` slots A, B, dual; then the
+  *superseded* slots (magic word 0, left by an update; same version,
+  bounds and resident-sum checks) in the same order. Tripped slots are
+  skipped. After an update A → B the old image is superseded, not valid,
+  so this second pass is what brings it back when B keeps crashing, and
+  when B's header is gone because an update from that fallback was cut
+  short (until 2026-12-26 the second pass ran only once a slot had
+  tripped, which a power cycle forgets).
 * **Each start**: the first candidate gets `tries + 1`; if `tries` had
   reached 3, that candidate (the one the last starts tried) is marked
   tripped and the next candidate starts with `tries = 1`. Nothing left →
@@ -405,7 +591,8 @@ rodata page q : VA = 0x300000 + (q >> 1) * 0x8000 + (q & 1) * 0x2000     slot = 
 Up to 128 code pages (1 MiB) and 64 rodata pages (512 KiB) can exist. The
 last rodata pages may hold cold code (§3.6).
 
-MPU region 0 denies `0x200000–0x3FFFFF`, all of it; region 7 grants
+MPU region 0 denies `0x200000–0x7FFFFF`, all of it (from `0x400000` on the
+code banks' link addresses, §3.7); region 7 grants
 SRAM3's RAM half at its first alias, `0x304000–0x307FFF`, as plain RAM
 (read/write, execute-never). Until PG-2 (2026-11-27) region 0's
 sub-region `0x300000–0x33FFFF` was disabled instead, so SRAM3 was plain RAM
@@ -473,6 +660,49 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    that alternates between more hot lines than fit thrashes at 180 µs per
    miss. Hot loops are either resident (§3.4) or packed together by profile
    (§3.5).
+7. **The RT executor never polls with a timer for something thread mode has
+   to do.** It waits for a signal that the thread side gives when it is done
+   (`pool::reclaim`, `Gate`'s `left`), with a long time limit if there must be
+   one, and a defined outcome when that runs out. The RT executor preempts
+   thread mode, and each wake runs paged code: if one of its lines falls on
+   the physical line (code address / 1 KiB, modulo 32) that thread mode is
+   executing from, every wake throws the thread's line out. The line comes
+   back in ≈ 180 µs, the next wake throws it out again, and with a period of
+   a few hundred µs thread mode does not get one instruction further. Seen on
+   the player, 2026-12-25: `end_staging` looked every 500 µs whether the USB
+   task had left the upload's gate; the USB task stood at one instruction
+   (30 samples of 30) until the watchdog came. **It depends on where the
+   linker puts the code**: another image can hide it, so a test that passes
+   proves nothing about the next build.
+   Allowed: waiting for hardware (the card, a DMA), which goes on by itself;
+   sleeping between pieces of work to give thread mode the CPU; thread mode
+   polling for the RT executor, which preempts it.
+   Which executor a future runs on is not in the ELF file, so the check is
+   of the source (`xtask/src/waits.rs`, part of `test all`): every timer
+   wait below 10 ms or of a computed length says `// WAITS:` and one of
+   *hardware*, *rest*, *from thread for rt*, *same executor*. It makes the
+   author say it; it does not prove that what is said is true.
+   **As built (REST-1, 2026-12-30): one rest for all.** The executor keeps
+   the account of what it owes thread mode (`pace::owed_after`): its run time
+   since thread mode last finished a round, the first 3 ms of every wait
+   included (thread mode loads its code again in them), each later µs of a
+   wait paying for six. Every loop of the card task outside playback calls
+   `audio::rest()` after each step, whatever the step did: nothing below 8 ms
+   owed, then a rest as long as that, 0.1 s at most, ended when thread mode
+   sleeps. Never a clock of the loop's own: a decode that counted from its
+   last card read never rested and reset the player. Inside a synchronous
+   card session (`SyncPoll`) nothing can rest, so an index's or the library's
+   session ends after one write command or once 60 ms are owed
+   (`Storage::tired`), and files are made, synced and deleted between the
+   sessions (`orpheus_index::card::settle`): a card may take 0.2 s for each
+   command. An awaited command rests before it for as long as pays for what
+   is owed, in a loop of sound 5 ms (`pace::card_us`). A cached picture is stored in steps too
+   (`CacheKind::store_step`). The same file checks it: a loop with such a step needs the
+   rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
+   most that was ever owed and what the card task did then
+   (`pace::job`); `dev suite` and `dev soak` fail above 500 ms, beside sound
+   above 1.1 s. The loops, one by one:
+   `git show ed00c06f:docs/status-inbox/REST-1.md`.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 
@@ -551,7 +781,9 @@ were resident only because pagelink could not place them:
   `resident.toml` rule: the per-frame decoders read them and one merged
   section cannot be placed per user (paged, it would compete with the
   Opus tables and the wavetable for the 16-line rodata cache); `main`
-  reads `cst32` before the pager runs.
+  reads `cst32` before the pager runs. A text or array of exactly 4, 8, 16
+  or 32 bytes ends up there too: `orpheus-apps`' string table gives such
+  texts one byte more (AU-14b, 2026-12-25: 1,132 B of UI texts were resident).
 
 What is left: the MP3 decoder (13.9 KB, by rule for its per-frame path),
 compiler builtins (5.0 KB, the whole archive by rule), the DSP stages'
@@ -594,6 +826,18 @@ interleaved in `AnyDecoder::decode`). Clusters `mp3-frame` (11 lines) +
 `flac-frame` (9) lands on `mp3-frame`'s; `steps-sample` (4) on the end of
 `play-fill`. Before: `play-block` was 77 lines and its MP3 frame lines
 shared physical lines with the PCM push loop's.
+
+2026-12-25: `play-bits` (5 lines, 2–6) holds the small functions of every
+block that had no cluster or lay on the decoders' lines, and the decimation
+from 88.2/96 kHz; `wav-frame` (7), `vorbis-frame` (12) and `speex-frame` with
+`speex-dsp` (9 + 4) those decoders. Clusters name their physical line
+(`at_lines`): the decoders start on 8 (Vorbis on 6), `play-pcm` is 18–22,
+`play-block` 23–1, `play-fill` 2–7. The time stretch, 8 lines, has no place
+clear of all of them: its inner loops are on 5–7 (`tempo-stretch`), its
+feeder on 29–1 (`tempo-run`), over the part of `play_file` that opens a
+file. Every decoder's per-block code has a
+cluster clear of `play-pcm` and `play-block`, or a reason in
+`pagelink::DECODERS_ALONE`; `stack --check` looks at the built layout.
 
 ### 3.6 Cold code in the rodata window (PG-2, 2026-11-27)
 
@@ -711,6 +955,232 @@ now runs from the rodata window instead:
   than the `Font`s, at the same offset: every glyph loaded both lines in
   turn (MIDI under the Home marquee 3,710 line loads/s instead of 3,280).
 
+### 3.7 Code banks (PG-4, 2026-12-25)
+
+**State.** Built and in the firmware since 2026-12-25. The mechanism ran on
+the player as `fw/bringup/bankjump` (01 §9 U-MEM-6); the firmware with banks
+has not run there yet.
+
+**The need.** Paged code can be linked into 128 code pages and what the
+constants leave of 64 rodata pages, 1.5 MiB together. With AU-11 (WavPack,
+APE) and RAM-1 merged the room for code is 10,273 B, below the 16 KiB floor;
+finished features need 250–350 KB more. The NOR slot has the space
+(1,630,208 of 2,093,056 B used).
+
+**Cheaper means, measured on that image** (1,225,662 B of paged code,
+330,559 B of constants):
+
+| Means | Gives | Verdict |
+|---|---|---|
+| Built-in fonts (70 KB) and the speech lexicon (32 KB) read from the store through a function instead of mapped | at most 103 KB, as room for cold code only | needs a RAM cache and changes to the UI's text drawing and the lexicon's lookup; not needed with banks, which free the same window |
+| Opt-level "z" for more code | nothing left without a deadline: PG-3 did it; what is "s" are codecs, DSP, synth, file system, USB, executor | done |
+| The machine outliner | 169–215 KB (PG-3's measurement) | refused in PG-3: resident image over budget, clusters scattered, frames hidden from `xtask stack` |
+| Identical functions folded by the linker (`--icf=all`) | 5,144 B (`--icf=safe`: 0) | not worth two names for one address in `hot.toml` and the profiler |
+| Several instances of one generic with one name | 1,746 B | nothing |
+| Developer-channel code out of the image | 40 KB | the tools the tests need; it goes into a bank |
+
+**The mechanism.** The end of the code window, the **bank window**, is shared
+by up to 15 groups of code, the banks. Which bank is in it is the pager's
+state. The question is what makes a stale reference impossible: a function
+pointer, a vtable, a future's `drop`, a return address, held while another
+bank is in the window. The answer is that **no address in the bank window is
+ever given out**:
+
+* Every bank is *linked* at addresses of its own, `0x400000 + bank * 256 KiB`,
+  where there is no memory and the MPU denies everything (region 0 is 8 MiB
+  from 0 now, with the two sub-regions below `0x200000` disabled). So every
+  function has one address for all time, and the ELF, the profiler, the
+  stack check and `addr2line` see an ordinary program.
+* A call from outside, a function pointer or a vtable entry leads to the link
+  address. The fetch faults; the handler makes the bank current, writes the
+  **run address** in the window into the stacked PC and returns
+  (`PagerCore::jump`). No NOR access: the line's own fault follows if it is
+  not loaded.
+* Inside a bank, calls are relative and work at the run address. Calls out of
+  a bank (`BL`, `B.W`) are relative too and would miss by the distance between
+  link and run address: `pagelink` moves exactly those in the page store
+  (every one has a relocation). Absolute references need no change.
+* **Returns.** What a call left in the window must be there again when it
+  returns. When a call changes the bank, the pager keeps its return address
+  and the bank that leaves, and puts a **gate** into LR: an address in the
+  denied region. The return faults there, the bank of before comes back, and
+  the call returns where it should. All code runs on one stack, interrupts
+  and the RT executor included, so calls nest and the last gate is the first
+  used; the gate's number is checked. A tail call out of a bank finds a gate
+  in LR and makes no new entry.
+* A call by link address into the bank that is current costs one exception
+  (no change of bank); direct calls inside a bank and out of it cost nothing.
+  Common code is in no bank, so **each call from it into a bank is a change
+  and a change back**, also when the same bank was called just before.
+
+**What it costs**, measured with `bankjump` on the player, line loads left out:
+
+| Core clock | Call by link address, bank current | Change of bank and back |
+|---|---|---|
+| 24 MHz | 14.0 µs | 96.1 µs |
+| 48 MHz | 7.0 µs | 48.1 µs |
+| 96 MHz | 3.5 µs | 24.0 µs |
+| 144 MHz | 2.3 µs | 16.0 µs |
+| 288 MHz | 1.2 µs | 8.0 µs |
+
+That is about 340 and 2,300 cycles. A line that is not in the cache costs
+about 180 µs more. The limits for a screen are 20 changes and 200 calls by
+link address per frame. Counted in the simulator under callgrind, each
+function placed where the firmware has it: one change per pass of the UI loop
+that draws a banked screen and one per event it gets, at most 3; none on
+Home, Now Playing, Files, Settings and the quick panel. A picture makes one
+call by link address per row handed to the scaler (160 for the test picture),
+in the card task and spread over the decoding. What is asked for in every
+loop or for every row is kept out of the banks (`[banks] common` in
+`resident.toml`).
+
+**Why it is sound**, for each thing that could break it:
+
+| Hazard | Why it cannot happen |
+|---|---|
+| Function pointers, vtables, wakers and futures (also their drop code) that outlive the switch | they hold link addresses, valid always; using one brings the bank in |
+| An interrupt or the RT executor uses another bank while thread mode is in one | its call pushes the bank and its return restores it, before thread mode runs again |
+| A return into a bank that left | the call that made it leave restores it first (gates, last in first out) |
+| Generic instances used by several banks | reached from two banks: they stay in the common window (`pagelink`) |
+| A fault while switching | the switch is one run of the MemManage handler at priority 0 |
+| Data in the window (literal pools, jump tables) | read PC-relative by the running function only; `pagelink` refuses an absolute reference to it and keeps functions that take an address in themselves (`ADR` other than for a jump table) out of banks |
+| A bug in all this | a fetch in the window beyond the current bank, a link address with no bank, a gate out of turn, more than 16 nested changes: each a fatal fault of its own kind, recorded |
+
+**The RT executor and the banks.** The card task may call into a bank (Books'
+card work, pictures, updates, storage care). It preempts thread mode, and
+what it changed is changed back before thread mode goes on: an interrupt
+executor runs a poll to its end, all its calls have returned by then, and the
+return of each call that changed the bank goes through its gate. A future
+that waits holds no return address, only link addresses. `stack --check`
+holds this up:
+
+* Only the contexts marked `banks = true` in `stack.toml` (start-up, thread
+  mode, RT executor) may reach a bank; an interrupt handler that does fails
+  the check.
+* The functions in `bank_free` have an audio deadline and may not reach one:
+  the block loop, the decoders, the synthesiser, the speech output, recording
+  and taping, the Jack tools' engine and the USB sound card. The walk stops
+  at `bank_jobs`, the card's jobs between two blocks (`audio::chores`,
+  `Server::serve`), so what those reach is not covered. `chore_due` starts a
+  chore when it fits the PCM ring's headroom, or with a short budget when it
+  has waited too long.
+* The Sequencer (`audio::seq`, feature `seq`) is one task with two halves:
+  its player is in `bank_free`, its card half in the bank `seq`. While a piece
+  is due the card half is polled every 20 ms at most.
+* The changes nested in the worst case are counted and must stay within the
+  16 the pager keeps (now 4).
+
+**Line loads while the NOR is busy.** A line of a bank is loaded by the same
+function as every other line (`page_fault`, `read_line`); a change of bank
+itself does not touch the NOR. `nor::erase_sector` and `nor::program_page`
+are resident and hold a critical section until the chip is ready again, so no
+code that could fault runs while it is busy, whichever window its lines are
+in. An update or storage care that runs from a bank is therefore no different
+from one that ran from common code.
+
+**Codecs.** All of every decoder is common code, the cold parts too (opening,
+headers, seek tables). The card task opens the next file while the last one
+still plays, for the gapless join, so that work has a deadline.
+
+**Checked on every build's image.** `xtask bank-run` compares the banks in the
+finished slot with the ELF: only long branches may differ, and each must lead
+at its run address where the linker's leads at its link address. Then it runs
+the image in an emulated Cortex-M4 (`tools/bankrun`, needs Unicorn; 07 §2):
+start-up, every banked function from thread mode and back, preemption inside
+a bank, 16 nested changes, wrong jumps up to the fault record, and the change
+to a slot without banks and back. The emulator has no timing and no interrupts
+of its own, so it does not replace the player.
+
+**What it does not do.** Two banks do not run faster than one: they share the
+same 32 lines. Code of a deadline or a `hot.toml` cluster never goes into a
+bank (`stack --check`), so steady playback never changes the bank. The next
+limit is the common code, 112 pages (`common_pages_free_min` in
+`budgets.toml`), then the slot, 2,093,056 B (`slot_room_min_bytes`). Stage 2 does
+not change: the header's reserved bytes describe the banks, their pages
+follow the rodata pages, and an installed firmware's update check accepts
+the image (it bounds the pages it knows and compares the whole file's
+SHA-256).
+
+`first` of a bank puts code at its start in the order given, for functions that
+call each other in turns (`xtask per-step`, 07 §5.6).
+
+### 3.8 Code in lent RAM: the overlay (UAC-B, 2026-12-25)
+
+**State.** Runtime side built and tested on the host against a model of the
+machine. The link step and the slot header's words are there (PG-4,
+2026-12-30); the call that loads the overlay (`firmware::uac::run_uac`) is
+not. Not run on a player.
+
+**The need.** The USB sound card's packet handler runs in an interrupt with
+a packet every millisecond: it cannot be paged, and resident it costs about
+4,100 B of a budget with 2 KB left, for a mode that is rarely on. While it
+is on, no music plays and the mode pool is free. So its code lies in the
+memory the mode borrows (§1.3): one page of the slot that the pager never
+maps, linked at its address in the pool, copied there when the mode starts.
+
+**The order** (`orpheus_pager::overlay`, one piece of code for device and
+tests; device side `atj2157_hal::overlay`):
+
+| Step | What | If it fails |
+|---|---|---|
+| load | thread mode, and the critical section masks the USB interrupt; the header's address and length are the linked ones and lie in the loan; region 6 taken from the pager: write, no execute; NOR read (`nor::read`, arbitration `orpheus_pager::bus`); CRC-32 over the RAM copy; DSB, ISB; region 6: execute, no write | no sound card; the screen says "Could not start" |
+| start | the handler begins in the overlay and its first halfword is not the filling; it is bound; only then is the USB driver made | the same |
+| end (`Drop`) | USB interrupt off and the controller in reset; handler cleared; DSB, ISB; region back to the pager; memory filled with `UDF`; DSB, ISB | – |
+
+The guard borrows the lease, so the loan cannot end first. The restart, the
+switch-off and an update end in a reset, which clears the handler with
+`.bss`; every other end of the personality leaves `run_uac`, which drops the
+guard.
+
+**The MPU.** Region 6, the pager's last pool region, 8 KiB with only the
+overlay's 1 KiB sub-regions enabled. The highest-numbered region that holds
+an address decides, and a disabled sub-region falls through. Region 7, the
+only higher one, is SRAM3's RAM half (`0x304000–0x307FFF`), never SRAM0;
+below region 6 nothing holds SRAM0, so the rest of the 8 KiB stays plain RAM.
+`crates/orpheus-pager/tests/mpu_map.rs` checks every sub-region and the
+neighbours in all three states. The MPU does not see DMA.
+
+**What the pager loses.** Five regions instead of six while the sound card is
+on: the same lines are loaded, but more pages are mapped again (synthetic
+traces: 1,989 → 2,455, 2,194 → 2,906, 0 → 1,428 remaps). To be measured on
+the player (`UAC-2-device.md` step 18).
+
+**Two copies.** Thread mode must not call into the overlay, nor the overlay
+into paged code. What both need exists twice: the bodies are
+`#[inline(always)]`, the overlay's copies lie in `.text.ovl_uac.*` (other
+sections, so LLVM does not fold them into one).
+
+**The link step** (`xtask/src/overlay.rs`, `[bin.firmware.overlay]` of
+`resident.toml`). The overlay is what `firmware::uac::on_packet` reaches and
+no other residency root reaches; what both reach, and the 64-bit divisions
+that paged code uses too, stays resident. Section `.ovl_uac` is linked at
+its run address: the first 1 KiB step of the mode pool (`.bss.pool`, now
+first in `.bss`, `__pool_start`) from which it crosses no 8 KiB boundary.
+The address follows from the pool's, so pagelink links again until both
+agree. `__ovl_uac_start`/`_end` are 0 without the feature. The two sections
+overlap on purpose: that link runs with `--no-check-sections`, and pagelink
+checks every other pair itself. The build fails if the overlay is over
+5 KiB or reaches a page or a bank, if anything but the pool lies under it,
+or if anything outside refers into it other than the one function that binds
+the handler. `check-resident` and `stack` follow the handler as before.
+
+In the slot it is one 8 KiB page after the page store, which does not count
+it (`pages_crc`, `store_pages()`); the header's words `+0x68` address,
+`+0x6C` length, `+0x70` CRC-32 were reserved: stage 2 and older images do
+not read them (test `stage_2_and_older_images_do_not_see_the_overlay`), so
+stage 2 stays as it is. The build id covers the overlay; the installer's
+check covers its bounds. Measured with
+`--features usb-audio` (2026-12-30): overlay 4,316 B at `0x110000`, pool
+from `0x10EC30`; resident image +304 B, one more code page less free (6 of
+112), room for code 54,076 B (66,838 B without), slot +41 KB.
+
+**The interrupt's level.** With a packet handler bound, the USB interrupt is
+at level Deadline instead of Normal: the card task's executor (Rt) spins on
+the card for up to 8 ms, and would hold eight packets off. Both levels are
+masked by the critical section (asserted at build).
+
+## 4. Tasks, priorities and time
+
 ### 4.1 Priority levels
 
 The NVIC has exactly four priority levels (datasheet; 01 U-CPU-1), which is
@@ -725,6 +1195,10 @@ what the design needs:
 | thread | **Main executor** (`embassy_executor::Executor`, WFI when idle) | UI, apps, services, background jobs |
 
 BASEPRI critical sections mask levels 1–3.
+
+As built (`atj2157_hal::interrupt`), levels 2 and 3 are the other way round:
+the RT executor is at 2, the other peripherals at 3. The USB interrupt is at
+3, and at 1 while the sound card's packets come (§3.8).
 
 Because the RT executor preempts thread mode, a long UI operation (sorting a
 directory, decoding a JPEG, drawing a list) cannot starve the decoder. This
@@ -854,7 +1328,11 @@ mode is as planned. Built as `orpheus_power::governor` (03 §2.4).
   the peripherals in use (`PERIPHERAL_MIN`: USB while connected, card,
   display, DAC/audio, pager, keys; each with its source; `Low` 24 MHz, USB
   `Base` until U-PWR-5), whatever the load; audio floors do not raise it,
-  so playback may stutter or stop and the synth may shed. Also animations
+  so playback may stutter or stop and the synth may shed. A gapless join has
+  a gap: at 48 MHz a Vorbis song at 48 kHz plays with 8-17 % idle, but its
+  decoder takes 100-103 ms to open at the next one's start, with 64 ms of
+  sound queued at most (2026-12-30, `ac26c5d4`, 4 of 4 joins); **24 MHz, without the
+  cable, is not measured**. Also animations
   off (built); planned: backlight capped, spectrum/meters off, Bluetooth
   transmit power reduced where controllable, library scan only on USB
   power.
@@ -918,7 +1396,13 @@ Requirements:
   step, one cluster allocation, one data transfer of at most 64 sectors. The
   audio reader therefore waits at most one such operation for the UI.
 * Write safety: FAT updates in an order that can only leak clusters, never
-  cross-link (allocate → write data → update directory entry); exFAT
+  cross-link (allocate → write data → update directory entry); a rename has
+  two names on one file for a moment, marked so that freeing one cannot harm
+  the other, and never none (since 2026-12-26; `orpheus-fs` README); a small
+  file that holds something of the user's is replaced whole with
+  `Volume::save` (old or new after a cut, never `OpenMode::Truncate`); the
+  player's logs grow through `Volume::open_append`, which never fills the gap
+  a damaged exFAT entry claims and frees nothing behind it; exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

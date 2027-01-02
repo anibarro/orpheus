@@ -12,6 +12,9 @@
 //!   orientation, letterbox, ordered dithering).
 //! * [`thumb`] defines the thumbnail cache files on the card and reads and
 //!   writes them through a two-method file trait.
+//! * [`exif`] finds the small picture a camera puts into a JPEG's EXIF block,
+//!   for thumbnails; [`wall`] is the wallpaper's file; [`marks`] the places
+//!   from which a large JPEG can be decoded on.
 //! * [`art`]: which file of a folder is its cover, and a tee sink that makes
 //!   the small and the big album art in one decode.
 //!
@@ -42,14 +45,17 @@ extern crate std;
 
 pub mod art;
 pub mod bmp;
+pub mod exif;
 pub mod gif;
 mod inflate;
 pub mod jpeg;
+pub mod marks;
 pub mod png;
 pub mod qoi;
 pub mod scale;
 pub mod source;
 pub mod thumb;
+pub mod wall;
 
 pub use orpheus_audio::{Arena, ArenaFull, ByteSource, SliceSource, View};
 pub use scale::{Fit, Orient, Placement, Scaler, Target};
@@ -63,6 +69,20 @@ pub const MAX_PEEK: usize = 8 * 1024;
 
 /// Largest width or height accepted by any decoder.
 pub const MAX_DIM: u32 = 32768;
+
+/// Pixels a picture may have. A header can claim any number in a file of a
+/// few bytes, and decoding a real picture near the limit takes long on the
+/// player, so the limit is where real pictures end.
+///
+/// JPEG, 2^28 (268 MP): telephones and medium-format cameras make 200 MP
+/// pictures and panoramas reach about 100 MP. Baseline and progressive have
+/// one limit: shown small, a baseline picture costs the parsing of all its
+/// coefficients and a progressive one less, only the first scan (one code
+/// for each 8 x 8 block).
+pub const MAX_PIXELS_JPEG: u32 = 1 << 28;
+/// The other formats, 100 MP: each pixel goes through the decompressor and
+/// the scaler alone, several times the work a JPEG pixel needs.
+pub const MAX_PIXELS: u32 = 100_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -106,9 +126,23 @@ pub struct Info {
     pub alpha: bool,
 }
 
+/// A part of the stored picture, in stored pixels: columns `x0..x1`, rows
+/// `y0..y1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
 /// What the decoder is about to deliver to the sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
+    /// The column of each row's first pixel: not 0 only when the sink asked
+    /// for a [`Window`] and the decoder keeps to it. Rows are then shorter
+    /// than `width` too, and the rows above the window are left out.
+    pub first_col: u32,
     /// Pixels per delivered row and number of delivered rows.
     pub width: u32,
     pub height: u32,
@@ -146,11 +180,19 @@ pub trait RowSink {
         (full_w, full_h)
     }
 
+    /// The part of the picture that is shown, if less than all of it matters
+    /// (100 %): a decoder may leave the rest out ([`Frame::first_col`]).
+    fn window(&self, full_w: u32, full_h: u32, orient: Orient) -> Option<Window> {
+        let _ = (full_w, full_h, orient);
+        None
+    }
+
     /// Called once before the first row.
     fn begin(&mut self, frame: &Frame);
 
     /// Row `y` (0 = first delivered row; with `bottom_up` that is the bottom
-    /// one). Rows arrive in order, each exactly once.
+    /// one). Rows arrive in order, each at most once (all of them without a
+    /// [`Window`]).
     fn row(&mut self, y: u32, px: &[Rgb]) -> Flow;
 }
 
@@ -177,6 +219,8 @@ pub enum Unsupported {
     Dimensions,
     /// BMP compression other than none, RLE4/8, bit fields.
     Compression,
+    /// More pixels than [`MAX_PIXELS_JPEG`] or [`MAX_PIXELS`].
+    Pixels,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,15 +314,19 @@ pub(crate) fn reserve(arena: &Arena<'_>, need: usize) -> Result<(), Error> {
     }
 }
 
-/// Check a width and height.
-pub(crate) fn check_dims(w: u32, h: u32) -> Result<(), Error> {
+/// Check a width and height, and that there are at most `most` pixels.
+pub(crate) fn check_dims(w: u32, h: u32, most: u32) -> Result<(), Error> {
     if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
         Err(Error::Unsupported(Unsupported::Dimensions))
+    } else if w * h > most {
+        // (At most 2^30.)
+        Err(Error::Unsupported(Unsupported::Pixels))
     } else {
         Ok(())
     }
 }
 
+#[cfg_attr(test, allow(clippy::large_enum_variant))] // (the tests' counter)
 enum State<'a> {
     Probe(Option<Arena<'a>>),
     Jpeg(jpeg::Jpeg<'a>),
@@ -294,6 +342,7 @@ pub struct Decoder<'a> {
     state: State<'a>,
     opts: Options,
     capacity: usize,
+    marks: Option<&'a mut marks::RowMarks>,
 }
 
 impl<'a> Decoder<'a> {
@@ -301,7 +350,24 @@ impl<'a> Decoder<'a> {
     #[must_use]
     pub fn new(arena: &'a mut [u8], opts: Options) -> Self {
         let capacity = arena.len();
-        Self { state: State::Probe(Some(Arena::new(arena))), opts, capacity }
+        Self { state: State::Probe(Some(Arena::new(arena))), opts, capacity, marks: None }
+    }
+
+    /// Keep marks of a baseline JPEG's rows in `m` (opened for this file:
+    /// [`marks::RowMarks::open`]) and start at the last one before the rows
+    /// the sink wants. Other pictures ignore them.
+    pub fn set_marks(&mut self, m: &'a mut marks::RowMarks) {
+        self.marks = Some(m);
+    }
+
+    /// The decoder goes on at this position of the source and skips what is
+    /// before it: a caller that can seek does so before the next step.
+    #[must_use]
+    pub fn seek_to(&self) -> Option<u64> {
+        match &self.state {
+            State::Jpeg(d) => d.seek_to(),
+            _ => None,
+        }
     }
 
     pub fn step(&mut self, src: &mut dyn ByteSource, sink: &mut dyn RowSink) -> Result<Step, Error> {
@@ -314,7 +380,7 @@ impl<'a> Decoder<'a> {
             let Some(arena) = arena.take() else { return Err(Error::Corrupt) };
             let o = self.opts;
             self.state = match fmt {
-                Format::Jpeg => State::Jpeg(jpeg::Jpeg::new(arena, o)),
+                Format::Jpeg => State::Jpeg(jpeg::Jpeg::new(arena, o, self.marks.take())),
                 Format::Png => State::Png(png::Png::new(arena, o)),
                 Format::Gif => State::Gif(gif::Gif::new(arena, o)),
                 Format::Bmp => State::Bmp(bmp::Bmp::new(arena, o)),

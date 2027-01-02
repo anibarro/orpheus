@@ -128,6 +128,20 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2027-01-02 — WEB-3: the Install page keeps its progress in sight (fork; no hardware)
+
+The owner of the fork's player: "Update Orpheus" is far down the page, the
+progress bar at its top, so nothing seemed to happen. "Choose the player",
+the status and the progress are now in one bar that stays at the top of the
+window while the steps are in view; links to a step leave room for it.
+Page and style sheet only: what is written to the player is unchanged, no
+card or USB code touched.
+
+Passed: `site --check`, `wasm`, `install.mjs`, `install.mjs --page` (new check
+`regress_progress_was_out_of_sight`, fails without the fix). Looked at in
+Chromium, 1280 and 390 pixels wide. Not run: the rest of the gate (no Rust
+changed), `--device`. User check: the next update from the page.
+
 ### 2027-01-02 — USB-W2 and DEP-1 on a player: 0.1.1+ac75b8f2 (owner's player of the fork)
 
 Updated from `0.1.0+8f78c6b9` with the install page (Chrome, MacBook Pro);

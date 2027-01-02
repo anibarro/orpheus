@@ -32,9 +32,11 @@ nothing real is written. <a href="install.html?demo=stock">Start from the
 original firmware</a> · <a href="install.html?demo">start from Orpheus</a>.</p>
 <p id="inst-release"></p>
 <div class="inst-note" id="inst-resume" hidden><p id="inst-resume-text"></p><p><button type="button" id="inst-resume-go">Continue</button></p></div>
+<div class="inst-bar" id="inst-bar">
 <p><button type="button" id="inst-connect">Choose the player</button> <span id="inst-device">No player chosen.</span></p>
 <p class="inst-status" id="inst-status" role="status" aria-live="polite"></p>
 <p><progress id="inst-progress" hidden></progress> <span id="inst-progress-text"></span></p>
+</div>
 <section id="inst-backup-way" aria-labelledby="inst-h-backup">
 <h2 id="inst-h-backup">Back up</h2>
 <p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>.</p>

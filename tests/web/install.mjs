@@ -418,7 +418,28 @@ async function page() {
   try {
     assert.equal(await b.evaluate('orpheusInstall.connect()'), 'orpheus');
     const before = (await b.evaluate('orpheusInstall.info()')).build;
-    await b.evaluate("document.getElementById('inst-update').click(); new Promise(r => setTimeout(r, 3000))");
+    // regress_progress_was_out_of_sight (2027-01-02): the status and the bar
+    // were at the top of the page, far above the button that was pressed.
+    const sight = await b.evaluate(`(async () => {
+      const seen = (id) => {
+        const r = document.getElementById(id).getBoundingClientRect();
+        const at = r.width > 0 && document.elementFromPoint(r.left + Math.min(r.width, 20) / 2, (r.top + r.bottom) / 2);
+        return !!at && at.id === id;
+      };
+      const button = document.getElementById('inst-update');
+      button.scrollIntoView({ block: 'center' });
+      const out = { scrolled: scrollY, button: seen('inst-update'), status: false, bar: false };
+      button.click();
+      for (const t0 = Date.now(); Date.now() - t0 < 3000; ) {
+        await new Promise((r) => setTimeout(r, 5));
+        out.status ||= seen('inst-status');
+        out.bar ||= seen('inst-progress');
+      }
+      out.end = seen('inst-status');
+      return out;
+    })()`);
+    assert.ok(sight.scrolled > 500, 'the button is far down the page');
+    assert.deepEqual({ ...sight, scrolled: 0 }, { scrolled: 0, button: true, status: true, bar: true, end: true }, 'progress in sight beside the button');
     const after = (await b.evaluate('orpheusInstall.info()')).build;
     assert.notEqual(before, after, 'the demo update changed the running build');
     const status = await b.evaluate("document.getElementById('inst-status').textContent");

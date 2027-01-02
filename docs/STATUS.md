@@ -125,6 +125,23 @@ few cycles to the card's DMA interrupt. Throughput **not measured**.
 * **Not run**: everything on a player (the DMA handlers serve audio, card
   and display: listen and copy a file after the first install), cargo-fuzz (no nightly).
 
+**On a player** (2026-12-31, `8f78c6b9`, updated from the web page on a
+MacBook Pro by its owner; back 3 s after the restart, 480 Mb/s):
+
+* 100 MiB written and read back 4 of 4 times, copies equal, no USB error in
+  the runs: written 8.0–8.5 MB/s (mean 8.2; before 8.2), read 15.8–16.3 MB/s
+  (mean 16.0; before 15.7). The card's file system unchanged.
+* **Open**: at the first card reader start a READ failed 2.3 s after the
+  connection (21:05:07, EP 0x81, 0 bytes); the Mac reset the bus and went on.
+  Not in the next 3 starts, nor in 5 starts of the older builds that day. Too
+  few to tell whether the build matters; not explained.
+* After a plug-in the Mac often needed 1 or 2 more tries to set the player up
+  (about 3 s), and the port lost the cable for a moment twice: contact
+  suspected, not proven.
+* **Bluetooth** (2027-01-02): the owner reports that it works well with
+  Bluetooth headphones now.
+* **Not run**: `dev suite`, `dev usb-cancel`, `dev msc-bench --check`.
+
 ### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
 
 * **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct

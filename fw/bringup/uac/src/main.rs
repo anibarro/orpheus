@@ -35,8 +35,10 @@ use embassy_time::Timer;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::descriptor::{SynchronizationType, UsageType};
 use embassy_usb::types::InterfaceNumber;
-use embassy_usb::{Builder, Config, Handler};
-use embassy_usb_driver::{Direction, Endpoint, EndpointAddress, EndpointInfo, EndpointType};
+use embassy_usb::{Builder, Config, EndpointOptions, Handler};
+use embassy_usb_driver::{
+    Direction, Endpoint, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType,
+};
 use orpheus_proto::devchan::{self as dc, Info};
 use orpheus_proto::{logring, mem};
 use orpheus_usb::devchan::{DevChannel, Target};
@@ -598,7 +600,12 @@ impl Handler for Uac {
 }
 
 fn info(ep: u8, ep_type: EndpointType, max_packet_size: u16, interval_ms: u8) -> EndpointInfo {
-    EndpointInfo { addr: EndpointAddress::from(ep), ep_type, max_packet_size, interval_ms }
+    EndpointInfo::new(
+        EndpointAddress::from(ep),
+        ep_type,
+        max_packet_size,
+        EndpointInterval::from_ms(interval_ms),
+    )
 }
 
 /// The descriptors (USB Audio 2.0 §4): clock 1; USB stream 2 → headphones
@@ -607,6 +614,8 @@ fn info(ep: u8, ep_type: EndpointType, max_packet_size: u16, interval_ms: u8) ->
 fn interfaces(b: &mut Builder<'static, usb::Driver>) -> Uac {
     const CS_IF: u8 = 0x24;
     const CS_EP: u8 = 0x25;
+    let opts = EndpointOptions::new();
+    let ms = EndpointInterval::from_ms;
     let mut f = b.function(1, 0, 0x20);
     let ac_body: [&[u8]; 5] = [
         &[0x0A, CLOCK_ID, 0x03, 0x07, 0, 0],
@@ -636,12 +645,12 @@ fn interfaces(b: &mut Builder<'static, usb::Driver>) -> Uac {
         let (general, format) = stream(2, 2, 3);
         a.descriptor(CS_IF, &general);
         a.descriptor(CS_IF, &format);
-        let ep = a.alloc_endpoint_out(EndpointType::Isochronous, Some(EP_OUT.into()), OUT_MPS, 4);
-        a.endpoint_descriptor(ep.info(), SynchronizationType::Asynchronous, UsageType::DataEndpoint, &[]);
+        let ep = a.alloc_endpoint_out(EndpointType::Isochronous, Some(EP_OUT.into()), OUT_MPS, ms(1), opts);
+        a.endpoint_descriptor(&ep.info(), SynchronizationType::Asynchronous, UsageType::DataEndpoint, &[]);
         a.descriptor(CS_EP, &[1, 0, 0, 0, 0, 0]);
-        let ep = a.alloc_endpoint_in(EndpointType::Isochronous, Some(EP_FB.into()), 4, 4);
+        let ep = a.alloc_endpoint_in(EndpointType::Isochronous, Some(EP_FB.into()), 4, ms(1), opts);
         a.endpoint_descriptor(
-            ep.info(),
+            &ep.info(),
             SynchronizationType::NoSynchronization,
             UsageType::FeedbackEndpoint,
             &[],
@@ -655,20 +664,20 @@ fn interfaces(b: &mut Builder<'static, usb::Driver>) -> Uac {
         let (general, format) = stream(5, 1, 0);
         a.descriptor(CS_IF, &general);
         a.descriptor(CS_IF, &format);
-        let ep = a.alloc_endpoint_in(EndpointType::Isochronous, Some(EP_IN.into()), IN_MPS, 4);
-        a.endpoint_descriptor(ep.info(), SynchronizationType::Asynchronous, UsageType::DataEndpoint, &[]);
+        let ep = a.alloc_endpoint_in(EndpointType::Isochronous, Some(EP_IN.into()), IN_MPS, ms(1), opts);
+        a.endpoint_descriptor(&ep.info(), SynchronizationType::Asynchronous, UsageType::DataEndpoint, &[]);
         a.descriptor(CS_EP, &[1, 0, 0, 0, 0, 0]);
     }
     drop(f);
     let mut f = b.function(0xFF, 0, 0);
     let mut i = f.interface();
     let mut a = i.alt_setting(0xFF, 0, 0, None);
-    let ep = a.alloc_endpoint_in(EndpointType::Interrupt, Some(EP_INT_A.into()), 8, 5);
+    let ep = a.alloc_endpoint_in(EndpointType::Interrupt, Some(EP_INT_A.into()), 8, ms(2), opts);
     debug_assert!(ep.info().addr.direction() == Direction::In);
     let none = SynchronizationType::NoSynchronization;
-    a.endpoint_descriptor(ep.info(), none, UsageType::DataEndpoint, &[]);
+    a.endpoint_descriptor(&ep.info(), none, UsageType::DataEndpoint, &[]);
     // The second one has no FIFO of its own (the driver has none left).
-    a.endpoint_descriptor(&info(EP_INT_B, EndpointType::Interrupt, 8, 5), none, UsageType::DataEndpoint, &[]);
+    a.endpoint_descriptor(&info(EP_INT_B, EndpointType::Interrupt, 8, 2), none, UsageType::DataEndpoint, &[]);
     Uac { play, capture }
 }
 

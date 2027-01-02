@@ -2,7 +2,7 @@
 //!
 //! The keyboard personality is the developer channel plus a HID boot
 //! keyboard interface with one interrupt IN endpoint (8-byte reports,
-//! polled every 4 ms at full speed, 1 ms at high speed). Report
+//! polled every 1 ms). Report
 //! descriptor, layouts and the press/release pacing are `orpheus_hid`'s
 //! (host-tested, shared with the Bluetooth presenter, BT-4); this module
 //! is the job queue between the UI / developer channel and the USB task.
@@ -23,7 +23,8 @@ use critical_section::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
-use embassy_usb::class::hid::{HidProtocolMode, HidWriter, ReportId, RequestHandler};
+use embassy_usb::class::hid::device::{HidWriter, RequestHandler};
+use embassy_usb::class::hid::{HidProtocolMode, ReportId};
 use embassy_usb::control::OutResponse;
 use orpheus_hid::typist::{self, Transport, TypeError, TypistConfig};
 use orpheus_hid::{KeyboardReport, Layout};

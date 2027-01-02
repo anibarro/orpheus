@@ -61,7 +61,7 @@ use atj2157_hal::{dac, executor, time};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_sync::waitqueue::AtomicWaker;
+use embassy_sync::waitqueue::CriticalSectionWaker;
 use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
@@ -1349,7 +1349,12 @@ pub fn decoded() -> (u32, u32) {
 pub fn take_head_min() -> u32 {
     HEAD_MIN.swap(i32::MAX, Ordering::Relaxed) as u32
 }
-static PCM_WAKER: AtomicWaker = AtomicWaker::new();
+/// Woken from thread mode too ([`request_stop`]), below the RT executor
+/// that registers it, so not `AtomicWaker`: without a critical section
+/// (embassy-sync 0.9) a `wake` preempted half-way makes `register` wake its
+/// task at once, over and over, and the RT executor never lets the `wake`
+/// finish.
+static PCM_WAKER: CriticalSectionWaker = CriticalSectionWaker::new();
 
 /// Frames at the start of the half being played that the writer has taken
 /// for the next lap (`pcm::Book::early`, only at a song's tail; 0: none).

@@ -128,6 +128,49 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2027-01-02 — DEP-1: Embassy releases of 2026-12-07 (host; not run on a player)
+
+`embassy-time` 0.5.2, `embassy-sync` 0.9, `embassy-usb` 0.7,
+`embassy-usb-driver` 0.3, in both workspaces, the bring-ups and the fuzz
+crate. The same change, on the code of 2026-12-31, runs on a player since
+then (fork anibarro/orpheus; file copies, Bluetooth); **this version, on top
+of 0.1.1, does not**.
+
+* **USB driver** (06 §2.2, §2.6): the control pipe is part of `Bus`; `poll`
+  reports bus events first, then a waiting SETUP. USB-W1's protections and
+  UPD-TURN's turn for the other tasks are kept. A suspend, too, cuts a
+  control stage off; an endpoint is enabled and disabled on its own.
+* **Speed**: the endpoints are described for the speed of the bus (full
+  speed: bulk 64 B, was 512 B, which USB forbids). The first SETUP after a
+  reset checks the speed, and the reset is reported again if it was wrong
+  (`the_first_setup_corrects_the_speed_of_the_reset`).
+* **Wakers**: embassy-sync's `AtomicWaker` takes no critical section any
+  more: preempted inside `wake`, `register` in the RT executor above it would
+  wake its task for ever. All use `CriticalSectionWaker`, the old code.
+* **Keyboard and remote**: `poll_ms` 4 → 1; high speed keeps bInterval 4
+  (1 ms), full speed goes from 4 ms to 1 ms. The sound card's descriptors
+  are the same bytes (`tests/uac/`).
+* **`usb-msc`** was 300 B over its 13 lines: the device is put together in
+  `msc_device`, in `[cold]`, and `read_exact` no longer falls back to packets
+  for a buffer that no caller has.
+
+| | 0.1.1 and USB-W2 | with this |
+|---|---|---|
+| resident (budget 61,440 B) | 60,664 B | 60,712 B |
+| `.bss` | 142,164 B | 142,100 B |
+| stack margin (at least 4,096 B) | 8,468 B | 8,476 B |
+| room for code (at least 16,384 B) | 34,958 B | 32,992 B |
+| common code pages free (at least 4) | not noted | 4 |
+
+Gate, with USB-W2: host tests 4,063 passed, 12 ignored;
+clippy, fmt, settings matrix, brand, site, pagelink, codecs (without the Opus
+RFC 8251 vectors: host not reachable), fuzz smoke, build, size, stack,
+check-resident, `bank-run`, `boot-emu`, wasm, the web installer's tests.
+**Not run**: `dev hil smoke` and everything else on the player.
+
+**Before this goes on a player for daily use**: `dev suite`, `dev
+usb-cancel`, `dev msc-bench --check`; user check 43.
+
 ### 2027-01-02 — USB-W2: large copies over the card reader (host; the fix ran on a player in another build)
 
 * **Seen on a player** (2026-12-31, fork anibarro/orpheus, before the fix;

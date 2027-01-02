@@ -436,7 +436,7 @@ mod tests {
         const CHUNKS: u32 = 1_888;
         let (mut turns, mut held, mut most) = (0, 0, 0);
         for _ in 0..CHUNKS {
-            // `ControlPipe::setup`, the request always there already.
+            // The USB driver's `Bus::poll`, the request always there already.
             let mut turn = Turn::default();
             let mut looks = 1;
             while !turn.take(true) {

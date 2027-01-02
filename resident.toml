@@ -79,6 +79,10 @@ symbols = [
     # straddled two lines of `games-io` that the synth's per-piece code
     # shares (SYN-3, 2026-11-26; 60 B).
     "__embassy_time_queue_item_from_waker",
+    # Every signal, channel and mutex takes it (embassy-sync 0.9: a function
+    # of its own with the "locked" flag, 60 B, before inlined). Paged, it was
+    # one more line of every budgeted path (`games-io`, `synth-render`).
+    "embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex>::lock",
     # Builtins (the library is a separate archive; see `files`).
     "?memcpy", # named `compiler_builtins::mem::…` or `__aeabi_…` by this toolchain
     "?memset", # named `compiler_builtins::mem::…` or `__aeabi_…` by this toolchain
@@ -262,7 +266,8 @@ symbols = [
     "*firmware::audio::Apart<firmware::audio::build_slot::*",
     "*firmware::audio::Apart<firmware::library::slot::*",
     # The USB device is put together: once per plug.
-    "*embassy_usb::builder::Builder<*",
+    "*embassy_usb::device::builder::*",
+    "firmware::usbdev::msc_device",
     # USB Drive's CD commands (a computer asks them once per disc).
     "<orpheus_usb::msc::scsi::Scsi>::mmc",
     # The playlists' card work (feature `playlists`): entries looked up in

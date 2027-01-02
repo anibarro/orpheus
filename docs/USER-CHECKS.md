@@ -491,3 +491,16 @@ minutes yourself and say whether it sounds like the radio (no
 distortion, no pumping when you change the volume while taping: the
 level may jump for a moment, then holds).
 
+## 43. USB after the Embassy update (DEP-1, 2027-01-02)
+
+Only with a firmware that has the Embassy update of 2027-01-02, and with a cable
+that keeps the connection when the player is moved.
+
+1. Plug the player into the computer: does it appear, and does it still
+   answer after unplugging and plugging in again five times?
+2. Card reader: copy a large file (a few hundred MB) to the card and back.
+   Is it as fast as before, and is the copy identical?
+   Then copy it four more times (USB-W2: before, 2 of 4 copies failed).
+3. Let the computer sleep and wake with the player plugged in: does the
+   card reader still work?
+4. USB keyboard (Authenticator › type a code): is every digit typed once?

@@ -30,7 +30,8 @@ use embassy_futures::block_on;
 use embassy_usb::Handler;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb_driver::{
-    Direction, Endpoint, EndpointAddress, EndpointError, EndpointIn, EndpointInfo, EndpointOut, EndpointType,
+    Direction, Endpoint, EndpointAddress, EndpointError, EndpointIn, EndpointInfo, EndpointInterval,
+    EndpointOut, EndpointType,
 };
 use orpheus_proto::devchan::{self as dc, Info};
 use orpheus_usb::devchan::{DevChannel, Target};
@@ -60,12 +61,7 @@ impl Ops<'_> {
 }
 
 fn info(dir: Direction, mps: u16) -> EndpointInfo {
-    EndpointInfo {
-        addr: EndpointAddress::from_parts(1, dir),
-        ep_type: EndpointType::Bulk,
-        max_packet_size: mps,
-        interval_ms: 0,
-    }
+    EndpointInfo::new(EndpointAddress::from_parts(1, dir), EndpointType::Bulk, mps, EndpointInterval::NONE)
 }
 
 /// Bulk IN: records what the device sends.
@@ -84,14 +80,21 @@ pub struct In {
 const HOST_PATIENCE: usize = 64 << 20;
 
 impl Endpoint for In {
-    fn info(&self) -> &EndpointInfo {
-        &self.info
+    fn info(&self) -> EndpointInfo {
+        self.info
     }
     async fn wait_enabled(&mut self) {}
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    async fn set_stalled(&mut self, _stalled: bool) {}
+    fn is_stalled(&self) -> bool {
+        false
+    }
 }
 
 impl EndpointIn for In {
-    async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
+    async fn write_transfer(&mut self, buf: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
         assert!(buf.len() <= usize::from(self.info.max_packet_size), "IN packet over the packet size");
         self.taken += buf.len();
         if self.taken > HOST_PATIENCE {
@@ -112,14 +115,21 @@ pub struct Out {
 }
 
 impl Endpoint for Out {
-    fn info(&self) -> &EndpointInfo {
-        &self.info
+    fn info(&self) -> EndpointInfo {
+        self.info
     }
     async fn wait_enabled(&mut self) {}
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    async fn set_stalled(&mut self, _stalled: bool) {}
+    fn is_stalled(&self) -> bool {
+        false
+    }
 }
 
 impl EndpointOut for Out {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+    async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let p = self.queue.pop_front().ok_or(EndpointError::Disabled)?;
         let n = p.len().min(buf.len());
         buf[..n].copy_from_slice(&p[..n]);

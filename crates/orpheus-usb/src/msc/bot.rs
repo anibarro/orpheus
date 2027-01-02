@@ -67,7 +67,7 @@ pub fn csw(tag: u32, residue: u32, status: u8) -> [u8; 13] {
 /// transfer of consecutive packets (the last may be short). The ATJ2157's
 /// controller takes up to 64 KiB per DMA start and packetises it itself
 /// (06-connectivity §2.1), so the firmware's endpoint sends a piece in one
-/// go; the default sends one max-size packet per `write`, which any
+/// go; the default sends one max-size packet per `write_transfer`, which any
 /// `embassy-usb-driver` endpoint can do (PERF-SD: the card reader sent
 /// 512 B per DMA, one wait each, 2.3 MB/s).
 #[allow(async_fn_in_trait)]
@@ -82,7 +82,7 @@ pub trait BulkIn: EndpointIn {
     async fn send(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
         let mps = usize::from(self.info().max_packet_size).max(1);
         for p in buf.chunks(mps) {
-            self.write(p).await?;
+            self.write_transfer(p, false).await?;
         }
         Ok(())
     }
@@ -115,7 +115,7 @@ pub trait BulkOut: EndpointOut {
         let mut got = 0;
         while got < buf.len() {
             let end = (got + mps).min(buf.len());
-            let k = self.read(&mut buf[got..end]).await?;
+            let k = self.read_transfer(&mut buf[got..end]).await?;
             got += k;
             if k < mps {
                 break;
@@ -239,7 +239,7 @@ impl<'b, I: BulkIn, O: BulkOut, B: BlockDevice> Bot<'b, I, O, B> {
     pub async fn serve_one(&mut self) -> Result<(), EndpointError> {
         // CBW (word aligned: a DMA reaches it without a bounce).
         let mut cbw_buf = Words([0u8; 32]);
-        let n = self.ep_out.read(&mut cbw_buf.0[..31]).await?;
+        let n = self.ep_out.read_transfer(&mut cbw_buf.0[..31]).await?;
         if n == 0 {
             return Ok(());
         }
@@ -342,7 +342,7 @@ impl<'b, I: BulkIn, O: BulkOut, B: BlockDevice> Bot<'b, I, O, B> {
         }
         let residue = cbw.len.saturating_sub(good);
         let c = Words(csw(cbw.tag, residue, status));
-        self.ep_in.write(&c.0).await
+        self.ep_in.write_transfer(&c.0, false).await
     }
 
     /// Send `n` zero bytes (an IN data phase's padding).
@@ -496,7 +496,9 @@ mod tests {
     use crate::msc::scsi::DeviceKind;
     use core::convert::Infallible;
     use embassy_futures::block_on;
-    use embassy_usb_driver::{Direction, Endpoint, EndpointAddress, EndpointInfo, EndpointType};
+    use embassy_usb_driver::{
+        Direction, Endpoint, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType,
+    };
     use std::collections::VecDeque;
     use std::vec;
     use std::vec::Vec;
@@ -510,21 +512,28 @@ mod tests {
         queue: VecDeque<Vec<u8>>,
     }
     fn info(dir: Direction) -> EndpointInfo {
-        EndpointInfo {
-            addr: EndpointAddress::from_parts(1, dir),
-            ep_type: EndpointType::Bulk,
-            max_packet_size: 512,
-            interval_ms: 0,
-        }
+        EndpointInfo::new(
+            EndpointAddress::from_parts(1, dir),
+            EndpointType::Bulk,
+            512,
+            EndpointInterval::NONE,
+        )
     }
     impl Endpoint for In {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, _stalled: bool) {}
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
     impl EndpointIn for In {
-        async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
+        async fn write_transfer(&mut self, buf: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
             self.sent.push(buf.to_vec());
             Ok(())
         }
@@ -532,13 +541,20 @@ mod tests {
     impl BulkIn for In {}
     impl BulkOut for Out {}
     impl Endpoint for Out {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, _stalled: bool) {}
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
     impl EndpointOut for Out {
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
             let p = self.queue.pop_front().ok_or(EndpointError::Disabled)?;
             let n = p.len().min(buf.len());
             buf[..n].copy_from_slice(&p[..n]);
@@ -733,26 +749,44 @@ mod tests {
     struct SIn(In, bool);
     struct SOut(Out, bool);
     impl Endpoint for SIn {
-        fn info(&self) -> &EndpointInfo {
-            &self.0.info
+        fn info(&self) -> EndpointInfo {
+            self.0.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, stalled: bool) {
+            self.1 = stalled;
+        }
+        fn is_stalled(&self) -> bool {
+            self.1
+        }
     }
     impl Endpoint for SOut {
-        fn info(&self) -> &EndpointInfo {
-            &self.0.info
+        fn info(&self) -> EndpointInfo {
+            self.0.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, stalled: bool) {
+            self.1 = stalled;
+        }
+        fn is_stalled(&self) -> bool {
+            self.1
+        }
     }
     impl EndpointIn for SIn {
-        async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
-            self.0.write(buf).await
+        async fn write_transfer(&mut self, buf: &[u8], zlp: bool) -> Result<(), EndpointError> {
+            self.0.write_transfer(buf, zlp).await
         }
     }
     impl EndpointOut for SOut {
         /// An empty piece in the queue stands for a DMA that failed.
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-            match self.0.read(buf).await {
+        async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+            match self.0.read_transfer(buf).await {
                 Ok(0) => Err(EndpointError::Disabled),
                 r => r,
             }
@@ -868,13 +902,20 @@ mod tests {
         reads: u32,
     }
     impl Endpoint for LIn {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, _stalled: bool) {}
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
     impl EndpointIn for LIn {
-        async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
+        async fn write_transfer(&mut self, buf: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
             self.sent.push(buf.to_vec());
             Ok(())
         }
@@ -889,13 +930,20 @@ mod tests {
         }
     }
     impl Endpoint for LOut {
-        fn info(&self) -> &EndpointInfo {
-            &self.info
+        fn info(&self) -> EndpointInfo {
+            self.info
         }
         async fn wait_enabled(&mut self) {}
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, _stalled: bool) {}
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
     impl EndpointOut for LOut {
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
             let p = self.queue.pop_front().ok_or(EndpointError::Disabled)?;
             let n = p.len().min(buf.len());
             buf[..n].copy_from_slice(&p[..n]);

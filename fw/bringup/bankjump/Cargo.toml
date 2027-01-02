@@ -11,8 +11,8 @@ atj2157-hal = { path = "../../atj2157-hal", features = ["bank-probe"] }
 orpheus-pager = { path = "../../../crates/orpheus-pager" }
 orpheus-proto.workspace = true
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
-embassy-time = "0.5"
-embassy-sync = "0.8"
+embassy-time = "0.5.2"
+embassy-sync = "0.9"
 static_cell = "2"
 
 [lints]

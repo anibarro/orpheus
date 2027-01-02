@@ -4,7 +4,7 @@ known = [
     "<embassy_futures::select::Select3<embassy_sync::channel::ReceiveFuture<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::media::PlayReq, 4>, embassy_sync::channel::ReceiveFuture<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::media::Req, 4>, firmware::audio::paused_wait::{closure#0}> as core::future::future::Future>::poll",
     "<embassy_sync::channel::Channel<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::audio::Cmd, 1>>::try_receive",
     "<embassy_sync::channel::Channel<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::audio::Cmd, 2>>::try_send",
-    "<embassy_sync::waitqueue::atomic_waker::AtomicWaker>::register",
+    "<embassy_sync::waitqueue::critical_section_waker::CriticalSectionWaker>::register",
     "<firmware::audio::Apart<firmware::audio::chores::{closure#0}> as core::future::future::Future>::poll",
     "<firmware::audio::Apart<firmware::audio::head::{closure#0}> as core::future::future::Future>::poll",
     "<firmware::audio::Apart<firmware::audio::log_rows::{closure#0}> as core::future::future::Future>::poll",

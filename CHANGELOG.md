@@ -9,6 +9,8 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 ### Changed
 
+- USB uses the Embassy releases of 2026-12-07. Behind a slow (full speed) USB
+  hub the player now describes itself as the standard asks.
 - Long texts in an enlarged font move in steps of whole font pixels: even while
   they scroll. Thanks to [@earv1](https://github.com/earv1) (#4).
 

@@ -51,7 +51,7 @@ use critical_section::Mutex;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_sync::waitqueue::AtomicWaker;
+use embassy_sync::waitqueue::CriticalSectionWaker;
 use embassy_time::Timer;
 use orpheus_apps::seq::ThinNews;
 use orpheus_apps::seq::card::{self, Export, OpenProject, Piece};
@@ -116,7 +116,7 @@ static HELD: AtomicBool = AtomicBool::new(false);
 /// Counts what may be news for the card task ([`touch`]).
 static TOUCHED: AtomicU32 = AtomicU32::new(0);
 /// The card task, when it waits in the mode.
-static WAKER: AtomicWaker = AtomicWaker::new();
+static WAKER: CriticalSectionWaker = CriticalSectionWaker::new();
 /// The operation the UI asks for.
 static MAIL: Mutex<Cell<Option<Op>>> = Mutex::new(Cell::new(None));
 /// The answers; true: to the UI's operation, false: the project was saved

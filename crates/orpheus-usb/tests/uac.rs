@@ -14,8 +14,8 @@ use std::task::{Context, Poll, Waker};
 
 use embassy_usb::{Builder, Config};
 use embassy_usb_driver::{
-    Direction, Endpoint, EndpointAddress, EndpointAllocError, EndpointError, EndpointIn, EndpointInfo,
-    EndpointOut, EndpointType, Event, Unsupported,
+    Direction, Endpoint, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError,
+    EndpointError, EndpointIn, EndpointInfo, EndpointOut, Event, Speed, Unsupported,
 };
 use orpheus_usb::uac::class::{Host, SoundCard};
 use orpheus_usb::uac::desc::{self, Map};
@@ -35,7 +35,6 @@ struct Wire {
     events: VecDeque<Event>,
     setup: Option<[u8; 8]>,
     out: Vec<u8>,
-    data: Vec<u8>,
     reply: Option<Reply>,
     fifos: Vec<(u8, u16)>,
 }
@@ -43,70 +42,61 @@ type Shared = Rc<RefCell<Wire>>;
 
 struct Driver(Shared);
 struct Bus(Shared);
-struct Pipe(Shared);
 struct Ep(EndpointInfo);
 
 impl Driver {
-    fn alloc(
-        &mut self,
-        ep_type: EndpointType,
-        a: Option<EndpointAddress>,
-        mps: u16,
-        interval_ms: u8,
-    ) -> Result<Ep, EndpointAllocError> {
-        let addr = a.ok_or(EndpointAllocError)?;
+    fn alloc(&mut self, dir: Direction, c: &EndpointConfig) -> Result<Ep, EndpointAllocError> {
+        let addr = c.addr.ok_or(EndpointAllocError)?;
+        assert_eq!(addr.direction(), dir);
         let mut w = self.0.borrow_mut();
         if w.fifos.len() == FIFOS {
             return Err(EndpointAllocError);
         }
-        w.fifos.push((u8::from(addr), mps));
-        Ok(Ep(EndpointInfo { addr, ep_type, max_packet_size: mps, interval_ms }))
+        w.fifos.push((u8::from(addr), c.max_packet_size));
+        let mut i = EndpointInfo::new(addr, c.ep_type, c.max_packet_size, c.interval);
+        i.full_speed_max_packet_size = c.full_speed_max_packet_size;
+        Ok(Ep(i))
     }
 }
 
 impl<'a> embassy_usb_driver::Driver<'a> for Driver {
     type EndpointOut = Ep;
     type EndpointIn = Ep;
-    type ControlPipe = Pipe;
     type Bus = Bus;
-    fn alloc_endpoint_out(
-        &mut self,
-        t: EndpointType,
-        a: Option<EndpointAddress>,
-        m: u16,
-        i: u8,
-    ) -> Result<Ep, EndpointAllocError> {
-        assert!(a.is_none_or(|a| a.direction() == Direction::Out));
-        self.alloc(t, a, m, i)
+    fn max_speed(&self) -> Speed {
+        Speed::High
     }
-    fn alloc_endpoint_in(
-        &mut self,
-        t: EndpointType,
-        a: Option<EndpointAddress>,
-        m: u16,
-        i: u8,
-    ) -> Result<Ep, EndpointAllocError> {
-        assert!(a.is_none_or(|a| a.direction() == Direction::In));
-        self.alloc(t, a, m, i)
+    fn alloc_endpoint_out(&mut self, c: &EndpointConfig) -> Result<Ep, EndpointAllocError> {
+        self.alloc(Direction::Out, c)
     }
-    fn start(self, _mps: u16) -> (Bus, Pipe) {
-        (Bus(self.0.clone()), Pipe(self.0))
+    fn alloc_endpoint_in(&mut self, c: &EndpointConfig) -> Result<Ep, EndpointAllocError> {
+        self.alloc(Direction::In, c)
+    }
+    fn start(self, _mps: u16) -> Bus {
+        Bus(self.0)
     }
 }
 
 impl Endpoint for Ep {
-    fn info(&self) -> &EndpointInfo {
-        &self.0
+    fn info(&self) -> EndpointInfo {
+        self.0
     }
     async fn wait_enabled(&mut self) {}
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    async fn set_stalled(&mut self, _stalled: bool) {}
+    fn is_stalled(&self) -> bool {
+        false
+    }
 }
 impl EndpointIn for Ep {
-    async fn write(&mut self, _b: &[u8]) -> Result<(), EndpointError> {
+    async fn write_transfer(&mut self, _b: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
         Err(EndpointError::Disabled)
     }
 }
 impl EndpointOut for Ep {
-    async fn read(&mut self, _b: &mut [u8]) -> Result<usize, EndpointError> {
+    async fn read_transfer(&mut self, _b: &mut [u8]) -> Result<usize, EndpointError> {
         Err(EndpointError::Disabled)
     }
 }
@@ -116,50 +106,48 @@ impl embassy_usb_driver::Bus for Bus {
     async fn disable(&mut self) {}
     async fn poll(&mut self) -> Event {
         let w = self.0.clone();
-        poll_fn(move |_| w.borrow_mut().events.pop_front().map_or(Poll::Pending, Poll::Ready)).await
+        poll_fn(move |_| {
+            let mut w = w.borrow_mut();
+            if let Some(e) = w.events.pop_front() {
+                return Poll::Ready(e);
+            }
+            w.setup.take().map_or(Poll::Pending, |s| Poll::Ready(Event::Setup(s)))
+        })
+        .await
     }
-    fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
-    fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
+    fn control_max_packet_size(&self) -> usize {
+        64
+    }
+    async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let mut w = self.0.borrow_mut();
+        let n = w.out.len().min(buf.len());
+        buf[..n].copy_from_slice(&w.out[..n]);
+        w.out.drain(..n);
+        Ok(n)
+    }
+    async fn control_data_in(&mut self, data: &[u8], _zlp: bool) -> Result<(), EndpointDisabledError> {
+        self.0.borrow_mut().reply = Some(Reply::Data(data.to_vec()));
+        Ok(())
+    }
+    async fn control_accept(&mut self) {
+        self.0.borrow_mut().reply = Some(Reply::Done);
+    }
+    async fn control_reject(&mut self) {
+        self.0.borrow_mut().reply = Some(Reply::Stall);
+    }
+    async fn control_accept_set_address(&mut self, _a: u8) {
+        self.control_accept().await;
+    }
+    async fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
+    fn endpoint_is_enabled(&mut self, _a: EndpointAddress) -> bool {
+        true
+    }
+    async fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
     fn endpoint_is_stalled(&mut self, _a: EndpointAddress) -> bool {
         false
     }
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         Err(Unsupported)
-    }
-}
-
-impl embassy_usb_driver::ControlPipe for Pipe {
-    fn max_packet_size(&self) -> usize {
-        64
-    }
-    async fn setup(&mut self) -> [u8; 8] {
-        let w = self.0.clone();
-        poll_fn(move |_| w.borrow_mut().setup.take().map_or(Poll::Pending, Poll::Ready)).await
-    }
-    async fn data_out(&mut self, buf: &mut [u8], _f: bool, _l: bool) -> Result<usize, EndpointError> {
-        let mut w = self.0.borrow_mut();
-        let n = w.out.len().min(buf.len()).min(64);
-        buf[..n].copy_from_slice(&w.out[..n]);
-        w.out.drain(..n);
-        Ok(n)
-    }
-    async fn data_in(&mut self, data: &[u8], _f: bool, last: bool) -> Result<(), EndpointError> {
-        let mut w = self.0.borrow_mut();
-        w.data.extend_from_slice(data);
-        if last {
-            let d = std::mem::take(&mut w.data);
-            w.reply = Some(Reply::Data(d));
-        }
-        Ok(())
-    }
-    async fn accept(&mut self) {
-        self.0.borrow_mut().reply = Some(Reply::Done);
-    }
-    async fn reject(&mut self) {
-        self.0.borrow_mut().reply = Some(Reply::Stall);
-    }
-    async fn accept_set_address(&mut self, _a: u8) {
-        self.accept().await;
     }
 }
 
@@ -221,7 +209,9 @@ impl Pc<'_> {
 fn with(card: Card, f: impl FnOnce(&mut Pc)) -> Vec<u8> {
     let wire: Shared = Rc::default();
     let player: Rc<RefCell<Player>> = Rc::default();
-    let (mut cfg, mut bos, mut msos, mut ctl) = ([0u8; 640], [0u8; 64], [0u8; 64], [0u8; 128]);
+    // (The player forces full speed for USB Audio 1.0.)
+    let speed = if card.version == Version::Uac2 { Speed::High } else { Speed::Full };
+    let (mut cfg, mut bos, mut msos, mut ctl) = ([0u8; 512], [0u8; 64], [0u8; 64], [0u8; 128]);
     let mut config = Config::new(0x1209, 0x0001);
     config.composite_with_iads = true;
     config.device_class = 0xEF;
@@ -244,7 +234,7 @@ fn with(card: Card, f: impl FnOnce(&mut Pc)) -> Vec<u8> {
     };
     wire.borrow_mut().events.push_back(Event::PowerDetected);
     step();
-    wire.borrow_mut().events.push_back(Event::Reset);
+    wire.borrow_mut().events.push_back(Event::Reset(speed));
     step();
     let mut pc = Pc { wire: wire.clone(), player, map, step: &mut step };
     assert_eq!(pc.set(0, 5, 7, 0, &[]), Reply::Done);
@@ -481,7 +471,7 @@ fn streams_open_and_close_with_their_width() {
                     (Dir::Playback, None)
                 ]
             );
-            pc.wire.borrow_mut().events.push_back(Event::Reset);
+            pc.wire.borrow_mut().events.push_back(Event::Reset(Speed::High));
             (pc.step)();
             assert!(!pc.player.borrow().configured);
         });

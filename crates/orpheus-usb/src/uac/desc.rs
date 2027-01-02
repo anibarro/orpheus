@@ -9,13 +9,13 @@
 //! The clocks exist in USB Audio 2.0 only; 1.0 sets each data endpoint's
 //! rate. Every streaming interface has the alternate settings 0 (closed),
 //! 1 (16 bits) and 2 (24 bits), all with the same endpoint address:
-//! `embassy-usb` enables and disables that address once per alternate
-//! setting, so the driver must set the endpoint up from
+//! `embassy-usb` enables that address once for all of them, with the largest
+//! packet size, so the driver must set the endpoint up from
 //! [`super::class::Host::stream`], which comes last.
 
-use embassy_usb::Builder;
 use embassy_usb::descriptor::{SynchronizationType, UsageType};
-use embassy_usb_driver::{Driver, EndpointAddress, EndpointInfo, EndpointType};
+use embassy_usb::{Builder, EndpointOptions};
+use embassy_usb_driver::{Driver, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
 
 use super::{CAPTURE_RATES, Card, Dir, PLAY_RATES, Version, Width, entity, ep, keys};
 
@@ -153,17 +153,11 @@ fn units(card: &Card, mut f: impl FnMut(&[u8])) {
     }
 }
 
-/// bInterval of 1 ms (data, feedback) and of 8 ms (interrupts).
-const fn interval(v: Version, ms8: bool) -> u8 {
-    match (v, ms8) {
-        // 2^(n − 1) microframes.
-        (Version::Uac2, false) => 4,
-        (Version::Uac2, true) => 7,
-        // Frames.
-        (Version::Uac1, false) => 1,
-        (Version::Uac1, true) => 8,
-    }
-}
+/// Data and feedback packets, and the media keys' reports. (`embassy-usb`
+/// writes the bInterval of the speed the bus runs at: 4 and 7, 2^(n − 1)
+/// microframes, or 1 and 8 frames.)
+const PACKETS: EndpointInterval = EndpointInterval::from_ms(1);
+const REPORTS: EndpointInterval = EndpointInterval::from_ms(8);
 
 /// Bytes of the feedback value: 16.16 at high speed, 10.14 at full speed.
 #[must_use]
@@ -177,8 +171,8 @@ pub const fn feedback_bytes(v: Version) -> u16 {
 /// The 1.0 feedback endpoint's bRefresh: a new value every 2^3 ms.
 const REFRESH: u8 = 3;
 
-fn info(addr: u8, ep_type: EndpointType, mps: u16, interval_ms: u8) -> EndpointInfo {
-    EndpointInfo { addr: EndpointAddress::from(addr), ep_type, max_packet_size: mps, interval_ms }
+fn info(addr: u8, ep_type: EndpointType, mps: u16, interval: EndpointInterval) -> EndpointInfo {
+    EndpointInfo::new(EndpointAddress::from(addr), ep_type, mps, interval)
 }
 
 /// Write the card's interfaces and allocate its endpoints. Must be the
@@ -190,6 +184,7 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
     let v = card.version;
     let protocol = if v == Version::Uac2 { IP_2 } else { 0 };
     let mut out = Built { play: None, feedback: None, capture: None, keys: None, map: Map::default() };
+    let opts = EndpointOptions::new();
     let mut fifo = 0u8;
     let mut take = || {
         fifo += 1;
@@ -262,19 +257,25 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
             let mps = card.max_packet(dir, w) as u16;
             let biggest = card.max_packet(dir, Width::S24).max(card.max_packet(dir, Width::S16)) as u16;
             let first = w == Width::S16;
-            let int = interval(v, false);
+            let int = PACKETS;
             let mut sync = SynchronizationType::Asynchronous;
             if dir == Dir::Playback {
                 if !card.feedback {
                     sync = SynchronizationType::Adaptive;
                 }
                 if first {
-                    let e = a.alloc_endpoint_out(EndpointType::Isochronous, Some(addr.into()), biggest, int);
+                    let e = a.alloc_endpoint_out(
+                        EndpointType::Isochronous,
+                        Some(addr.into()),
+                        biggest,
+                        int,
+                        opts,
+                    );
                     out.play = Some(e);
                     out.map.play_fifo = take();
                 }
             } else if first {
-                let e = a.alloc_endpoint_in(EndpointType::Isochronous, Some(addr.into()), biggest, int);
+                let e = a.alloc_endpoint_in(EndpointType::Isochronous, Some(addr.into()), biggest, int, opts);
                 out.capture = Some(e);
                 out.map.capture_fifo = take();
             }
@@ -297,8 +298,13 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
             if with_feedback {
                 let len = feedback_bytes(v);
                 if first {
-                    let e =
-                        a.alloc_endpoint_in(EndpointType::Isochronous, Some(ep::FEEDBACK.into()), len, int);
+                    let e = a.alloc_endpoint_in(
+                        EndpointType::Isochronous,
+                        Some(ep::FEEDBACK.into()),
+                        len,
+                        int,
+                        opts,
+                    );
                     out.feedback = Some(e);
                     out.map.feedback_fifo = take();
                 }
@@ -332,8 +338,8 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
     let mut a = i.alt_setting(keys::CLASS, 0, 0, None);
     a.descriptor(keys::DESC_HID, &keys::HID_DESCRIPTOR);
     let mps = keys::REPORT_LEN as u16;
-    let int = interval(v, true);
-    out.keys = Some(a.alloc_endpoint_in(EndpointType::Interrupt, Some(ep::KEYS.into()), mps, int));
+    let int = REPORTS;
+    out.keys = Some(a.alloc_endpoint_in(EndpointType::Interrupt, Some(ep::KEYS.into()), mps, int, opts));
     out.map.keys_fifo = take();
     a.endpoint_descriptor(
         &info(ep::KEYS, EndpointType::Interrupt, mps, int),

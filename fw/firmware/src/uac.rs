@@ -626,7 +626,7 @@ pub async fn keys_pump(ep: &mut usb::EndpointIn) -> ! {
         for report in [k.report(), 0] {
             // A computer that does not ask for reports must not hold the
             // keys back for later.
-            let _ = with_timeout(Duration::from_millis(200), ep.write(&[report])).await;
+            let _ = with_timeout(Duration::from_millis(200), ep.write_transfer(&[report], false)).await;
             Timer::after_millis(20).await;
         }
     }
